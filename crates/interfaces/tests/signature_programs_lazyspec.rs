@@ -154,6 +154,7 @@ fn exact(text: &[u8]) -> Pattern {
 
 fn content(text: &[u8]) -> Subsignature {
     Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![exact(text)],
     })

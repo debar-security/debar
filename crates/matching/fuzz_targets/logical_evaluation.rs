@@ -138,6 +138,7 @@ fn subsignature(bytes: &[u8], folded: bool, shape: Shape) -> ContentSubsignature
         }
     }
     ContentSubsignature {
+        in_either_case: folded,
         placement: Placement::Anywhere,
         patterns: vec![Pattern {
             before: None,
