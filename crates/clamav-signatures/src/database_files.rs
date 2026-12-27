@@ -35,7 +35,7 @@ use crate::file_type_lines::{self, MagicTarget, MalformedFileTypeLine, ReadFileT
 use crate::hash_duplicates::entries_not_reported;
 use crate::hash_lines::{FieldOrder, HashFile, MalformedLine, ReadLine, read_line};
 use crate::icon_lines::{self, MalformedIconLine, ReadIconLine};
-use crate::ignore_list::IgnoreList;
+use crate::ignore_list::{IgnoreList, MalformedIgnoreEntry};
 use crate::indicator_documents::{is_space_in_c, read_document};
 use crate::line_text::{lines, without_line_ending};
 use crate::logical_lines::{self, LogicalLine, MalformedLogicalLine, ReadLogicalLine};
@@ -120,6 +120,12 @@ pub enum DatabaseError {
         file: String,
         member: Option<String>,
     },
+    MalformedIgnoreEntry {
+        file: String,
+        member: Option<String>,
+        line: usize,
+        reason: MalformedIgnoreEntry,
+    },
     MalformedSwitchLine {
         file: String,
         member: Option<String>,
@@ -162,6 +168,7 @@ pub enum DatabaseError {
 }
 
 impl fmt::Display for DatabaseError {
+    #[allow(clippy::too_many_lines)]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let place = |file: &str, member: &Option<String>| match member {
             Some(member) => format!("{file}, member {member}"),
@@ -214,6 +221,12 @@ impl fmt::Display for DatabaseError {
                 "{} holds no file type that loads",
                 place(file, member)
             ),
+            Self::MalformedIgnoreEntry {
+                file,
+                member,
+                line,
+                reason,
+            } => write!(formatter, "{} line {line}: {reason}", place(file, member)),
             Self::MalformedSwitchLine {
                 file,
                 member,
@@ -839,11 +852,7 @@ impl<'i> Loader<'i> {
             FileKind::ArchiveEntries(archive) => {
                 self.load_archive_entry_signatures(source, archive, kind, contents)
             }
-            FileKind::IgnoreList => {
-                self.ignored.add_entries_from(contents);
-                self.account_every_line(source, Some(kind), contents, LineOutcome::NotASignature);
-                Ok(())
-            }
+            FileKind::IgnoreList => self.load_ignore_list(source, kind, contents),
             FileKind::Switches => self.load_switches(source, kind, contents),
             FileKind::CertificateRules => self.load_certificate_rules(source, kind, contents),
             FileKind::Icons => self.load_icons(source, kind, contents),
@@ -859,6 +868,24 @@ impl<'i> Loader<'i> {
                 Ok(())
             }
         }
+    }
+
+    fn load_ignore_list(
+        &mut self,
+        source: &Source<'_>,
+        kind: FileKind,
+        contents: &[u8],
+    ) -> Result<(), DatabaseError> {
+        self.ignored.add_file(contents).map_err(|malformed| {
+            DatabaseError::MalformedIgnoreEntry {
+                file: source.file_name(),
+                member: source.member_name(),
+                line: malformed.line,
+                reason: malformed.reason,
+            }
+        })?;
+        self.account_every_line(source, Some(kind), contents, LineOutcome::NotASignature);
+        Ok(())
     }
 
     fn load_hashes(

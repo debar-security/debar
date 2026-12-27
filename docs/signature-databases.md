@@ -18,7 +18,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.zmd`, `.rmd` | archive entry signatures: on the entries of a ZIP, or of a RAR, by name, sizes, encryption, CRC-32 and position |
 | `.cbc` | signature programs, but for what the next section lists; one you supply runs only with `matching.unsigned-programs` on |
 | `.crb`, `.idb` | certificate rules; icons that logical signatures name |
-| `.fp`, `.sfp`, `.ign`, `.ign2` | false positives, signatures to leave out |
+| `.fp`, `.sfp`, `.ign`, `.ign2` | false positives; signatures to leave out, [below](#ignore-lists) |
 | `.pdb`, `.gdb`, `.wdb` | monitored and allowed addresses, which the links in mail are checked against |
 | `.cfg`, `.ftm` | switches, below; file types |
 | `.ioc` | OpenIOC documents: the hashes of files in them, below |
@@ -37,6 +37,20 @@ A macro subsignature, `${minimum-maximum}group$` in a `.ldb` or `.ldu` file, cou
 A body before a macro, in parts a bounded distance apart, is counted as that scanner counts it: not where more than eight occurrences of one part, too close to the next, follow the one in reach. Without a macro Debar detects such a body.
 
 Databases free of these agreed with that scanner in every comparison made. No signature in the official databases uses a macro.
+
+## Ignore lists
+
+An entry of an `.ign` or `.ign2` file names a signature that is not to detect, in any file of the folder. An entry with the name of a `.fp` line takes that false positive away:
+
+| Entry | What it leaves out |
+| --- | --- |
+| `Name` | every line of that name |
+| `Name:MD5` | the one line of that name whose text, without its line ending, has that MD5 |
+| `file:number:Name` | every line of that name; the file and the number are not looked at |
+
+- **The last entry read for a name holds.** `Name` and then `Name:MD5` leaves out the one line, and of two entries with an MD5 for one name only the second counts. Of several files, the one whose name sorts first is read first.
+- **An entry whose name is followed by anything but an MD5 is refused**, naming the file and the line: a SHA-256, a digest cut short, nothing. So is an entry without an MD5 after one with an MD5 in the same file: put those without first, or in a file of their own.
+- **A name may be written as Debar reports it.** `Name.UNOFFICIAL` and `Name.{1}` leave out the signature `Name`, and `Name` leaves out one written `Name.{1}`. The scanner the format was written for leaves out nothing for an entry `Name.UNOFFICIAL`, `Name.{1}` or `Name.{}`: it looks only for the name without them. If you use one list with both, write the bare name.
 
 ## Not supported
 

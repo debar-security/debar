@@ -2418,6 +2418,100 @@ fn a_line_of_an_import_table_hash_file_holds_a_hash_a_length_and_a_name() {
 }
 
 #[test]
+fn the_last_entry_of_an_ignore_list_for_a_name_says_which_of_its_signatures_are_left_out() {
+    const REQUIREMENT: &str =
+        "The Last Entry Of An Ignore List For A Name Says Which Of Its Signatures Are Left Out";
+    const FIRST: &str = "Own.Twice:0:*:4649525354";
+    const SECOND: &str = "Own.Twice:0:*:5345434f4e44";
+    let directory = scratch_directory("ignore-list-entries").unwrap();
+    let signatures = format!("{FIRST}\n{SECOND}\nOwn.Other:0:*:4f54484552\n");
+    let by_digest = |line: &str| {
+        format!(
+            "Own.Twice:{}\n",
+            lowercase_hex(&md5::Md5::digest(line.as_bytes()))
+        )
+    };
+    let name = || "Own.Twice\n".to_owned();
+    for (case, lists, first_found, second_found) in [
+        ("name", vec![name()], false, false),
+        (
+            "old-form",
+            vec!["own.ndb:1:Own.Twice\n".to_owned()],
+            false,
+            false,
+        ),
+        ("digest", vec![by_digest(FIRST)], false, true),
+        (
+            "name-then-digest",
+            vec![name() + &by_digest(SECOND)],
+            true,
+            false,
+        ),
+        (
+            "two-digests",
+            vec![by_digest(FIRST) + &by_digest(SECOND)],
+            true,
+            false,
+        ),
+        (
+            "name-then-digest-in-two-files",
+            vec![name(), by_digest(FIRST)],
+            false,
+            true,
+        ),
+        (
+            "digest-then-name-in-two-files",
+            vec![by_digest(FIRST), name()],
+            false,
+            false,
+        ),
+    ] {
+        let mut databases: Vec<(&str, &[u8])> = vec![("own.ndb", signatures.as_bytes())];
+        databases.extend(
+            ["a.ign2", "b.ign"]
+                .into_iter()
+                .zip(lists.iter().map(String::as_bytes)),
+        );
+        for (word, found) in [
+            (&b"FIRST"[..], first_found),
+            (b"SECOND", second_found),
+            (b"OTHER", true),
+        ] {
+            let folder = format!("{case}-{}", String::from_utf8_lossy(word));
+            let scanned = [b"a file that holds ", word].concat();
+            assert_eq!(
+                !names_found_by(&directory, &folder, &databases, &scanned).is_empty(),
+                found,
+                "{REQUIREMENT}: {folder}"
+            );
+        }
+    }
+
+    let sha256 = format!("Own.Twice:{}\n", "0".repeat(64));
+    for (case, list) in [
+        ("sha256", sha256),
+        ("no-digest", "Own.Twice:\n".to_owned()),
+        ("cut-digest", "Own.Twice:0123456789abcdef\n".to_owned()),
+        ("name-after-digest", "Own.Other\n".to_owned()),
+    ] {
+        let list = by_digest(FIRST) + &list;
+        let databases = folder_of(
+            &directory,
+            case,
+            &[
+                ("own.ndb", signatures.as_bytes()),
+                ("own.ign2", list.as_bytes()),
+            ],
+        );
+        let message = refused(&databases, &directory, case);
+        assert!(
+            message.contains("own.ign2 line 2"),
+            "{REQUIREMENT}: {case}: {message}"
+        );
+    }
+}
+
+#[test]
 fn an_unsigned_container_loads_whole_whether_a_plain_tar_or_any_number_of_gzip_streams() {
     const REQUIREMENT: &str =
         "An Unsigned Container Loads Whole Whether A Plain Tar Or Any Number Of Gzip Streams";

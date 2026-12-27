@@ -204,6 +204,12 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A line of a `.imp` file is a hash, a length and a name, then the lowest and the highest functionality level where they are given. `*` stands for any length, at every level.
 - A line with fewer than 3 or more than 5 fields, a hash that is not 32, 40 or 64 hexadecimal digits, a length that is not a number from 1 to 4294967294, or no name fails the compile, naming the file and line, and so does an empty file. No image is written.
 
+## The Last Entry Of An Ignore List For A Name Says Which Of Its Signatures Are Left Out
+
+- An entry with a name alone, or with the older form of three fields, leaves out every signature line of that name. One with a name and the MD5 of a line leaves out that line of that name alone.
+- Of several entries for one name, in one file or in several, the last read holds.
+- An entry whose name is followed by anything but an MD5 fails the compile, naming the file and line, and so does an entry without an MD5 after one with an MD5 in the same file.
+
 ## An Unsigned Container Loads Whole Whether A Plain Tar Or Any Number Of Gzip Streams
 
 - The content of a `.cud` file is a tar archive, whatever its first member is, or gzip streams one after the other that unpack to one. Every signature in it loads.
