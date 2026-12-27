@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt;
 
 use debar_image::{UrlList, UrlPattern, UrlRule, UrlVerdict};
@@ -430,17 +431,27 @@ fn digest_rule(
     })
 }
 
-#[must_use]
-pub fn shadowed_by_an_allowed_digest(stored: &[UrlRule], rule: &UrlRule) -> bool {
-    let UrlPattern::Digest { digest, verdict } = &rule.pattern else {
-        return false;
-    };
-    *verdict != UrlVerdict::Allowed
-        && stored.iter().any(|existing| {
-            existing.list == rule.list
-                && matches!(
-                    &existing.pattern,
-                    UrlPattern::Digest { digest: known, verdict: UrlVerdict::Allowed } if known == digest
-                )
-        })
+#[derive(Default)]
+pub struct UrlRulesInForce {
+    rules: Vec<UrlRule>,
+    allowed_digests: BTreeSet<(UrlList, Vec<u8>)>,
+}
+
+impl UrlRulesInForce {
+    pub fn add_unless_its_digest_is_allowed(&mut self, rule: UrlRule) -> bool {
+        if let UrlPattern::Digest { digest, verdict } = &rule.pattern {
+            let named = (rule.list, digest.clone());
+            if *verdict == UrlVerdict::Allowed {
+                self.allowed_digests.insert(named);
+            } else if self.allowed_digests.contains(&named) {
+                return false;
+            }
+        }
+        self.rules.push(rule);
+        true
+    }
+
+    pub fn into_rules(self) -> Vec<UrlRule> {
+        self.rules
+    }
 }

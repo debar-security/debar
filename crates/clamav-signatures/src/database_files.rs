@@ -7,18 +7,18 @@ use debar_clamav_update_rules::{
     detached_signature_beside,
 };
 use debar_image::{
-    BuildError, Category, CertificateRule, ContainerSignature, DatabaseRecord, EngineFeature,
-    HashEntryId, HashPurpose, HashSignature, IconGroups, ImageBuilder, LogicalOutcome,
-    LogicalSignature, MagicTable, ObjectKind, PartMemory, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, ProgramKind, ProgramProofBounds, ReportWindows,
-    SecondsSinceTheEpoch, SignatureGroup, SignatureProgram, Subsignature, SwitchedOffByALine,
-    TextNormalisation, TypeFinding, UnwantedCategory, UrlRule,
+    BuildError, Category, ContainerSignature, DatabaseRecord, EngineFeature, HashEntryId,
+    HashPurpose, HashSignature, IconGroups, ImageBuilder, LogicalOutcome, LogicalSignature,
+    MagicTable, ObjectKind, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature,
+    Placement, ProgramKind, ProgramProofBounds, ReportWindows, SecondsSinceTheEpoch,
+    SignatureGroup, SignatureProgram, Subsignature, SwitchedOffByALine, TextNormalisation,
+    TypeFinding, UnwantedCategory,
 };
 
 use crate::account::{Account, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness};
 use crate::archive_entry_lines::{self, MalformedArchiveEntryLine};
 use crate::certificate_lines::{
-    CertificateFile, MalformedCertificateLine, ReadCertificateLine, repeats_a_stored_rule,
+    CertificateFile, CertificateRulesInForce, MalformedCertificateLine, ReadCertificateLine,
 };
 use crate::container::{self, ContainerError, ContainerKind, Member};
 use crate::container_lines::{self, MalformedContainerLine, ReadContainerLine};
@@ -46,9 +46,7 @@ use crate::type_names::{
     GENERIC_GROUP, GROUPS_MATCHED_AGAINST_NORMALISED_TEXT, KINDS_FOUND_BEYOND_THE_REFERENCE,
     TEXT_TARGET_GROUP, TYPE_RECOGNITION_GROUP, describe_object_kinds,
 };
-use crate::url_lines::{
-    self, MalformedUrlLine, ReadUrlLine, UrlFile, shadowed_by_an_allowed_digest,
-};
+use crate::url_lines::{self, MalformedUrlLine, ReadUrlLine, UrlFile, UrlRulesInForce};
 
 const DEFAULT_FILE_TYPES: &str = "the signature format's default file types";
 const UNOFFICIAL_SUFFIX: &str = ".UNOFFICIAL";
@@ -491,9 +489,9 @@ pub fn compile_within(
         switch_lines: BTreeMap::new(),
         magic: Vec::new(),
         switches: EngineSwitches::default(),
-        certificate_rules: Vec::new(),
+        certificate_rules: CertificateRulesInForce::default(),
         icon_groups: None,
-        url_rules: Vec::new(),
+        url_rules: UrlRulesInForce::default(),
         startup_program_loaded: false,
         proof_steps: BTreeMap::new(),
         proof_bounds,
@@ -581,9 +579,9 @@ struct Loader<'i> {
     switch_lines: BTreeMap<SwitchModule, SwitchLine>,
     magic: Vec<file_type_lines::MagicLine>,
     switches: EngineSwitches,
-    certificate_rules: Vec<CertificateRule>,
+    certificate_rules: CertificateRulesInForce,
     icon_groups: Option<IconGroups>,
-    url_rules: Vec<UrlRule>,
+    url_rules: UrlRulesInForce,
     startup_program_loaded: bool,
     proof_steps: BTreeMap<String, DatabaseProofSteps>,
     proof_bounds: ProgramProofBounds,
@@ -671,18 +669,19 @@ impl Loader<'_> {
         self.account_for_what_is_switched_off(&enabled);
         self.image
             .record_switched_off(self.account.switched_off.clone());
-        for rule in self.certificate_rules.drain(..).rev() {
+        for rule in self.certificate_rules.into_rules().into_iter().rev() {
             self.image.add_certificate_rule(rule);
         }
         if let Some(groups) = self.icon_groups.take() {
             self.image.set_icon_groups(groups);
         }
-        if !self.url_rules.is_empty() {
+        let url_rules = self.url_rules.into_rules();
+        if !url_rules.is_empty() {
             self.image
                 .set_top_level_domains(&top_level_domains())
                 .map_err(DatabaseError::Image)?;
         }
-        for rule in self.url_rules.drain(..) {
+        for rule in url_rules {
             self.image.add_url_rule(rule);
         }
         self.image
@@ -1364,11 +1363,10 @@ impl Loader<'_> {
                     LineOutcome::OutsideFunctionalityLevel
                 }
                 ReadCertificateLine::Rule(rule) => {
-                    if repeats_a_stored_rule(&self.certificate_rules, &rule) {
-                        LineOutcome::ShadowedByDuplicate
-                    } else {
-                        self.certificate_rules.push(rule);
+                    if self.certificate_rules.add_unless_repeated(rule) {
                         LineOutcome::Compiled
+                    } else {
+                        LineOutcome::ShadowedByDuplicate
                     }
                 }
             });
@@ -1433,11 +1431,10 @@ impl Loader<'_> {
                 ReadUrlLine::Comment => LineOutcome::Comment,
                 ReadUrlLine::OutsideFunctionalityLevel => LineOutcome::OutsideFunctionalityLevel,
                 ReadUrlLine::Rule(rule) => {
-                    if shadowed_by_an_allowed_digest(&self.url_rules, &rule) {
-                        LineOutcome::ShadowedByDuplicate
-                    } else {
-                        self.url_rules.push(rule);
+                    if self.url_rules.add_unless_its_digest_is_allowed(rule) {
                         LineOutcome::Compiled
+                    } else {
+                        LineOutcome::ShadowedByDuplicate
                     }
                 }
             });

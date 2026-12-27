@@ -29,6 +29,7 @@ mod program_inertness;
 mod program_interface;
 mod program_lowering;
 mod program_text;
+mod ranked_entries;
 mod regular_expression_classes;
 mod regular_expression_subsignatures;
 mod regular_expression_syntax;
