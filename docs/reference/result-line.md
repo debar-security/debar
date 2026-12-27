@@ -7,7 +7,7 @@ description: "The fields of one line of debar scan's JSON Lines output, from its
 
 One line of `debar scan`'s JSON Lines output: the result for one file, written as soon as that file finishes. A line is a scanned record (it has `verdict` and no `error`), an error record (it has `error`) or a skipped record (it has `skipped`).
 
-The JSON Schema is [`specs/scan-result-line.schema.json`](https://github.com/debar-security/debar/blob/main/specs/scan-result-line.schema.json); Debar's tests check that it lists every value the program can write in a field with a fixed set of values, and check the result lines of their scans against it.
+The JSON Schema is [`specs/scan-result-line.schema.json`](https://github.com/debar-security/debar/blob/main/specs/scan-result-line.schema.json); Debar's tests check that each list of allowed values in it is the list the program writes.
 
 ## Fields
 

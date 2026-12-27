@@ -325,7 +325,7 @@ fn result_line_page(schema: &Value) -> Result<String, UnexpectedOutput> {
     );
     let _ = writeln!(
         page,
-        "{}\n\nThe JSON Schema is [`{RESULT_LINE_SCHEMA}`](https://github.com/debar-security/debar/blob/main/{RESULT_LINE_SCHEMA}); Debar's tests check that it lists every value the program can write in a field with a fixed set of values, and check the result lines of their scans against it.\n",
+        "{}\n\nThe JSON Schema is [`{RESULT_LINE_SCHEMA}`](https://github.com/debar-security/debar/blob/main/{RESULT_LINE_SCHEMA}); Debar's tests check that each list of allowed values in it is the list the program writes.\n",
         text(schema, "description")?
     );
     page.push_str("## Fields\n\n");
