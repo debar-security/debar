@@ -14,13 +14,15 @@ use debar_formats::{
     PartBytes, PartRole, PartSource, Stage,
 };
 use debar_image::{
-    Category, ContentSubsignature, Expression, FoundBy, Image, ImageBuilder, Indicator,
-    KindCondition, LogicalConditions, LogicalOutcome, LogicalSignature, ObjectKind, Placement,
-    Subsignature,
+    Category, ContentSubsignature, Expression, ExpressionAnchoring, ExpressionForm,
+    ExpressionMatches, FoundBy, Image, ImageBuilder, Indicator, KindCondition, KindDescription,
+    LogicalConditions, LogicalOutcome, LogicalSignature, ObjectKind, OwnBytes, PatternOutcome,
+    PatternSignature, Placement, RecognitionRank, RegularExpressionSubsignature, SignatureGroup,
+    Subsignature, WithItsOptionsSwitchedOff,
 };
 use debar_scan::{
-    FinishedObject, FormatModules, Matching, ObjectBytes, ObjectObserver, ScanReport, ScanSettings,
-    Sight, Sighting, Unobserved, scan_with_modules,
+    FinishedObject, FormatModules, Limits, Matching, ObjectBytes, ObjectObserver, ScanReport,
+    ScanSettings, Sight, Sighting, Unobserved, scan_with_modules,
 };
 use test_container::{
     GENERIC, MAGIC, TEST_CONTAINER, add_body, add_program_reading_every_byte, exact,
@@ -28,12 +30,17 @@ use test_container::{
 };
 
 const ALONE: u8 = b'A';
+const ALONE_AS_A_PAGE: u8 = b'P';
 const STORED: u8 = b'S';
 const RECORD_HEADER: u64 = 5;
 const LENGTH: usize = 40_000;
 const FOUND: &[u8] = b"FOUNDBODY";
 const RUN: &[u8] = b"PROGRAMBODY";
 const PLACED: &[u8] = b"PLACEDBODY";
+const PLACED_FOR_AN_EXPRESSION: &[u8] = b"EXPRESSIONBODY";
+const SEARCHED_WITHOUT_A_MATCH: &[u8] = b"SEARCHEDBODY";
+const IN_A_PAGE: &[u8] = b"PAGEBODY";
+const OF_PAGES: SignatureGroup = SignatureGroup(1);
 
 struct RecordsMatchedAlone;
 
@@ -80,15 +87,17 @@ impl<'o> PartSource<'o> for Records<'o> {
         self.at = offset + length;
         Ok(Some(ModuleOutput::Part(Part {
             bytes: PartBytes::Window { offset, length },
-            role: if role == ALONE {
-                PartRole::MatchedAlone {
+            role: match role {
+                ALONE => PartRole::MatchedAlone {
                     kind: ObjectKind::BinaryData,
-                }
-            } else {
-                PartRole::Child {
+                },
+                ALONE_AS_A_PAGE => PartRole::MatchedAlone {
+                    kind: ObjectKind::Html,
+                },
+                _ => PartRole::Child {
                     kind: None,
                     found_by: FoundBy::TheReference,
-                }
+                },
             },
         })))
     }
@@ -112,12 +121,35 @@ fn bytes_with(body: &[u8]) -> Vec<u8> {
     bytes
 }
 
+fn written(body: &[u8]) -> Subsignature {
+    Subsignature::Content(ContentSubsignature {
+        placement: Placement::Anywhere,
+        patterns: vec![exact(body)],
+    })
+}
+
+fn searched_behind_the_first(expression: &str) -> Subsignature {
+    Subsignature::RegularExpression(RegularExpressionSubsignature {
+        trigger: Some(Expression::Subsignature {
+            index: 0,
+            count: None,
+        }),
+        placement: Placement::Anywhere,
+        expression: ExpressionForm::Linear(regex_syntax::Parser::new().parse(expression).unwrap()),
+        anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
+        matches: ExpressionMatches::First,
+        bounded_by_shift: false,
+        with_its_options_switched_off: WithItsOptionsSwitchedOff::TheSame,
+    })
+}
+
 fn add_logical(
     builder: &mut ImageBuilder,
     name: &str,
-    subsignature: Subsignature,
-    conditions: &LogicalConditions,
+    subsignatures: &[Subsignature],
+    intermediates: Vec<KindCondition>,
 ) {
+    let last = u16::try_from(subsignatures.len()).unwrap() - 1;
     builder
         .add_logical_signature(&LogicalSignature {
             outcome: LogicalOutcome::Detection,
@@ -126,11 +158,14 @@ fn add_logical(
             name,
             indicator: Indicator::Strong,
             expression: &Expression::Subsignature {
-                index: 0,
+                index: last,
                 count: None,
             },
-            subsignatures: &[subsignature],
-            conditions,
+            subsignatures,
+            conditions: &LogicalConditions {
+                intermediates,
+                ..LogicalConditions::default()
+            },
         })
         .unwrap();
 }
@@ -139,19 +174,58 @@ fn image() -> Vec<u8> {
     let mut builder = test_container_image_builder().unwrap();
     add_body(&mut builder, "Test.Found", FOUND).unwrap();
     add_program_reading_every_byte(&mut builder, "Test.Program", RUN).unwrap();
+    let two_deep = vec![KindCondition::Kind(TEST_CONTAINER); 2];
     add_logical(
         &mut builder,
         "Test.TwoDeep",
-        Subsignature::Content(ContentSubsignature {
+        &[written(PLACED)],
+        two_deep.clone(),
+    );
+    add_logical(
+        &mut builder,
+        "Test.ExpressionTwoDeep",
+        &[
+            written(PLACED_FOR_AN_EXPRESSION),
+            searched_behind_the_first("EXPRESSION(?-u:[A-Z])ODY"),
+        ],
+        two_deep,
+    );
+    add_logical(
+        &mut builder,
+        "Test.NeverMatches",
+        &[
+            written(SEARCHED_WITHOUT_A_MATCH),
+            searched_behind_the_first("SEARCHED(?-u:[0-9])ODY"),
+        ],
+        Vec::new(),
+    );
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: OF_PAGES,
+            category: Category::Malware,
             placement: Placement::Anywhere,
-            patterns: vec![exact(PLACED)],
-        }),
-        &LogicalConditions {
-            intermediates: vec![
-                KindCondition::Kind(TEST_CONTAINER),
-                KindCondition::Kind(TEST_CONTAINER),
-            ],
-            ..LogicalConditions::default()
+            report_rank: 0,
+            pattern: &exact(IN_A_PAGE),
+            outcome: PatternOutcome::Detection {
+                name: "Test.InAPage",
+                indicator: Indicator::Strong,
+            },
+        })
+        .unwrap();
+    builder.describe_object_kind(
+        ObjectKind::Html,
+        KindDescription {
+            format_name: "a page".to_owned(),
+            groups: vec![OF_PAGES],
+            recognition: RecognitionRank::default(),
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: false,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: None,
+            executable: false,
         },
     );
     builder.finish().unwrap()
@@ -225,15 +299,76 @@ fn every_copy_of_bytes_that_held_something_is_matched() {
 
 #[test]
 fn the_same_bytes_are_matched_again_inside_other_kinds_of_object() {
-    let bytes = bytes_with(PLACED);
-    let inner = holding(&[(ALONE, &bytes)]);
+    for (body, name) in [
+        (PLACED, "Test.TwoDeep"),
+        (PLACED_FOR_AN_EXPRESSION, "Test.ExpressionTwoDeep"),
+    ] {
+        let bytes = bytes_with(body);
+        let inner = holding(&[(ALONE, &bytes)]);
+        let report = scanned(
+            &holding(&[(ALONE, &bytes), (STORED, &inner)]),
+            &every_match(),
+            &mut Unobserved,
+        );
+
+        assert_eq!(names(&report), [name]);
+    }
+}
+
+#[test]
+fn the_same_bytes_are_matched_again_as_another_kind_of_object() {
+    let bytes = bytes_with(IN_A_PAGE);
     let report = scanned(
-        &holding(&[(ALONE, &bytes), (STORED, &inner)]),
+        &holding(&[(ALONE, &bytes), (ALONE_AS_A_PAGE, &bytes)]),
         &every_match(),
         &mut Unobserved,
     );
 
-    assert_eq!(names(&report), ["Test.TwoDeep"]);
+    assert_eq!(names(&report), ["Test.InAPage"]);
+}
+
+#[test]
+fn bytes_whose_matching_met_a_limit_are_matched_again() {
+    let bytes = bytes_with(SEARCHED_WITHOUT_A_MATCH);
+    let copies = |count: usize, largest_for_expressions: u64| {
+        let settings = ScanSettings {
+            largest_object_for_regular_expressions: Some(largest_for_expressions),
+            ..every_match()
+        };
+        let records = vec![(ALONE, bytes.as_slice()); count];
+        scanned(&holding(&records), &settings, &mut Unobserved).work_spent
+    };
+    let a_copy_more = |largest: u64| copies(4, largest) - copies(3, largest);
+    let passed_over = a_copy_more(u64::MAX);
+    let past_the_limit = a_copy_more(1000);
+
+    assert!(
+        past_the_limit > passed_over * 3 / 2,
+        "a copy more cost {past_the_limit} past the limit, {passed_over} within it"
+    );
+}
+
+#[test]
+fn copies_not_matched_again_count_against_the_limits_of_a_scan() {
+    let bytes = bytes_with(b"0");
+    let limited = |most_files: u64| {
+        let settings = ScanSettings {
+            limits: Limits {
+                most_files: Some(most_files),
+                ..Limits::default()
+            },
+            ..every_match()
+        };
+        let report = scanned(
+            &holding(&[(ALONE, bytes.as_slice()); 5]),
+            &settings,
+            &mut Unobserved,
+        );
+        report.limits.len()
+    };
+
+    assert_eq!(limited(6), 0);
+    assert_eq!(limited(4), 1);
 }
 
 #[derive(Default)]
