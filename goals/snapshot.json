@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T19:03:22Z",
+ "generatedAt": "2026-12-27T19:30:58Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -876,7 +876,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 9,
+    "open": 10,
     "closed14d": 18,
     "active": 3,
     "waiting": 0
@@ -979,6 +979,16 @@
      "number": 1215,
      "title": "A boundary inside a body is missed where a line ending falls on a 128 KiB edge",
      "url": "https://github.com/debar-security/debar/issues/1215",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1218,
+     "title": "A body in both wide and narrow form is counted once more than by the reference when their first parts stand in another order",
+     "url": "https://github.com/debar-security/debar/issues/1218",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2911,7 +2921,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 205,
+    "open": 207,
     "closed14d": 4,
     "active": 13,
     "waiting": 0
@@ -5071,6 +5081,26 @@
      "number": 1217,
      "title": "A mail's text that is not read as a page: named too often when cut short, charged too little when too large",
      "url": "https://github.com/debar-security/debar/issues/1217",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1219,
+     "title": "The reference counts one match twice just before a 128 KiB edge",
+     "url": "https://github.com/debar-security/debar/issues/1219",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1220,
+     "title": "Bodies with hundreds of negated bytes are charged less work than they cost",
+     "url": "https://github.com/debar-security/debar/issues/1220",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
