@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T17:08:43Z",
+ "generatedAt": "2026-12-27T17:09:39Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -323,7 +323,7 @@
       "title": "Decipher PDF streams that name their own crypt filter",
       "url": "https://github.com/debar-security/debar/pull/1166",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -839,7 +839,7 @@
      "title": "Run programs attached to ELF and Mach-O files, and let a program choose its content's kind and read it back",
      "url": "https://github.com/debar-security/debar/pull/1200",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -851,7 +851,7 @@
      "title": "Answer the signature program calls that need no new machinery",
      "url": "https://github.com/debar-security/debar/pull/1214",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -876,9 +876,9 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 10,
+    "open": 9,
     "closed14d": 18,
-    "active": 4,
+    "active": 3,
     "waiting": 0
    },
    "measurement": null,
@@ -936,7 +936,7 @@
       "title": "Test container signatures on the attachments of a mail message",
       "url": "https://github.com/debar-security/debar/pull/1191",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -1167,18 +1167,6 @@
     }
    ],
    "pullRequests": [
-    {
-     "number": 1090,
-     "title": "Match macro subsignatures and boundaries inside a body",
-     "url": "https://github.com/debar-security/debar/pull/1090",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass-merges",
-      "harness": "pending"
-     }
-    },
     {
      "number": 1189,
      "title": "Count a body in several parts once for each match of its last part",
@@ -2261,9 +2249,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "7b160c0a66e02b702b0a0cf450326b2a727a1c0c",
-     "committedAt": "2026-12-27T16:31:17Z",
-     "commitsBehindMain": 1,
+     "sha": "0a5f6ce0ee45a3e826c7479764a9b27ee166d37e",
+     "committedAt": "2026-12-27T17:08:19Z",
+     "commitsBehindMain": 0,
      "mainHead": "0a5f6ce0ee45a3e826c7479764a9b27ee166d37e"
     },
     "checks": {
@@ -2538,7 +2526,7 @@
       "title": "Publish the documentation as a versioned, searchable site",
       "url": "https://github.com/debar-security/debar/pull/746",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "stale",
@@ -2573,7 +2561,7 @@
      "title": "Publish the documentation, with its reference generated from the program",
      "url": "https://github.com/debar-security/debar/pull/1212",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pass",
@@ -2737,7 +2725,7 @@
      "title": "Say where a release runs, how to check it and what it holds",
      "url": "https://github.com/debar-security/debar/pull/1076",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -3932,7 +3920,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4073,7 +4061,7 @@
       "title": "Scan the page text and objects held in PDF streams the reference misreads",
       "url": "https://github.com/debar-security/debar/pull/867",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4124,7 +4112,7 @@
       "title": "Match a VBA module's source whole, however it is compressed",
       "url": "https://github.com/debar-security/debar/pull/1106",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -4145,7 +4133,7 @@
       "title": "Scan the compressed pictures of Excel workbooks and Word documents",
       "url": "https://github.com/debar-security/debar/pull/1128",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -4186,7 +4174,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4257,7 +4245,7 @@
       "title": "Leave a picture incomplete when the system refuses its memory, instead of ending the process",
       "url": "https://github.com/debar-security/debar/pull/1084",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -4571,7 +4559,7 @@
       "title": "Take a file for Debar's own only where its owner's number stands for one user",
       "url": "https://github.com/debar-security/debar/pull/1058",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -4873,7 +4861,7 @@
       "title": "Read ZIP members told in ZIP64 fields, and what stands at a mark in a program",
       "url": "https://github.com/debar-security/debar/pull/1138",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -5138,7 +5126,7 @@
      "title": "Refuse an update whose folders another user's symbolic link leads to",
      "url": "https://github.com/debar-security/debar/pull/1102",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "none",
