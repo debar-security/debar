@@ -1051,6 +1051,69 @@ fn a_program_of_a_kind_that_never_runs_is_accepted_whatever_it_needs() {
 }
 
 #[test]
+fn only_a_program_on_metadata_or_on_the_loading_of_the_databases_is_one_that_never_runs() {
+    for (kind, trigger, never_runs) in [
+        (START_UP, "", Some(ProgramReadiness::NotObeyed)),
+        (TRIGGERED, TRIGGER, None),
+        (257, "", None),
+        (258, "", None),
+        (259, "", None),
+        (METADATA_HOOK, "", Some(ProgramReadiness::NeverRuns)),
+        (261, "", None),
+        (262, "", None),
+    ] {
+        let program = that_stops_what_runs_it(kind, trigger, None);
+
+        let compiled = compile_files(&[("own.cbc", program.as_bytes())]).unwrap();
+
+        let readiness = &compiled.account.programs[0].readiness;
+        match never_runs {
+            Some(expected) => assert_eq!(*readiness, expected, "kind {kind}"),
+            None => assert!(
+                !matches!(
+                    readiness,
+                    ProgramReadiness::NeverRuns | ProgramReadiness::NotObeyed
+                ) && !outcomes(&compiled, "own.cbc").contains(&LineOutcome::NeverReports),
+                "kind {kind}: {readiness:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn the_trigger_of_a_program_that_never_runs_is_read_like_any_other() {
+    const LACKS_A_SUBSIGNATURE: &str = "Test.Program;Engine:51-255,Target:0;0&1;41424344";
+    for kind in [TRIGGERED, START_UP, METADATA_HOOK] {
+        let program = that_stops_what_runs_it(kind, LACKS_A_SUBSIGNATURE, None);
+
+        let compiled = compile_files(&[("own.cbc", program.as_bytes())]);
+
+        assert!(compiled.is_err(), "kind {kind}");
+    }
+}
+
+#[test]
+fn a_program_that_never_runs_whose_name_is_ignored_is_ignored() {
+    for kind in [START_UP, METADATA_HOOK] {
+        let program = that_stops_what_runs_it(kind, TRIGGER, None);
+
+        let compiled = compile_files(&[
+            ("own.cbc", program.as_bytes()),
+            ("own.ign2", b"Test.Program\n"),
+        ])
+        .unwrap();
+
+        assert!(
+            outcomes(&compiled, "own.cbc")
+                .iter()
+                .all(|outcome| *outcome == LineOutcome::Ignored),
+            "kind {kind}"
+        );
+        assert_eq!(compiled.account.programs, Vec::new(), "kind {kind}");
+    }
+}
+
+#[test]
 fn a_malformed_signature_program_fails_the_compile() {
     let cases = [
         (
