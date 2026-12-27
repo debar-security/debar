@@ -51,6 +51,13 @@ pub enum LastTrailer {
     ReadFirstWithoutAnEncryption,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandlerWritten<'w> {
+    AsUsual,
+    Changed(&'w str, &'w str),
+    OpenedByAnEmptyOwnerPasswordToAnotherKey,
+}
+
 pub enum Part<'p> {
     Plain(&'p [u8]),
     Script(&'p [u8]),
@@ -75,7 +82,39 @@ pub fn pdf_with_a_security_handler(
     stored: Stored,
     ending: Ending,
 ) -> Vec<u8> {
-    let (file_key, dictionary) = security_handler(handler, user_password);
+    pdf_whose_security_handler_is_written(
+        handler,
+        HandlerWritten::AsUsual,
+        user_password,
+        parts,
+        stored,
+        ending,
+    )
+}
+
+pub fn pdf_whose_security_handler_is_written(
+    handler: Handler,
+    written: HandlerWritten<'_>,
+    user_password: &[u8],
+    parts: &[Part<'_>],
+    stored: Stored,
+    ending: Ending,
+) -> Vec<u8> {
+    let (owner_password, key_of_the_owner) = match written {
+        HandlerWritten::AsUsual | HandlerWritten::Changed(..) => {
+            (OWNER_PASSWORD, FILE_KEY_OF_REVISION_6)
+        }
+        HandlerWritten::OpenedByAnEmptyOwnerPasswordToAnotherKey => (b"".as_slice(), [9; 32]),
+    };
+    let (file_key, usual) =
+        security_handler(handler, user_password, owner_password, &key_of_the_owner);
+    let dictionary = match written {
+        HandlerWritten::Changed(from, to) => {
+            assert!(usual.contains(from), "{from} in {usual}");
+            usual.replacen(from, to, 1)
+        }
+        HandlerWritten::AsUsual | HandlerWritten::OpenedByAnEmptyOwnerPasswordToAnotherKey => usual,
+    };
     let encrypt = parts.len() + 1;
     let named = format!(
         "/Root 1 0 R /Encrypt {encrypt} 0 R /ID [<{id}> <{id}>]",
@@ -222,7 +261,12 @@ fn start_saved_for_the_web(number: usize, named: &str) -> Vec<u8> {
     start(BYTES_BEFORE_THE_START + start(0).len()).into_bytes()
 }
 
-fn security_handler(handler: Handler, user_password: &[u8]) -> (Vec<u8>, String) {
+fn security_handler(
+    handler: Handler,
+    user_password: &[u8],
+    owner_password: &[u8],
+    key_of_the_owner: &[u8],
+) -> (Vec<u8>, String) {
     match handler {
         Handler::Rc4OfRevision2 => {
             let owner = owner_hash(2, 5, user_password);
@@ -272,11 +316,11 @@ fn security_handler(handler: Handler, user_password: &[u8]) -> (Vec<u8>, String)
             );
             let owner_salts = b"ovsaltsOkeysalt!";
             let mut owner =
-                Sha256::digest([OWNER_PASSWORD, &owner_salts[..8], &user].concat()).to_vec();
+                Sha256::digest([owner_password, &owner_salts[..8], &user].concat()).to_vec();
             owner.extend_from_slice(owner_salts);
             let owner_key = aes_256_unpadded(
-                &Sha256::digest([OWNER_PASSWORD, &owner_salts[8..], &user].concat()),
-                &key,
+                &Sha256::digest([owner_password, &owner_salts[8..], &user].concat()),
+                key_of_the_owner,
             );
             (
                 key,
@@ -298,11 +342,11 @@ fn security_handler(handler: Handler, user_password: &[u8]) -> (Vec<u8>, String)
             let user_key =
                 aes_256_unpadded(&revision_6_hash(user_password, &user_salts[8..], &[]), &key);
             let owner_salts = b"ovsaltsOkeysalt!";
-            let mut owner = revision_6_hash(OWNER_PASSWORD, &owner_salts[..8], &user);
+            let mut owner = revision_6_hash(owner_password, &owner_salts[..8], &user);
             owner.extend_from_slice(owner_salts);
             let owner_key = aes_256_unpadded(
-                &revision_6_hash(OWNER_PASSWORD, &owner_salts[8..], &user),
-                &key,
+                &revision_6_hash(owner_password, &owner_salts[8..], &user),
+                key_of_the_owner,
             );
             (
                 key,

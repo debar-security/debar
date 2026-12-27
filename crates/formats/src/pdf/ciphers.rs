@@ -5,6 +5,7 @@ use debar_platform::input::InputError;
 use md5::{Digest as _, Md5};
 use rc4::{KeyInit as _, Rc4, StreamCipher as _};
 
+use crate::pdf::encryption_settings::Methods;
 use crate::pulled::{Pull, SOURCE_READ_BYTES};
 
 const AES_BLOCK_BYTES: usize = 16;
@@ -35,9 +36,7 @@ pub enum Method {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decryption {
     pub file_key: Vec<u8>,
-    pub streams: Method,
-    pub strings: Method,
-    pub embedded_files: Method,
+    pub methods: Methods,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,15 +84,15 @@ enum CipherKind {
 impl Decryption {
     pub fn of_a_stream(&self, object_id: u32, an_embedded_file: bool) -> Deciphering {
         let method = if an_embedded_file {
-            self.embedded_files
+            self.methods.embedded_files
         } else {
-            self.streams
+            self.methods.streams
         };
         self.deciphering(method, object_id)
     }
 
     pub fn of_a_string(&self, object_id: u32) -> Deciphering {
-        self.deciphering(self.strings, object_id)
+        self.deciphering(self.methods.strings, object_id)
     }
 
     fn deciphering(&self, method: Method, object_id: u32) -> Deciphering {
