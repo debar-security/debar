@@ -71,3 +71,11 @@ What a scan finds inside a PDF document, as a user of the supported signature fo
 - However the objects of a document overlap, refer to each other or fail to end, all reading of its text is counted against one bound that grows with its size; what is left when it is spent names `damaged-structure`, and what does not fit the memory for reading again names `regenerated-reading-memory`.
 - A limit that refuses such a stream is named, and the rest of the document is scanned.
 - `debar comparison-report` scans what the reference scanner does, unless it is given `--unproved-extra-content`.
+
+## Everything In A PDF Is Read, However Many Objects It Has
+
+- The reference scanner reads the first 65,536 objects it finds in a PDF, the objects in object streams counted with the others. In native mode Debar reads those, then every object past them in the same way, as extra content (`specs/extra-content.lazyspec.md`): streams, scripts, page text, the objects in object streams, and what the document says it does. So it does in an encrypted PDF it opens.
+- The encryption dictionary is sought among the first 65,536 objects only. A PDF that states it later is not opened: `encrypted-document` is named and the scan is not wholly scanned.
+- An object may name one on the other side of that count, such as a page its content or an action its script. What it names is then scanned as if both stood before the count.
+- Objects past the count are held within `memory.container-reading`. Those that do not fit are not read, `container-reading` is named and the scan is not wholly scanned.
+- `debar comparison-report` reads no object past the count, unless it is given `--unproved-extra-content`.

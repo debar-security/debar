@@ -18,7 +18,7 @@ use crate::pdf::object_streams::{
     DecodedAgain, FoundObjects, KeptObjectStream, MemberText, ObjectStreamLayout, ObjectStreams,
     object_stream_layout,
 };
-use crate::pdf::objects::{Filter, Home, Mark, ObjectTable, PdfObject, StreamBounds};
+use crate::pdf::objects::{Filter, Home, Mark, Marks, ObjectTable, PdfObject, StreamBounds};
 use crate::pdf::page_text::PageTextOf;
 use crate::pdf::reading_by_the_format::{
     ReadByTheReference, ReadingByTheFormat, is_read_by_the_format_too,
@@ -55,6 +55,49 @@ pub enum Extracted<'o> {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    EveryPart,
+    ThePageTextAlone,
+}
+
+impl Wanted {
+    pub fn once_marked_since(before: Marks, object: &PdfObject) -> Option<Self> {
+        let now = object.marks;
+        let form = ExtractedAs::with_marks(now, object);
+        if form == ExtractedAs::Nothing {
+            None
+        } else if form != ExtractedAs::with_marks(before, object) {
+            Some(Self::EveryPart)
+        } else if now.has(Mark::Contents) && !before.has(Mark::Contents) {
+            Some(Self::ThePageTextAlone)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExtractedAs {
+    Nothing,
+    AStream(StreamBounds),
+    ItsScripts,
+    TheWholeObject,
+}
+
+impl ExtractedAs {
+    fn with_marks(marks: Marks, object: &PdfObject) -> Self {
+        if !dumped(marks) {
+            return Self::Nothing;
+        }
+        match (object.home, object.stream) {
+            (Home::Document, Some(stream)) if marks.has(Mark::Stream) => Self::AStream(stream),
+            _ if marks.has(Mark::JavaScript) => Self::ItsScripts,
+            _ => Self::TheWholeObject,
+        }
+    }
+}
+
 pub struct Extraction<'d, 'o> {
     pub document: &'d DocumentBytes<'o>,
     pub header: u64,
@@ -71,20 +114,17 @@ impl<'o> Extraction<'_, 'o> {
     pub fn extract(
         &mut self,
         index: usize,
+        wanted: Wanted,
         context: &mut ModuleContext,
     ) -> Result<Extracted<'o>, ModuleError> {
         let Some(object) = self.table.get(index).cloned() else {
             return Ok(Extracted::Nothing);
         };
-        if !dumped(&object) {
-            return Ok(Extracted::Nothing);
-        }
-        match (object.home, object.stream) {
-            (Home::Document, Some(stream)) if object.marks.has(Mark::Stream) => {
-                self.stream(index, &object, stream, context)
-            }
-            _ if object.marks.has(Mark::JavaScript) => self.scripts(&object, context),
-            _ => self.whole_object(&object, context),
+        match ExtractedAs::with_marks(object.marks, &object) {
+            ExtractedAs::Nothing => Ok(Extracted::Nothing),
+            ExtractedAs::AStream(stream) => self.stream(index, &object, stream, wanted, context),
+            ExtractedAs::ItsScripts => self.scripts(&object, context),
+            ExtractedAs::TheWholeObject => self.whole_object(&object, context),
         }
     }
 
@@ -93,6 +133,7 @@ impl<'o> Extraction<'_, 'o> {
         index: usize,
         object: &PdfObject,
         stream: StreamBounds,
+        wanted: Wanted,
         context: &mut ModuleContext,
     ) -> Result<Extracted<'o>, ModuleError> {
         let dictionary_length = stream.start.saturating_sub(object.start);
@@ -108,10 +149,15 @@ impl<'o> Extraction<'_, 'o> {
             *self.read_by_the_reference = Some(ReadByTheReference::as_empty(stream.start));
             return Ok(Extracted::Nothing);
         }
-        let layout = object_stream_layout(self.document, object.start, dictionary_length);
+        let layout = match wanted {
+            Wanted::EveryPart => {
+                object_stream_layout(self.document, object.start, dictionary_length)
+            }
+            Wanted::ThePageTextAlone => None,
+        };
         let window = StreamWindow::new(self.document.object().clone(), stream.start, length)
             .inflated_with(self.document.kept_inflater());
-        let filters = object.filters.as_slice();
+        let filters = object.filters.in_order();
         let mut keeping = if layout.is_some() {
             Keeping::AnObjectStream(context.keep_auxiliary_content())
         } else {
@@ -287,14 +333,14 @@ impl<'o> Extraction<'_, 'o> {
         keeping: &mut Keeping,
         context: &ModuleContext,
     ) -> Result<(StreamWindow<'o>, Measured), ModuleError> {
-        let filters = object.filters.as_slice();
+        let filters = object.filters.in_order();
         let window =
             match stream_deciphering(self.decryption, self.document, object, dictionary_length) {
                 Deciphering::Copied => window,
                 Deciphering::Deciphered(cipher) => window.deciphered_with(cipher),
                 Deciphering::Refused => return Ok((window, refused_deciphering())),
             };
-        let measured = measure(&window, filters, keeping, context)?;
+        let measured = measure(&window, &filters, keeping, context)?;
         Ok((window, measured))
     }
 
@@ -447,8 +493,7 @@ fn stored_page_text<'o>(window: &StreamWindow<'o>, wanted: bool) -> PageText<'o>
     }))
 }
 
-fn dumped(object: &PdfObject) -> bool {
-    let marks = object.marks;
+pub fn dumped(marks: Marks) -> bool {
     if marks.has(Mark::Uri) {
         return false;
     }
