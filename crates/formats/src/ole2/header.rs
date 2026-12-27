@@ -126,6 +126,13 @@ impl Geometry {
         }
     }
 
+    pub fn read_by_the_format_but_for_the_cutoff(&self) -> Self {
+        Self {
+            mini_stream_cutoff: self.mini_stream_cutoff,
+            ..self.read_by_the_format()
+        }
+    }
+
     pub fn reads_as(&self, other: &Self) -> bool {
         self.sectors_hold == other.sectors_hold
             && self.mini_stream_cutoff == other.mini_stream_cutoff
