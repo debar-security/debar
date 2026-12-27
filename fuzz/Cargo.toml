@@ -710,6 +710,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "built_in_alerts"
+path = "../crates/formats/fuzz_targets/built_in_alerts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "szdd_files"
 path = "../crates/formats/fuzz_targets/szdd_files.rs"
 test = false

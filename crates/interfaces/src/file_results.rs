@@ -25,6 +25,7 @@ use crate::detection_name::DetectionName;
 use crate::scan_stop::{ScanStop, StopReason as LibraryStopReason, stop_that_ended_the_read};
 use crate::settings_table::{Setting, SettingId, settings_table};
 use crate::walking::{Continue, SkipReason, ThreadsError};
+use crate::written_enum::written_enum;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Outcome {
@@ -35,15 +36,33 @@ pub enum Outcome {
     Detected,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileVerdict {
-    Clean,
-    Incomplete,
-    Detected,
+written_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FileVerdict {
+        Clean => "clean",
+        Incomplete => "incomplete",
+        Detected => "detected",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectInTheScan(LayerId);
+
+written_enum! {
+    #[derive(Debug, Clone, Copy)]
+    enum CauseWord {
+        NotBuilt => "not-built",
+        Encrypted => "encrypted",
+        Limit => "limit",
+        ProgramFault => "program-fault",
+        ProgramStop => "program-stop",
+        Damage => "damage",
+        Unsupported => "unsupported",
+        Setting => "setting",
+        NotAccountedFor => "not-accounted-for",
+        DatabaseSwitch => "database-switch",
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotScannedCause {
@@ -82,17 +101,18 @@ impl NotScannedCause {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::NotBuilt => "not-built",
-            Self::Encrypted => "encrypted",
-            Self::Limit => "limit",
-            Self::ProgramFault => "program-fault",
-            Self::ProgramStop => "program-stop",
-            Self::Damage => "damage",
-            Self::Unsupported => "unsupported",
-            Self::SwitchedOff(_) => "setting",
-            Self::NotAccountedFor => "not-accounted-for",
-            Self::SwitchedOffByTheDatabases(_) => "database-switch",
+            Self::NotBuilt => CauseWord::NotBuilt,
+            Self::Encrypted => CauseWord::Encrypted,
+            Self::Limit => CauseWord::Limit,
+            Self::ProgramFault => CauseWord::ProgramFault,
+            Self::ProgramStop => CauseWord::ProgramStop,
+            Self::Damage => CauseWord::Damage,
+            Self::Unsupported => CauseWord::Unsupported,
+            Self::SwitchedOff(_) => CauseWord::Setting,
+            Self::NotAccountedFor => CauseWord::NotAccountedFor,
+            Self::SwitchedOffByTheDatabases(_) => CauseWord::DatabaseSwitch,
         }
+        .name()
     }
 
     fn setting(self) -> Option<String> {
@@ -188,70 +208,38 @@ impl NotScanned {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Content {
-    Required,
-    Extra,
-    Listing,
-}
-
-impl Content {
-    const fn finding_kind(self) -> &'static str {
-        match self {
-            Self::Required => "not-scanned",
-            Self::Extra => "extra-not-scanned",
-            Self::Listing => "not-listed",
-        }
+written_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Content {
+        Required => "not-scanned",
+        Extra => "extra-not-scanned",
+        Listing => "not-listed",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum FileErrorKind {
-    Unopenable,
-    UnreadableDirectory,
-    DeeperThanWalkDepth,
-    MoreThanWalkEntries,
-    NotAFile,
-    Unreadable,
-    ChangedWhileScanned,
-    LongerThanStated,
-    SpillDiskFull,
-    SpillShort,
-    SpillWriteFailed,
-    SpillUnreadable,
-    StoreBoundExceeded,
-    StreamTooLarge,
-    StreamCutShort,
-    StreamLongerThanAnnounced,
-    ShuttingDown,
-    ScanWallTime,
-    ScanFailed,
-}
-
-impl FileErrorKind {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Unopenable => "unopenable",
-            Self::UnreadableDirectory => "unreadable-directory",
-            Self::DeeperThanWalkDepth => "deeper-than-walk-depth",
-            Self::MoreThanWalkEntries => "more-than-walk-entries",
-            Self::NotAFile => "not-a-file",
-            Self::Unreadable => "unreadable",
-            Self::ChangedWhileScanned => "changed-while-scanned",
-            Self::LongerThanStated => "longer-than-stated",
-            Self::SpillDiskFull => "spill-disk-full",
-            Self::SpillShort => "spill-short",
-            Self::SpillWriteFailed => "spill-write-failed",
-            Self::SpillUnreadable => "spill-unreadable",
-            Self::StoreBoundExceeded => "store-bound-exceeded",
-            Self::StreamTooLarge => "stream-too-large",
-            Self::StreamCutShort => "stream-cut-short",
-            Self::StreamLongerThanAnnounced => "stream-longer-than-announced",
-            Self::ShuttingDown => StopReason::ShuttingDown.name(),
-            Self::ScanWallTime => StopReason::ScanWallTime.name(),
-            Self::ScanFailed => "scan-failed",
-        }
+written_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum FileErrorKind {
+        Unopenable => "unopenable",
+        UnreadableDirectory => "unreadable-directory",
+        DeeperThanWalkDepth => "deeper-than-walk-depth",
+        MoreThanWalkEntries => "more-than-walk-entries",
+        NotAFile => "not-a-file",
+        Unreadable => "unreadable",
+        ChangedWhileScanned => "changed-while-scanned",
+        LongerThanStated => "longer-than-stated",
+        SpillDiskFull => "spill-disk-full",
+        SpillShort => "spill-short",
+        SpillWriteFailed => "spill-write-failed",
+        SpillUnreadable => "spill-unreadable",
+        StoreBoundExceeded => "store-bound-exceeded",
+        StreamTooLarge => "stream-too-large",
+        StreamCutShort => "stream-cut-short",
+        StreamLongerThanAnnounced => "stream-longer-than-announced",
+        ShuttingDown => StopReason::ShuttingDown.name(),
+        ScanWallTime => StopReason::ScanWallTime.name(),
+        ScanFailed => "scan-failed",
     }
 }
 
@@ -858,11 +846,13 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
 const MOST_FILES_LEFT_OUT_NAMED: usize = 3;
 const WHERE_EVERY_FILE_LEFT_OUT_IS_LISTED: &str = "the account written when the image was compiled";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LeftOutBecause {
-    NotSupported,
-    SwitchedOff,
-    Damaged,
+written_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum LeftOutBecause {
+        NotSupported => "not-supported",
+        SwitchedOff => "database-switch",
+        Damaged => "damaged",
+    }
 }
 
 impl LeftOutBecause {
@@ -871,14 +861,6 @@ impl LeftOutBecause {
             debar_image::LeftOutBecause::NotSupported => Self::NotSupported,
             debar_image::LeftOutBecause::SwitchedOff => Self::SwitchedOff,
             debar_image::LeftOutBecause::Damaged => Self::Damaged,
-        }
-    }
-
-    const fn name(self) -> &'static str {
-        match self {
-            Self::NotSupported => "not-supported",
-            Self::SwitchedOff => "database-switch",
-            Self::Damaged => "damaged",
         }
     }
 }
@@ -993,13 +975,6 @@ pub struct Provenance {
     pub signatures_left_out: Option<SignaturesLeftOut>,
 }
 
-const fn confinement_word(confinement: ConfinementInForce) -> &'static str {
-    match confinement {
-        ConfinementInForce::Confined => "confined",
-        ConfinementInForce::Unconfined => "unconfined",
-    }
-}
-
 #[must_use]
 pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
     let mut record = Map::new();
@@ -1019,7 +994,7 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
             not_scanned,
             ..
         } => {
-            record.insert("verdict".to_owned(), json!(verdict_word(*verdict)));
+            record.insert("verdict".to_owned(), json!(verdict.name()));
             listed.insert("detections", Listed::Detections(detections));
             listed.insert("findings", Listed::Findings(not_scanned));
         }
@@ -1035,10 +1010,7 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
             if *retryable {
                 record.insert("partial".to_owned(), json!(true));
             } else if *detected {
-                record.insert(
-                    "verdict".to_owned(),
-                    json!(verdict_word(FileVerdict::Detected)),
-                );
+                record.insert("verdict".to_owned(), json!(FileVerdict::Detected.name()));
             }
             record.insert(
                 "error".to_owned(),
@@ -1048,10 +1020,7 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
             listed.insert("findings", Listed::Findings(not_scanned));
         }
         FileResult::Skipped { reason, .. } => {
-            record.insert(
-                "skipped".to_owned(),
-                json!({ "reason": skip_reason_word(*reason) }),
-            );
+            record.insert("skipped".to_owned(), json!({ "reason": reason.name() }));
         }
     }
     record.insert("image".to_owned(), json!(provenance.image));
@@ -1061,7 +1030,7 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
     record.insert("settings".to_owned(), json!(provenance.settings));
     record.insert(
         "confinement".to_owned(),
-        json!(confinement_word(provenance.confinement)),
+        json!(provenance.confinement.name()),
     );
     if let Some(refused) = &provenance.newer_image_refused {
         record.insert("newer_image_refused".to_owned(), json!(refused));
@@ -1086,6 +1055,12 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
         }
     }
     line.push('}');
+    line
+}
+
+pub(crate) fn json_text_safe_for_a_terminal(document: &Value) -> String {
+    let mut line = String::new();
+    write_value(&mut line, document);
     line
 }
 
@@ -1141,7 +1116,7 @@ fn text_line_of_its_fields(result: &FileResult, provenance: &Provenance) -> Stri
             not_scanned,
             ..
         } => {
-            line.push_str(verdict_word(*verdict));
+            line.push_str(verdict.name());
             write_detections(&mut line, detections);
             write_not_scanned(&mut line, not_scanned);
         }
@@ -1163,14 +1138,14 @@ fn text_line_of_its_fields(result: &FileResult, provenance: &Provenance) -> Stri
             } else if !detected {
                 let _ = write!(line, "error: {}", escaped_for_text(message));
             } else {
-                line.push_str(verdict_word(FileVerdict::Detected));
+                line.push_str(FileVerdict::Detected.name());
                 write_detections(&mut line, detections);
                 let _ = write!(line, " (error: {})", escaped_for_text(message));
             }
             write_not_scanned(&mut line, not_scanned);
         }
         FileResult::Skipped { reason, .. } => {
-            let _ = write!(line, "skipped: {}", skip_reason_word(*reason));
+            let _ = write!(line, "skipped: {}", reason.name());
         }
     }
     let _ = write!(
@@ -1178,7 +1153,7 @@ fn text_line_of_its_fields(result: &FileResult, provenance: &Provenance) -> Stri
         " [image {}, settings {}, {}]",
         escaped_for_text(&provenance.image),
         escaped_for_text(&provenance.settings),
-        confinement_word(provenance.confinement)
+        provenance.confinement.name()
     );
     if provenance.image_from_a_shared_folder {
         line.push_str(" [image mapped in place from a shared folder]");
@@ -1267,7 +1242,7 @@ fn finding_record(finding: &NotScanned) -> Value {
             content,
             ..
         } => {
-            entry.insert("kind".to_owned(), json!(content.finding_kind()));
+            entry.insert("kind".to_owned(), json!(content.name()));
             entry.insert("limit".to_owned(), json!(limit));
             if let Some(setting) = setting {
                 entry.insert("setting".to_owned(), json!(setting));
@@ -1314,25 +1289,6 @@ fn write_detections(line: &mut String, detections: &[DetectionName]) {
     );
 }
 
-const fn skip_reason_word(reason: SkipReason) -> &'static str {
-    match reason {
-        SkipReason::Link => "link",
-        SkipReason::NotAFile => "not-a-file",
-        SkipReason::Excluded => "excluded",
-        SkipReason::OtherFilesystem => "other-filesystem",
-        SkipReason::Loop => "loop",
-        SkipReason::TheScansOwnSpillDirectory => "own-spill-directory",
-    }
-}
-
-const fn verdict_word(verdict: FileVerdict) -> &'static str {
-    match verdict {
-        FileVerdict::Clean => "clean",
-        FileVerdict::Incomplete => "incomplete",
-        FileVerdict::Detected => "detected",
-    }
-}
-
 fn escaped_for_text(text: &str) -> String {
     text.chars().fold(String::new(), |mut escaped, character| {
         if character == '\\' || character == '"' {
@@ -1372,12 +1328,66 @@ pub fn image_digest(image: &Image<'_>) -> String {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+    use std::collections::BTreeMap;
+
     use debar_platform::input::{FileChange, PartOfTheFileState};
     use debar_platform::spill::{SpillSetupError, SpillWriteError};
 
     use super::*;
 
     const HOSTILE: &str = "a\nb\u{1b}[31m\u{202e}\u{9b}\u{7f}\u{2028}\u{2029}\"c";
+
+    fn choices_of_the_schema(
+        schema: &Value,
+        pointer: &str,
+        found: &mut BTreeMap<String, BTreeSet<String>>,
+    ) {
+        match schema {
+            Value::Object(fields) => {
+                if let Some(choices) = fields.get("enum").and_then(Value::as_array) {
+                    let words = choices.iter().filter_map(Value::as_str);
+                    found.insert(pointer.to_owned(), words.map(str::to_owned).collect());
+                }
+                for (field, held) in fields {
+                    choices_of_the_schema(held, &format!("{pointer}/{field}"), found);
+                }
+            }
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    choices_of_the_schema(item, &format!("{pointer}/{index}"), found);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_result_line_schema_lists_exactly_the_values_each_enumerated_field_is_written_with() {
+        let schema: Value =
+            serde_json::from_str(include_str!("../../../specs/scan-result-line.schema.json"))
+                .unwrap();
+        let mut listed = BTreeMap::new();
+        choices_of_the_schema(&schema, "", &mut listed);
+        let written: BTreeMap<String, BTreeSet<String>> = [
+            ("/properties/verdict", FileVerdict::WRITTEN),
+            ("/properties/confinement", ConfinementInForce::WRITTEN),
+            ("/$defs/finding/properties/kind", Content::WRITTEN),
+            ("/$defs/finding/properties/cause", CauseWord::WRITTEN),
+            ("/$defs/error/properties/kind", FileErrorKind::WRITTEN),
+            (
+                "/$defs/file_left_out/properties/cause",
+                LeftOutBecause::WRITTEN,
+            ),
+            ("/$defs/skipped/properties/reason", SkipReason::WRITTEN),
+        ]
+        .into_iter()
+        .map(|(field, words)| {
+            let words = words.iter().map(|word| (*word).to_owned());
+            (field.to_owned(), words.collect())
+        })
+        .collect();
+        assert_eq!(listed, written);
+    }
 
     fn provenance() -> Provenance {
         Provenance {

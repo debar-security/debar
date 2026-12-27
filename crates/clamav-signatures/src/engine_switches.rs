@@ -279,7 +279,11 @@ enum ThingSwitched {
 
 const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
     match feature {
-        EngineFeature::ExecutableSectionHashes
+        EngineFeature::ExecutablePariteCheck
+        | EngineFeature::ExecutableKrizCheck
+        | EngineFeature::ExecutableMagistrCheck
+        | EngineFeature::ExecutablePoliposCheck
+        | EngineFeature::ExecutableSectionHashes
         | EngineFeature::ExecutableImportHashes
         | EngineFeature::UnpackUpx
         | EngineFeature::UnpackFsg
@@ -324,6 +328,7 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::MailMbox
         | EngineFeature::MailTnef
         | EngineFeature::OtherScriptEncoder
+        | EngineFeature::OtherRiff
         | EngineFeature::OtherJpeg
         | EngineFeature::OtherPdfNameObjects
         | EngineFeature::OtherLzw
@@ -342,11 +347,7 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::RegularExpressionGlobal => {
             ThingSwitched::ByDebar(WhenSwitchedOff::MatchesDifferently)
         }
-        EngineFeature::ExecutablePariteCheck
-        | EngineFeature::ExecutableKrizCheck
-        | EngineFeature::ExecutableMagistrCheck
-        | EngineFeature::ExecutablePoliposCheck
-        | EngineFeature::ExecutableSwizzorCheck
+        EngineFeature::ExecutableSwizzorCheck
         | EngineFeature::ExecutableCatalogs
         | EngineFeature::ArchiveChm
         | EngineFeature::ArchiveNsis
@@ -360,7 +361,6 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ArchiveUdf
         | EngineFeature::DocumentMsXml
         | EngineFeature::OtherUuencoded
-        | EngineFeature::OtherRiff
         | EngineFeature::OtherCryptFf
         | EngineFeature::OtherDataLossPrevention
         | EngineFeature::OtherMydoomLog
