@@ -31,7 +31,6 @@ struct Place {
 struct Run {
     first: u64,
     ends: Vec<u16>,
-    nothing_follows: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,19 +39,13 @@ pub enum Walked {
     Stopped,
 }
 
-pub enum BlockRead {
-    Whole { length: u64 },
-    LongerThanWhatIsLeft,
-    NoBlock,
-}
-
 impl BlockRuns {
     pub fn walk(
         &mut self,
         first: u64,
         end: u64,
         resources: &mut Resources<'_, '_>,
-        read: &mut dyn FnMut(u64, u64, &mut Resources<'_, '_>) -> Result<BlockRead, WalkCutShort>,
+        read: &mut dyn FnMut(u64, u64, &mut Resources<'_, '_>) -> Result<Option<u64>, WalkCutShort>,
     ) -> Result<Walked, WalkCutShort> {
         let mut block = first;
         let mut followed_to_its_end = None;
@@ -73,7 +66,7 @@ impl BlockRuns {
                 if end.saturating_sub(block) <= SHORTEST_BLOCK_REMAINDER {
                     return Ok(Walked::Finished);
                 }
-                if !whole || run.nothing_follows {
+                if !whole {
                     return Ok(Walked::Stopped);
                 }
                 followed_to_its_end = Some(place.run);
@@ -82,18 +75,8 @@ impl BlockRuns {
                     continue;
                 }
             }
-            let length = match read(block, end.saturating_sub(block), resources)? {
-                BlockRead::Whole { length } => length,
-                BlockRead::LongerThanWhatIsLeft => return Ok(Walked::Stopped),
-                BlockRead::NoBlock => {
-                    if let Some(run) = followed_to_its_end
-                        .and_then(|run| usize::try_from(run).ok())
-                        .and_then(|run| self.runs.get_mut(run))
-                    {
-                        run.nothing_follows = true;
-                    }
-                    return Ok(Walked::Stopped);
-                }
+            let Some(length) = read(block, end.saturating_sub(block), resources)? else {
+                return Ok(Walked::Stopped);
             };
             let block_end = block.saturating_add(length);
             let kept = match followed_to_its_end {
@@ -174,7 +157,6 @@ impl BlockRuns {
         self.runs.push(Run {
             first,
             ends: Vec::new(),
-            nothing_follows: false,
         });
         let ends = blocks.iter().skip(1).chain([&last_end]);
         for (&block, &block_end) in blocks.iter().zip(ends) {

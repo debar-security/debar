@@ -1,7 +1,7 @@
 use debar_matching::{PlacesMarked, ResourceWork};
 
 use crate::executable_layout::program_resources::Resources;
-use crate::executable_layout::version_information::block_runs::{BlockRead, BlockRuns, Walked};
+use crate::executable_layout::version_information::block_runs::{BlockRuns, Walked};
 use crate::executable_layout::version_information::resource_pages::ResourcePages;
 use crate::executable_layout::walk_room::{WalkCutShort, WalkRoom};
 
@@ -139,13 +139,10 @@ impl<'r> VersionBlocks<'r> {
         } = self;
         tables.walk(first, end, resources, &mut |table, left, resources| {
             let Some(length) = declared_length(&mut resources.pages, table)? else {
-                return Ok(BlockRead::NoBlock);
+                return Ok(None);
             };
-            if length <= STRING_TABLE_STRINGS_AT {
-                return Ok(BlockRead::NoBlock);
-            }
-            if length > left {
-                return Ok(BlockRead::LongerThanWhatIsLeft);
+            if length <= STRING_TABLE_STRINGS_AT || length > left {
+                return Ok(None);
             }
             let walked = strings.walk(
                 table.saturating_add(STRING_TABLE_STRINGS_AT),
@@ -153,8 +150,8 @@ impl<'r> VersionBlocks<'r> {
                 resources,
             )?;
             Ok(match walked {
-                Walked::Finished => BlockRead::Whole { length },
-                Walked::Stopped => BlockRead::NoBlock,
+                Walked::Finished => Some(length),
+                Walked::Stopped => None,
             })
         })
     }
@@ -176,13 +173,10 @@ impl VersionStrings<'_> {
         runs.walk(first, end, resources, &mut |string, left, resources| {
             let length = declared_length(&mut resources.pages, string)?
                 .map(aligned_to_blocks)
-                .filter(|length| *length > SHORTEST_STRING);
+                .filter(|length| *length > SHORTEST_STRING && *length <= left);
             let Some(length) = length else {
-                return Ok(BlockRead::NoBlock);
+                return Ok(None);
             };
-            if length > left {
-                return Ok(BlockRead::LongerThanWhatIsLeft);
-            }
             let key = string.saturating_add(BLOCK_KEY_AT);
             resources.pages.charge(ResourceWork::PlaceLookedUp)?;
             if !keys.contains(key) && !without_a_key.contains(string) {
@@ -194,7 +188,7 @@ impl VersionStrings<'_> {
                     resources.room.mark(without_a_key, string)?;
                 }
             }
-            Ok(BlockRead::Whole { length })
+            Ok(Some(length))
         })
     }
 }
