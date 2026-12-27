@@ -24,7 +24,7 @@ pub const fn guidance(id: SettingId) -> Guidance {
         },
         SettingId::Depth => Guidance {
             when_to_change: "Raise it when results are `incomplete` with a finding naming `limits.depth` on content nested deeply, such as an archive inside an archive inside a mail message. It is a safety bound: raising it lets crafted nesting cost more memory.",
-            how_to_size: "Choose the deepest nesting your legitimate files reach, counting the file itself as level 0. Each level holds one more object's state: at the defaults the memory one scan's peak is computed with grows by about 19MB for each, an amount that `memory.type-finds`, `limits.objects` and `limits.extra-content-objects` set.",
+            how_to_size: "Choose the deepest nesting your legitimate files reach, counting the file itself as level 0. Each level holds one more object's state, so the memory one scan's peak is computed with grows with each, by an amount that `limits.objects` and `limits.extra-content-objects` set.",
         },
         SettingId::ScanWork => Guidance {
             when_to_change: "Raise it when results are `incomplete` with a finding naming `scan-work` on large or complex files you need scanned whole, such as large installers; lower it to cap the work one file can cost, as at a gateway or in a serverless function with its own time limit. It is a safety bound: raising it lets a hostile file take more processor time.",
@@ -104,7 +104,11 @@ pub const fn guidance(id: SettingId) -> Guidance {
         },
         SettingId::HeldTypeFinds => Guidance {
             when_to_change: "Raise it when results name `type-finds` on files holding many marks of embedded content, such as self-extracting archives; lower it to save memory. It cannot be set per request.",
-            how_to_size: "Each held find takes up to about 96 bytes, and the object and each level it nests in, up to `limits.depth`, hold their own, so one scan's peak memory grows by that times this at each level; it costs no processor time or disk. With `limits.objects` unbounded, finds within that count also count here; at `unbounded`, `memory.budget` cannot be set.",
+            how_to_size: "Each find takes up to about 96 bytes while its object is matched, which the memory one scan's peak is computed with counts only where matching one object holds more than `memory.picture-or-script`, and 24 bytes while what its object holds is scanned, once for the whole scan and not for each level; it costs no processor time or disk. With `limits.objects` unbounded, finds within that count also count here; at `unbounded`, `memory.budget` cannot be set.",
+        },
+        SettingId::ResultsMemory => Guidance {
+            when_to_change: "Raise it when results name `results` on files with more detections or content not scanned than one scan lists, or `what-signatures-asked-for` where signatures asked for more rescans, programs or icon comparisons than fit; lower it to save memory. A detection counts for the verdict at any value. It cannot be set per request.",
+            how_to_size: "One scan's peak memory grows by this amount. The first detection of a name takes several times what each further one of that name takes, so size it by the detections of different names you want listed; finished results waiting to be written can each hold up to this as well. It costs no processor time or disk; at `unbounded`, `memory.budget` cannot be set.",
         },
         SettingId::ProducedBytes => Guidance {
             when_to_change: "Set it for the memory your machine can give each scan: lower on a small container or host, higher where memory is plentiful and you would rather not spill. Raise it when results name `scan-work` on files that spill, since reading back from the spill counts against that limit.",
@@ -123,8 +127,8 @@ pub const fn guidance(id: SettingId) -> Guidance {
             how_to_size: "One scan's peak memory grows by up to this amount, beside `memory.produced-bytes`. It is one allowance for everything open at once, nested containers included, holding their lists, tables and what their decoders keep between files: size it for your largest and most deeply nested containers.",
         },
         SettingId::Decoder => Guidance {
-            when_to_change: "Raise it when results name `decoder`, as for a RAR archive made with a dictionary larger than the default holds, a 7z archive with a large header, or a large packed executable. The default holds every standard xz preset's dictionary and the RAR 5 writers' default dictionaries; raising it lets a hostile archive claim more memory.",
-            how_to_size: "It is one allowance for the whole scan, nesting included, so one scan's peak memory grows by up to this amount, independent of `memory.produced-bytes`. For a RAR 5 archive raise it to at least the archive's dictionary, and more for solid files whose window grows; it takes no `unbounded`, and a value too large is refused with the largest it takes.",
+            when_to_change: "Raise it when results name `decoder`, as for a RAR archive made with a dictionary larger than the default holds, a 7z archive with a large header, or a large packed executable. The default holds every standard xz preset's dictionary, the RAR 5 writers' default dictionaries and the largest PPMd model 7-Zip declares at its levels 1 to 9; raising it lets a hostile archive claim more memory.",
+            how_to_size: "It is one allowance for the whole scan, nesting included, independent of `memory.produced-bytes`. One scan's peak memory counts up to 64 MiB of it beside `memory.picture-or-script`, from which what is held past that is taken, or the whole of it beside what matching one object holds, whichever is larger. For a RAR 5 archive raise it to at least the archive's dictionary, and more for solid files whose window grows; it takes no `unbounded`, and a value too large is refused with the largest it takes.",
         },
         SettingId::ExtraContent => Guidance {
             when_to_change: "Raise it when results name `extra-content` on files whose extra content, what Debar scans beyond what the format's own scanner does (listed in `docs/beyond-the-reference/`), does not fit; lower it to save memory. It cannot be set per request.",
@@ -192,7 +196,7 @@ pub const fn guidance(id: SettingId) -> Guidance {
         },
         SettingId::PictureOrScript => Guidance {
             when_to_change: "Raise it when results name `picture` on large pictures that image fuzzy hash signatures should test, or `script` on web pages with very large scripts; lower it to cap memory. It cannot be set per request.",
-            how_to_size: "One scan's peak memory grows by up to this amount while a picture is decoded or a script normalised, never both at once. A streamed picture needs about 60 bytes per pixel of its width, one held whole one byte per pixel, and a script up to about six times its size, or fifteen where it is nearly all declarations.",
+            how_to_size: "One scan's peak memory counts the larger of this, with up to 64 MiB of `memory.decoder`, and what matching one object holds with the whole of `memory.decoder`, so lowering it below what matching holds lowers nothing. A picture is never decoded and a script never normalised at the same time. A streamed picture needs about 60 bytes per pixel of its width, one held whole one byte per pixel, and a script up to about six times its size, or fifteen where it is nearly all declarations.",
         },
         SettingId::PictureHashes => Guidance {
             when_to_change: "Leave it on while your databases hold image fuzzy hash signatures. Turning it off saves decoding pictures, but leaves files holding pictures those signatures could test not wholly scanned.",
@@ -216,7 +220,7 @@ pub const fn guidance(id: SettingId) -> Guidance {
         },
         SettingId::ScansAtOnce => Guidance {
             when_to_change: "Lower it in a container or on a host whose processors or memory are shared with other work, or when too many open files are refused; `auto` uses every core this process may use. Set it where the process starts; it takes effect at restart.",
-            how_to_size: "Each scan running at once holds its own scan memory and one processor, and twice this many files are held open, besides the walk's directories; at most 4096. It never changes a result, only the order results are written in; with `memory.budget` set, scans also wait for memory.",
+            how_to_size: "Each scan running at once holds its own scan memory and one processor, and twice this many files are held open, besides the walk's directories; at most 4096. It never changes a result, only the order results are written in; with `memory.budget` set, scans also wait for memory, and `debar scan` starts fewer threads where it holds fewer of one scan's peaks.",
         },
         SettingId::WalkDepth => Guidance {
             when_to_change: "Raise it when `debar scan` gives error records naming `walk.depth` for directories deeper than it in trees you need scanned.",
@@ -323,7 +327,7 @@ pub const fn guidance(id: SettingId) -> Guidance {
             how_to_size: "Each generation kept holds its image and the databases that changed, in `update.directory`. Going back is your infrastructure's job: put a kept generation's image back at `image.path` with your update timer paused.",
         },
         SettingId::ProgramProofDatabaseSteps => Guidance {
-            when_to_change: "Raise it when scans name signature programs as left unrun because the compiler could not prove them inert. It applies at the next update.",
+            when_to_change: "Raise it when scans name signature programs as left unrun, or an update refuses one of your own, because the compiler could not prove it inert. It applies at the next update.",
             how_to_size: "It costs compile processor time, at most a few seconds a database file at the default, within `update.compile-time`, and about 40 bytes of memory for each known value held, within `update.compile-memory`; it costs scanners nothing.",
         },
         SettingId::SkipUnsupportedSignatures => Guidance {

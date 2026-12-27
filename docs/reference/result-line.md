@@ -14,9 +14,9 @@ The JSON Schema is [`specs/scan-result-line.schema.json`](https://github.com/deb
 | Field | Always present | Value | Meaning |
 | --- | --- | --- | --- |
 | `confinement` | yes | `confined`, `unconfined` | Whether the scan ran confined: `confined` when the system confined it as `confinement.required` asks, `unconfined` when it could not and `confinement.required` is off. |
-| `detections` | no | array of [detection](#detection) | Each detection, by its signature's name, listed once. |
+| `detections` | no | array of [detection](#detection) | Each detection, by its signature's name, listed once. Where some found no room in the result, a `not-listed` finding says so. |
 | `error` | no | [error](#error) | Why the file could not be scanned. |
-| `findings` | no | array of [finding](#finding) | Each part of the file not scanned: a part a limit left, or content Debar does not open. |
+| `findings` | no | array of [finding](#finding) | Each part of the file not scanned, a part a limit left or content Debar does not open, and, as `not-listed`, what the result had no room to list. |
 | `image` | yes | [digest](#digest) | The digest of the image that scanned the file, as its compiler wrote it: the same for the same image and different for a different one. |
 | `image_from_a_shared_folder` | no | `true` | Present, and true, when the image was mapped from a folder shared with other hosts. |
 | `newer_image_refused` | no | string | Present when a newer image was found and refused: why it was refused. The file was scanned with the image `image` names. |
@@ -71,7 +71,7 @@ Why the file could not be scanned.
 | --- | --- | --- | --- |
 | `cause` | no | `not-built`, `encrypted`, `limit`, `program-fault`, `program-stop`, `damage`, `unsupported`, `setting`, `not-accounted-for`, `database-switch` | Why the content was not scanned: `not-built` for content Debar does not open yet, `encrypted` for content that needs a password, `damage` for content too damaged to decode, `unsupported` for a variant the signatures' scanner does not read, `limit` for an object past the count of found objects acted on, `program-fault` for a signature program that faulted, `program-stop` for content left because a signature program asked for the reading of the executable to end, `not-accounted-for` for content no format module handed on or named, `setting` for content a setting switched off, named in `setting`, and `database-switch` for content a switch line of the databases leaves out, named in `switch`. |
 | `fact` | no | string | With `what` `fact`: the fact not computed. |
-| `kind` | yes | `not-scanned`, `extra-not-scanned` | `not-scanned` for a part of the file left unscanned; `extra-not-scanned` for extra content, which Debar scans beyond what the signatures' own scanner scans, left unscanned. |
+| `kind` | yes | `not-scanned`, `extra-not-scanned`, `not-listed` | `not-scanned` for a part of the file left unscanned; `extra-not-scanned` for extra content, which Debar scans beyond what the signatures' own scanner scans, left unscanned; `not-listed` where detections or findings of the file found no room in the result, naming the `limit` and the `setting`, while the verdict stands. |
 | `limit` | no | [name](#name) | For a part a limit left: the limit reached, such as `scan-time` or `damaged-structure`. |
 | `program` | no | string | With `what` `signature-program`: the signature program not run. |
 | `setting` | no | [setting](#setting) | The setting that bounds what was left, where one does, or that switched the scanning of this content off. |

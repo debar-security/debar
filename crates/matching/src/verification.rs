@@ -708,16 +708,9 @@ pub fn match_ends(
     if let Some(run) = program.only_run() {
         return run_ends(run, bytes, starts);
     }
-    let mut positions = if program.before.is_some() {
-        let mut held = PositionSet::default();
-        for start in starts.positions() {
-            if context_holds(program.before, bytes, start, Side::Before)? {
-                held.add_position(start);
-            }
-        }
-        held
-    } else {
-        starts.clone()
+    let mut positions = match program.before {
+        Some(test) => positions_where_it_holds(test, bytes, starts, Side::Before)?,
+        None => starts.clone(),
     };
     for step in program.steps() {
         if positions.is_empty() {
@@ -732,16 +725,25 @@ pub fn match_ends(
         }
         positions = apply_step(step?, bytes, &positions)?;
     }
-    if program.after.is_none() {
-        return Ok(positions);
+    match program.after {
+        Some(test) => positions_where_it_holds(test, bytes, &positions, Side::After),
+        None => Ok(positions),
     }
-    let mut ends = PositionSet::default();
-    for end in positions.positions() {
-        if context_holds(program.after, bytes, end, Side::After)? {
-            ends.add_position(end);
+}
+
+fn positions_where_it_holds(
+    test: ContextView<'_>,
+    bytes: &RetainedBytes<'_>,
+    positions: &PositionSet,
+    side: Side,
+) -> Result<PositionSet, ProgramMalformed> {
+    let mut held = PositionSet::default();
+    for position in positions.positions() {
+        if context_holds(test, bytes, position, side)? {
+            held.add_position(position);
         }
     }
-    Ok(ends)
+    Ok(held)
 }
 
 fn run_ends(
@@ -838,6 +840,10 @@ fn apply_step(
             }
             Ok(next)
         }
+        StepView::PrecededBy(test) => {
+            positions_where_it_holds(test, bytes, positions, Side::Before)
+        }
+        StepView::FollowedBy(test) => positions_where_it_holds(test, bytes, positions, Side::After),
         StepView::ByteBeside(beside) => {
             let mut held = PositionSet::default();
             for position in positions.positions() {
@@ -882,20 +888,17 @@ fn holds_beside(beside: ByteBeside, bytes: &RetainedBytes<'_>, position: u64) ->
 }
 
 fn context_holds(
-    test: Option<ContextView<'_>>,
+    test: ContextView<'_>,
     bytes: &RetainedBytes<'_>,
     position: u64,
     side: Side,
 ) -> Result<bool, ProgramMalformed> {
-    let Some(test) = test else {
-        return Ok(true);
-    };
     let at_edge = match side {
         Side::Before => position == 0,
         Side::After => position >= bytes.object_length,
     };
     if at_edge {
-        return Ok(test.satisfied_at_object_edge);
+        return Ok(test.satisfied_at_object_edge());
     }
     let mut seen = false;
     for sets in test.sequences() {
@@ -907,7 +910,15 @@ fn context_holds(
             }
             Side::After => Some(position),
         };
-        let Some(window) = first.and_then(|first| bytes.slice(first, length)) else {
+        let window = first.and_then(|first| {
+            bytes.slice(first, length).or_else(|| {
+                let left = bytes.object_length.checked_sub(first)?;
+                let left = usize::try_from(left).ok().filter(|left| *left < length)?;
+                test.seen_where_the_object_ends_inside_it()
+                    .then(|| bytes.slice(first, left))?
+            })
+        });
+        let Some(window) = window else {
             continue;
         };
         if !bytes
@@ -924,5 +935,5 @@ fn context_holds(
             seen = true;
         }
     }
-    Ok(seen != test.negated)
+    Ok(seen != test.negated())
 }

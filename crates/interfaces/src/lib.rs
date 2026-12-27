@@ -6,6 +6,7 @@ mod command_output;
 mod comparison_report;
 pub mod confinement;
 mod database_versions;
+mod detection_name;
 pub mod directory;
 mod effective_settings;
 mod file_results;
@@ -15,6 +16,7 @@ mod image_check;
 mod image_handle;
 mod matched_content_lines;
 mod measuring_tools;
+mod memory_ended_scans_keep;
 mod most_scans_at_once;
 mod scan_measurement;
 mod scan_stop;
@@ -48,6 +50,7 @@ pub use auto_from_the_environment::{
     MemoryThisProcessMayUse, READY_PROCESS_BYTES, ResolvedFromTheEnvironment, SpillShare,
     SpillShareBelowOneStep, ThisProcess,
 };
+pub use detection_name::DetectionName;
 pub use effective_settings::{
     EffectiveSetting, EffectiveSettings, GivenSettings, PeakMemory, PerScanRefusal, SettingsError,
     SettingsWarning, Source, SpillDirectoryShortOfSpace, SpillSpaceShortfall, SpillSpaceWritten,
@@ -84,6 +87,7 @@ pub mod for_the_debar_program {
         say_the_results_are_unwritable,
     };
     pub use crate::measuring_tools::run_measuring_tool;
+    pub use crate::memory_ended_scans_keep::MemoryEndedScansKeep;
 }
 
 #[doc(hidden)]

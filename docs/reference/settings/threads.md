@@ -9,7 +9,7 @@ description: "Every Debar setting in the threads scope: what it does, its defaul
 
 ## `threads.scans`
 
-How many files are scanned at once, at most 4096; `auto` is the cores this process may use, no more than that. It never changes a result, only the order results are written in.
+How many files are scanned at once, at most 4096; `auto` is the cores this process may use, no more than that. `debar scan` starts fewer threads where `memory.budget` holds fewer of one scan's peaks. It never changes a result, only the order results are written in.
 
 | | |
 | --- | --- |
@@ -26,7 +26,7 @@ How many files are scanned at once, at most 4096; `auto` is the cores this proce
 
 **When to change it.** Lower it in a container or on a host whose processors or memory are shared with other work, or when too many open files are refused; `auto` uses every core this process may use. Set it where the process starts; it takes effect at restart.
 
-**How to size it.** Each scan running at once holds its own scan memory and one processor, and twice this many files are held open, besides the walk's directories; at most 4096. It never changes a result, only the order results are written in; with `memory.budget` set, scans also wait for memory.
+**How to size it.** Each scan running at once holds its own scan memory and one processor, and twice this many files are held open, besides the walk's directories; at most 4096. It never changes a result, only the order results are written in; with `memory.budget` set, scans also wait for memory, and `debar scan` starts fewer threads where it holds fewer of one scan's peaks.
 
 **What it bounds.** the threads scanning at once, and the files held open waiting for one
 

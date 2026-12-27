@@ -19,11 +19,11 @@ use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 
 use acceptance::windows_executable::{
-    IconBitmap, Imported, VERSION_LANGUAGES_AT, VERSION_NAMES_AT, VersionResource,
-    WindowsExecutable, WindowsSection, icon_group, icon_resources,
+    IconBitmap, Imported, VERSION_LANGUAGES_AT, VERSION_NAMES_AT, VERSIONS_ADDRESS, VERSIONS_AT,
+    VersionResource, WindowsExecutable, WindowsSection, icon_group, icon_resources,
     icon_resources_after_a_named_group_and_id_entries, program_importing,
-    program_resources_address, program_with_resources, utf16, version_resources,
-    version_string_from_its_key, with_resource_directory,
+    program_resources_address, program_with_resources, program_with_versions, utf16,
+    version_string_from_its_key,
 };
 use acceptance::{
     CompiledImage, comparison_report_objects, comparison_report_with, compile, detections,
@@ -1004,42 +1004,6 @@ fn a_section_over_one_gibibyte_is_not_hashed(requirement: &str) {
     );
 }
 
-const RESOURCES_ADDRESS: u32 = 0x2000;
-const RESOURCES_AT: usize = 0x600;
-
-fn with_version_resources(resources: &[VersionResource<'_>]) -> Vec<u8> {
-    let executable = WindowsExecutable {
-        entry_point_address: 0x1010,
-        section_alignment: 0x1000,
-        file_alignment: 0x200,
-        headers_size: 0x400,
-        sections: vec![
-            WindowsSection {
-                virtual_address: 0x1000,
-                virtual_size: 0x200,
-                raw_pointer: 0x400,
-                raw_size: 0x200,
-            },
-            WindowsSection {
-                virtual_address: RESOURCES_ADDRESS,
-                virtual_size: 0x1000,
-                raw_pointer: 0x600,
-                raw_size: 0x1000,
-            },
-        ],
-        length: 0x1600,
-    };
-    let mut bytes = executable.bytes();
-    let tree = version_resources(RESOURCES_ADDRESS, resources);
-    bytes[RESOURCES_AT..RESOURCES_AT + tree.len()].copy_from_slice(&tree);
-    with_resource_directory(
-        &mut bytes,
-        RESOURCES_ADDRESS,
-        u32::try_from(tree.len()).unwrap(),
-    );
-    bytes
-}
-
 fn version_databases(
     test: &str,
     placed: &[(&str, &str, Vec<u8>)],
@@ -1107,7 +1071,7 @@ fn a_signature_placed_in_a_windows_executables_version_information_is_detected_w
     let (directory, compiled) = version_databases("executable-version-information", &placed);
 
     let company = [("CompanyName", "Acme Widgets")];
-    let executable = with_version_resources(&[
+    let executable = program_with_versions(&[
         VersionResource::PastTheEnd,
         VersionResource::StringsThenDamage(&company, ("Comments", "never")),
         VersionResource::Strings(&[("ProductName", "Gizmo")]),
@@ -1142,7 +1106,7 @@ fn a_signature_placed_in_a_windows_executables_version_information_is_detected_w
         detected(
             &directory,
             &compiled.image,
-            &with_version_resources(&resources)
+            &program_with_versions(&resources)
         ),
         unofficial(&[
             "Test.FirstResource",
@@ -1162,8 +1126,8 @@ fn a_signature_placed_in_a_windows_executables_version_information_is_detected_w
 }
 
 fn damaged_directories(executable: &[u8]) -> Vec<Vec<u8>> {
-    let languages = RESOURCES_AT + VERSION_LANGUAGES_AT;
-    let first_name_offset = RESOURCES_AT + VERSION_NAMES_AT + 16 + 4;
+    let languages = VERSIONS_AT + VERSION_LANGUAGES_AT;
+    let first_name_offset = VERSIONS_AT + VERSION_NAMES_AT + 16 + 4;
     let back_to_the_names = 0x8000_0000u32 | u32::try_from(VERSION_NAMES_AT).unwrap();
     let patches: [(usize, [u8; 4]); 4] = [
         (languages + 12, [0, 0, 0xff, 0xff]),
@@ -1375,12 +1339,12 @@ fn png_icon() -> Vec<u8> {
 }
 
 fn with_icons(groups: &[(u32, Vec<Vec<u8>>)], icons: &[(u16, Vec<u8>)]) -> Vec<u8> {
-    with_resource_tree(&icon_resources(RESOURCES_ADDRESS, groups, icons))
+    with_resource_tree(&icon_resources(VERSIONS_ADDRESS, groups, icons))
 }
 
 fn red_square_after_a_named_group_and_every_id_entry() -> Vec<u8> {
     with_resource_tree(&icon_resources_after_a_named_group_and_id_entries(
-        RESOURCES_ADDRESS,
+        VERSIONS_ADDRESS,
         u16::MAX,
         &icon_group(&[1]),
         (1, &red_square()),
@@ -1388,7 +1352,7 @@ fn red_square_after_a_named_group_and_every_id_entry() -> Vec<u8> {
 }
 
 fn with_resource_tree(tree: &[u8]) -> Vec<u8> {
-    assert_eq!(program_resources_address(), RESOURCES_ADDRESS);
+    assert_eq!(program_resources_address(), VERSIONS_ADDRESS);
     program_with_resources(tree)
 }
 

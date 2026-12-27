@@ -111,7 +111,7 @@ The most objects one scan covers, the file itself among them; objects past it ar
 
 **What it bounds.** the objects one scan covers
 
-**What it costs.** processor: time grows with the objects scanned; memory: 96 bytes for each object at each level of `limits.depth`
+**What it costs.** processor: time grows with the objects scanned; memory: 104 bytes for each object at each level of `limits.depth`, and 96 while an object is matched
 
 <a id="limits-depth"></a>
 
@@ -134,7 +134,7 @@ The deepest level an extracted object is scanned at, the file itself at level 0;
 
 **When to change it.** Raise it when results are `incomplete` with a finding naming `limits.depth` on content nested deeply, such as an archive inside an archive inside a mail message. It is a safety bound: raising it lets crafted nesting cost more memory.
 
-**How to size it.** Choose the deepest nesting your legitimate files reach, counting the file itself as level 0. Each level holds one more object's state: at the defaults the memory one scan's peak is computed with grows by about 19MB for each, an amount that `memory.type-finds`, `limits.objects` and `limits.extra-content-objects` set.
+**How to size it.** Choose the deepest nesting your legitimate files reach, counting the file itself as level 0. Each level holds one more object's state, so the memory one scan's peak is computed with grows with each, by an amount that `limits.objects` and `limits.extra-content-objects` set.
 
 **What it bounds.** how deeply extracted objects nest
 
@@ -219,7 +219,7 @@ The work one scan may do deciding whether Windows executables are trusted by the
 
 **What it bounds.** the processor work one scan spends deciding signature trust, beside the work `limits.scan-work` allows
 
-**What it costs.** the work allowed is the same on every machine; a faster machine finishes it sooner; a scan's processor work is at most the sum of this, `limits.scan-work` and nine eighths of `limits.all-programs-work`, and of `limits.extra-content-work` as well when the scan has extra content, since this setting's work, in required and extra content alike, is counted on one meter of its own; a legitimate signature takes a small fraction of the default
+**What it costs.** the work allowed is the same on every machine; a faster machine finishes it sooner; a scan's processor work is at most the sum of this, `limits.scan-work` and nine eighths of `limits.all-programs-work`, and of `limits.extra-content-work` as well when the scan has extra content, and of a sixteenth of `limits.scan-work` and one of those nine eighths as well when it reads an Office document's macros, since this setting's work, in required and extra content alike, is counted on one meter of its own; a legitimate signature takes a small fraction of the default
 
 <a id="limits-decoded-script-size"></a>
 
@@ -624,7 +624,7 @@ The most objects of extra content (see `memory.extra-content`) one scan covers; 
 
 **What it bounds.** the objects of extra content one scan covers
 
-**What it costs.** processor: grows with the objects scanned, within `limits.extra-content-work`; memory: 96 bytes for each object at each level of `limits.depth`
+**What it costs.** processor: grows with the objects scanned, within `limits.extra-content-work`; memory: 104 bytes for each object at each level of `limits.depth`, 96 while an object is matched, and about 600 at the default `limits.depth` while it waits to be scanned
 
 <a id="limits-extra-content-work"></a>
 
@@ -705,7 +705,7 @@ The work all the signature programs of one scan may do together, converted from 
 
 **What it bounds.** the processor work of all the signature programs one scan runs, beside the work `limits.scan-work` allows
 
-**What it costs.** processor: the work allowed is the same on every machine, and a faster machine finishes it sooner; a scan's programs do at most nine eighths of this, its reserve included, 180 s at the default, and its processor work is at most the sum of that, `limits.scan-work` and `limits.certificate-trust-work`, 490 s at the defaults, and of `limits.extra-content-work` as well when the scan has extra content; the default holds two runs that each reach the default `limits.program-work`, and the heaviest published package found, of 40 programs, takes 68% of it, where most files take none; memory and disk: none
+**What it costs.** processor: the work allowed is the same on every machine, and a faster machine finishes it sooner; a scan's programs do at most nine eighths of this, its reserve included, 180 s at the default, and its processor work is at most the sum of that, `limits.scan-work` and `limits.certificate-trust-work`, 490 s at the defaults, and of `limits.extra-content-work` as well when the scan has extra content, and of a sixteenth of `limits.scan-work` and one of that as well when it reads an Office document's macros; the default holds two runs that each reach the default `limits.program-work`, and the heaviest published package found, of 40 programs, takes 68% of it, where most files take none; memory and disk: none
 
 <a id="limits-program-buffers"></a>
 

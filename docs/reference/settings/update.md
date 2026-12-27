@@ -468,7 +468,7 @@ With `image.shared-folder-written-only-by-updater` on, how long `debar update` k
 
 ## `update.program-proof-database-steps`
 
-How many steps the proofs that signature programs are inert may take together for all the programs of one database file. Each program's proof is given fixed shares of it, so that one hostile program cannot take it all: 1/64 of it in all, 1/262,144 of it for each instruction of the program, and as many known values held at once as 1/1,024 of it. A program whose proof would pass its share, or what is left, is not proven inert, and a scan names it where it could have run, as a program left unrun.
+How many steps the proofs that signature programs are inert may take together for all the programs of one database file. Each program's proof is given fixed shares of it, so that one hostile program cannot take it all: 1/64 of it in all, 1/262,144 of it for each instruction of the program, and as many known values held at once as 1/1,024 of it. A program whose proof would pass its share, or what is left, is not proven inert, so where Debar cannot run it yet either, one of yours refuses the update, as update.skip-unsupported-signatures says, and any other is named by a scan where it could have run, as a program left unrun.
 
 | | |
 | --- | --- |
@@ -483,7 +483,7 @@ How many steps the proofs that signature programs are inert may take together fo
 | Applies | at restart |
 | Changes results | no |
 
-**When to change it.** Raise it when scans name signature programs as left unrun because the compiler could not prove them inert. It applies at the next update.
+**When to change it.** Raise it when scans name signature programs as left unrun, or an update refuses one of your own, because the compiler could not prove it inert. It applies at the next update.
 
 **How to size it.** It costs compile processor time, at most a few seconds a database file at the default, within `update.compile-time`, and about 40 bytes of memory for each known value held, within `update.compile-memory`; it costs scanners nothing.
 
@@ -495,7 +495,7 @@ How many steps the proofs that signature programs are inert may take together fo
 
 ## `update.skip-unsupported-signatures`
 
-Whether `debar update` compiles an image without those signatures in `update.own-databases` that Debar does not support, such as YARA rules (docs/signature-databases.md lists them). Off, the update is refused, naming each such file, and the image in use stays, since a scanner without them would call files clean that they would detect. On, they are never matched, and every scan result counts them and names the first files they were in. A signature the publisher signed that Debar does not support never refuses an update, so that the scanner keeps receiving the others: the update warns, naming it, and every scan result counts it.
+Whether `debar update` compiles an image without those signatures in `update.own-databases` that Debar does not support, such as YARA rules or a signature program that uses a call Debar does not answer yet (docs/signature-databases.md lists them). Off, the update is refused, naming each such file, and the image in use stays, since a scanner without them would call files clean that they would detect. On, they are never matched, and every scan result counts them and names the first files they were in. A signature the publisher signed that Debar does not support never refuses an update, so that the scanner keeps receiving the others: the update warns, naming it, and every scan result counts it.
 
 | | |
 | --- | --- |

@@ -13,8 +13,8 @@ use debar::confinement::{
     close_the_inherited_descriptors, confine_this_scanner,
 };
 use debar::for_the_debar_program::{
-    StandardOutput, ended_with_results, run_measuring_tool, say as write_message,
-    say_the_results_are_unwritable,
+    MemoryEndedScansKeep, StandardOutput, ended_with_results, run_measuring_tool,
+    say as write_message, say_the_results_are_unwritable,
 };
 use debar::update::{
     CompileConfinement, DatabaseRecord, MirrorWait, Publication, SignedTime, UnaccountedImage,
@@ -386,6 +386,15 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         }
     };
     warn_of(&effective);
+    let kept_by_ended_scans = match MemoryEndedScansKeep::bounded_in_this_program(&effective) {
+        Ok(bounded) => bounded,
+        Err(error) => {
+            say(&format!(
+                "memory.budget cannot be kept to, since what ended scans leave in memory cannot be bounded: {error}"
+            ));
+            return ExitCode::from(ScanExit::Refused);
+        }
+    };
     let output_format = effective.output_format();
     let named_by_the_option = image_path.is_some();
     let image_path = image_path.unwrap_or_else(|| effective.image_path());
@@ -409,7 +418,7 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             return ExitCode::from(ScanExit::Refused);
         }
     };
-    let scanner = match Scanner::new(&image, effective) {
+    let scanner = match kept_by_ended_scans.scanner(&image, effective) {
         Ok(scanner) => scanner,
         Err(error) => {
             say(&error.to_string());

@@ -43,6 +43,7 @@ A setting is named `<scope>.<setting>` and is given on the command line as `--<s
 - [`memory.second-pass-programs`](./memory/#memory-second-pass-programs)
 - [`memory.waiting-candidates`](./memory/#memory-waiting-candidates)
 - [`memory.type-finds`](./memory/#memory-type-finds)
+- [`memory.results`](./memory/#memory-results)
 - [`memory.produced-bytes`](./memory/#memory-produced-bytes)
 - [`memory.read-ahead`](./memory/#memory-read-ahead)
 - [`memory.certificate-trust`](./memory/#memory-certificate-trust)

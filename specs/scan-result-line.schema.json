@@ -19,12 +19,12 @@
       "enum": ["clean", "detected", "incomplete"]
     },
     "detections": {
-      "description": "Each detection, by its signature's name, listed once.",
+      "description": "Each detection, by its signature's name, listed once. Where some found no room in the result, a `not-listed` finding says so.",
       "type": "array",
       "items": { "$ref": "#/$defs/detection" }
     },
     "findings": {
-      "description": "Each part of the file not scanned: a part a limit left, or content Debar does not open.",
+      "description": "Each part of the file not scanned, a part a limit left or content Debar does not open, and, as `not-listed`, what the result had no room to list.",
       "type": "array",
       "items": { "$ref": "#/$defs/finding" }
     },
@@ -115,8 +115,8 @@
       "type": "object",
       "properties": {
         "kind": {
-          "description": "`not-scanned` for a part of the file left unscanned; `extra-not-scanned` for extra content, which Debar scans beyond what the signatures' own scanner scans, left unscanned.",
-          "enum": ["not-scanned", "extra-not-scanned"]
+          "description": "`not-scanned` for a part of the file left unscanned; `extra-not-scanned` for extra content, which Debar scans beyond what the signatures' own scanner scans, left unscanned; `not-listed` where detections or findings of the file found no room in the result, naming the `limit` and the `setting`, while the verdict stands.",
+          "enum": ["not-scanned", "extra-not-scanned", "not-listed"]
         },
         "limit": {
           "description": "For a part a limit left: the limit reached, such as `scan-time` or `damaged-structure`.",

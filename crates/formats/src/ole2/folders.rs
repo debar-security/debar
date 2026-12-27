@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use crate::charged_list::ChargedList;
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
@@ -8,9 +9,17 @@ use crate::ole2::stream_bytes::StreamChain;
 use crate::ole2::walk::{FolderId, TOP_FOLDER};
 
 pub const PROJECT_DIRECTORY_STREAM: &str = "dir";
+pub const COMPILED_PROJECT_STREAM: &str = "_vba_project";
+pub const WORD_DOCUMENT_STREAM: &str = "worddocument";
 pub const PRESENTATION_STREAM: &str = "powerpoint document";
 pub const PACKAGE_STREAM: &str = "_1_ole10native";
+const COMPILED_CODE_STREAMS: &str = "__srp_";
 const MAP_ENTRY_BYTES: u64 = 64;
+
+pub fn is_of_a_project_itself(name: &str) -> bool {
+    [PROJECT_DIRECTORY_STREAM, COMPILED_PROJECT_STREAM].contains(&name)
+        || name.starts_with(COMPILED_CODE_STREAMS)
+}
 
 #[derive(Debug, Clone)]
 struct StoredStream {
@@ -207,27 +216,73 @@ enum Task {
 
 pub struct FolderScan {
     folders: Folders,
-    steps: FolderSteps,
+    pub steps: FolderSteps,
     tasks: Vec<Task>,
     in_name_order: Option<ChargedList<(FolderId, usize)>>,
 }
 
 impl FolderScan {
+    pub fn streams_everywhere_named(
+        &self,
+        name: &str,
+    ) -> Option<ChargedList<(StreamChain, FolderId)>> {
+        self.in_name_order.as_ref()?;
+        let mut found = ChargedList::within(&self.folders.memory);
+        for folder in (0..self.folders.items.len()).map(FolderId) {
+            for chain in self
+                .places_of(folder, name)
+                .filter_map(|place| self.chain_in_name_order(place))
+            {
+                if !found.pushed((chain, folder)) {
+                    return None;
+                }
+            }
+        }
+        found.sort_unstable();
+        found.join_neighbours(|before, next| before == next);
+        Some(found)
+    }
+
+    pub fn streams_of(
+        &self,
+        folder: FolderId,
+    ) -> impl Iterator<Item = (Option<&str>, StreamChain)> {
+        self.folders
+            .items_of(folder)
+            .iter()
+            .filter_map(|item| match item {
+                Item::Stream(stream) => Some((stream.name.as_deref(), stream.chain)),
+                Item::Folder(_) => None,
+            })
+    }
+
+    pub fn chain_in_name_order(&self, place: usize) -> Option<StreamChain> {
+        let (folder, item) = self.in_name_order.as_ref()?.as_slice().get(place)?;
+        match self.folders.items_of(*folder).get(*item)? {
+            Item::Stream(stream) => Some(stream.chain),
+            Item::Folder(_) => None,
+        }
+    }
+
+    pub fn places_of(&self, folder: FolderId, name: &str) -> Range<usize> {
+        let streams = self
+            .in_name_order
+            .as_ref()
+            .map_or(&[][..], ChargedList::as_slice);
+        let wanted = (folder.0, Some(name));
+        let first = streams.partition_point(|stream| self.folders.place_of(*stream) < wanted);
+        let end = streams.partition_point(|stream| self.folders.place_of(*stream) <= wanted);
+        first..end
+    }
+
     pub fn streams_named(&self, folder: FolderId, name: &str) -> Vec<StreamChain> {
         let items = self.folders.items_of(folder);
-        let Some(in_name_order) = &self.in_name_order else {
+        if self.in_name_order.is_none() {
             return Self::named_among(items, name);
-        };
-        let wanted = (folder.0, Some(name));
-        let streams = in_name_order.as_slice();
-        let first = streams.partition_point(|stream| self.folders.place_of(*stream) < wanted);
-        let named = streams
-            .get(first..)
-            .unwrap_or_default()
-            .iter()
-            .take_while(|stream| self.folders.place_of(**stream) == wanted)
-            .filter_map(|(_, item)| items.get(*item));
-        Self::named_among(named, name)
+        }
+        self.places_of(folder, name)
+            .filter_map(|place| self.chain_in_name_order(place))
+            .collect()
     }
 
     fn named_among<'i>(items: impl IntoIterator<Item = &'i Item>, name: &str) -> Vec<StreamChain> {

@@ -7,7 +7,7 @@
     clippy::cast_possible_truncation
 )]
 
-use debar_formats::executable_layout;
+use debar_formats::{BoundedMemory, RoomForVersionInformation, executable_layout};
 use debar_image::ObjectKind;
 use debar_matching::{ExecutableLayout, ExecutableSection, VersionInformationNeed, WorkMeter};
 
@@ -201,6 +201,7 @@ fn layout_of(bytes: &[u8]) -> Option<ExecutableLayout> {
         &bytes,
         &WorkMeter::unlimited(),
         VersionInformationNeed::Wanted,
+        &mut RoomForVersionInformation::within(&BoundedMemory::default()),
     )
     .unwrap()
 }

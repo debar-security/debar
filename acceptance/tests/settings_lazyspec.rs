@@ -930,11 +930,19 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
             && ending[2].starts_with(&format!("# {PEAK}: ")),
         "{REQUIREMENT}"
     );
-    let picture_lowered = one_scans_room(&["--memory.picture-or-script=1GiB"]);
+    let peak_at_a_picture_of = |mebibytes: u64| {
+        let setting = format!("--memory.picture-or-script={mebibytes}MiB");
+        bytes_of(&one_scans_room(&[setting.as_str()])[PEAK])
+    };
     assert_eq!(
-        bytes_of(&defaults[PEAK]) - bytes_of(&picture_lowered[PEAK]),
-        1 << 30,
-        "{REQUIREMENT}"
+        bytes_of(&defaults[PEAK]) - peak_at_a_picture_of(448),
+        128 << 20,
+        "{REQUIREMENT}: above what matching holds"
+    );
+    assert_eq!(
+        peak_at_a_picture_of(64),
+        peak_at_a_picture_of(16),
+        "{REQUIREMENT}: below what matching holds"
     );
     let solid_blocks_lowered = one_scans_room(&["--limits.decoded-solid-archive-size=1GiB"]);
     assert_eq!(
@@ -1005,7 +1013,7 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
     let file_size_lowered = one_scans_room(&["--limits.file-size=99MiB"]);
     assert_eq!(
         bytes_of(&defaults[KEPT]) - bytes_of(&file_size_lowered[KEPT]),
-        9 << 20,
+        10 << 20,
         "{REQUIREMENT}"
     );
 
@@ -1275,11 +1283,11 @@ fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_
         warned.contains("warning")
             && warned.contains("spill.space")
             && warned.contains("keeps 1 spill step ")
-            && warned.contains("the 19 one scan"),
+            && warned.contains("the 20 one scan"),
         "{REQUIREMENT}: {warned}"
     );
 
-    let worst_case_steps = format!("{}B", 19 * ONE_SPILL_STEP);
+    let worst_case_steps = format!("{}B", 20 * ONE_SPILL_STEP);
     for (spill_space, more) in [
         ("auto", &[][..]),
         ("unbounded", &[][..]),

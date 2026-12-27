@@ -33,7 +33,7 @@ What a function running `debar scan` once per invocation relies on, with `spill.
 
 ## The Recipe's Settings Match A Web Page With A Script Of 10 MiB Through Every View
 
-- At the settings `docs/serverless.md` gives for a function of 1 GiB, what only the normalised script of such a page shows is detected, and such a page with nothing to detect is `clean`.
+- At the settings of `docs/serverless.md`, and with what it lowers for a function of 512 MiB, what only the normalised script of such a page shows is detected, and such a page with nothing to detect is `clean`.
 
 ## spill.check-at-start Is Off By Default, And Off It Refuses Nothing
 
@@ -46,11 +46,22 @@ What a function running `debar scan` once per invocation relies on, with `spill.
 - At most 50,000,000, as there, with nothing in `spill.directory` and with a directory an ended process left there to sweep.
 - The image is mapped in place, neither copied nor read whole: the peak heap of that invocation is at most the 64 MiB a ready process holds.
 
+## The Default Settings Start In A Function Of 1 GiB With A 512 MiB /tmp
+
+- With `threads.scans` at 1 or at 4 and every other setting at its default, `memory.budget` resolves to 880,803,840 bytes, 7/8 of the memory beyond 64 MiB, and holds one scan's peak, so one scan runs at once and no shortage of memory is warned of.
+- `spill.space` resolves to 27 spill steps, 454,754,304 bytes, and the start check refuses nothing.
+
+## What A 512 MiB /tmp Does Not Hold Is Named spill-space And Leaves The File Incomplete
+
+- At the default settings and the `spill.space` a 512 MiB `/tmp` gives, with `spill.check-at-start` on, `debar scan` starts, reports a detected object, and scans whole a 7z archive whose three files of 95 MiB each are compressed together and kept decoded.
+- With `limits.scan-size` raised to 1 GiB, five such files are more than those steps and `memory.produced-bytes` hold: the verdict is `incomplete`, with exit 2 and a finding naming `spill.space`, never `clean`.
+- With room for what they decode to, the file after them is detected and no `spill.space` is named.
+
 ## One Serverless Invocation's Peak Memory Stays Within The Function The Recipe Sizes
 
 - The settings of `docs/serverless.md` run one scan at a time.
-- One scan's peak memory at them, with the page's limits for a smaller function, and the 64 MiB the process holds once ready are together within 1 GiB.
-- Where `/tmp` is memory, they are within 1.5 GiB together with all the content one scan keeps and an object of `limits.file-size` written there.
+- One scan's peak memory at them and the 64 MiB the process holds once ready are together within 1 GiB, and with what the page lowers for a function of 512 MiB, within 512 MiB.
+- Where `/tmp` is memory, a full `/tmp` of 512 MiB beside them is within 1.5 GiB, and with what the page lowers, within 1 GiB.
 - The peak heap of one invocation, from its start to its result, is at most that peak and those 64 MiB, for a detected object and for a decompression bomb given as a stream.
 
 ## A Decompression Bomb Ends Its Own Serverless Invocation Not Wholly Scanned
