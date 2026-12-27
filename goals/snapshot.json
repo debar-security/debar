@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T23:00:31Z",
+ "generatedAt": "2026-12-27T23:03:46Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -140,7 +140,7 @@
     },
     {
      "number": 1244,
-     "title": "Translation catalogues are called damaged, and with them most starting disks of older Linux installers",
+     "title": "Translation catalogues are called damaged, and with them Linux installers and packages that hold them",
      "url": "https://github.com/debar-security/debar/issues/1244",
      "state": "open",
      "closedAt": null,
@@ -418,7 +418,7 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 8,
+    "open": 9,
     "closed14d": 21,
     "active": 2,
     "waiting": 0
@@ -521,6 +521,16 @@
      "number": 1243,
      "title": "Programs that hold the mark of a RAR or ARJ archive as data are called damaged",
      "url": "https://github.com/debar-security/debar/issues/1243",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1247,
+     "title": "The last bytes of a sound ZIP member can be left out, and its hash signature is missed",
+     "url": "https://github.com/debar-security/debar/issues/1247",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -983,9 +993,9 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 16,
+    "open": 17,
     "closed14d": 20,
-    "active": 2,
+    "active": 3,
     "waiting": 0
    },
    "measurement": null,
@@ -1362,6 +1372,18 @@
      "gates": {
       "ci": "pending",
       "review": "pass-merges",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1246,
+     "title": "Match calls, conditions, properties and the other forms of regular expressions",
+     "url": "https://github.com/debar-security/debar/pull/1246",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
       "harness": "pending"
      }
     }
