@@ -1395,9 +1395,60 @@ fn peaks_past(
     passed
 }
 
+const ONE_SCANS_PEAK_HEAP: &str = "One Scan's Peak Heap Never Passes The Peak Its Settings Give";
+
+fn documents_and_mail_measured_against_their_peak() -> Vec<MeasuredFile> {
+    let mut documents = documents_measured_against_their_peak();
+    documents.push(mail_looked_up_in_many_address_expressions());
+    documents
+}
+
+fn no_file_passes_the_peak_of(profile: &str, settings: &[(&str, &str)]) {
+    let holding_their_matching_state: Vec<(&str, &str)> = settings
+        .iter()
+        .copied()
+        .filter(|(name, _)| *name != "memory.matching-state")
+        .chain([(
+            "memory.matching-state",
+            MATCHING_STATE_OF_THE_HELD_POSITIONS,
+        )])
+        .collect();
+    let passed_the_peak: Vec<String> = [
+        (settings, files_measured_against_their_peak()),
+        (settings, worst_cases_measured_against_their_peak()),
+        (settings, documents_and_mail_measured_against_their_peak()),
+        (
+            &holding_their_matching_state[..],
+            held_positions_measured_against_their_peak(),
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(given, files)| peaks_passed(profile, given, &files, ONE_SCANS_PEAK_HEAP))
+    .collect();
+    assert!(
+        passed_the_peak.is_empty(),
+        "{ONE_SCANS_PEAK_HEAP}: {passed_the_peak:#?}"
+    );
+}
+
+#[test]
+fn one_scans_peak_heap_never_passes_the_peak_the_defaults_give() {
+    no_file_passes_the_peak_of("the defaults", &[SPILL_SPACE_WHATEVER_THE_DISK_HOLDS]);
+}
+
+#[test]
+fn one_scans_peak_heap_never_passes_the_peak_every_setting_at_the_least_gives() {
+    no_file_passes_the_peak_of("every setting at the least", &SETTINGS_AT_THE_LEAST);
+}
+
+#[test]
+fn one_scans_peak_heap_never_passes_the_peak_settings_raised_give() {
+    no_file_passes_the_peak_of("settings raised", &SETTINGS_RAISED);
+}
+
 #[test]
 fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
-    const REQUIREMENT: &str = "One Scan's Peak Heap Never Passes The Peak Its Settings Give";
+    const REQUIREMENT: &str = ONE_SCANS_PEAK_HEAP;
     for unbounded in [
         "memory.produced-bytes",
         "memory.waiting-candidates",
@@ -1416,42 +1467,14 @@ fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
             "{REQUIREMENT}: {unbounded} unbounded"
         );
     }
-    let mut files = files_measured_against_their_peak();
-    files.extend(worst_cases_measured_against_their_peak());
-    let mut documents = documents_measured_against_their_peak();
-    documents.push(mail_looked_up_in_many_address_expressions());
-    let held_positions = held_positions_measured_against_their_peak();
-    let mut passed_the_peak = Vec::new();
-    for (profile, settings) in [
-        ("the defaults", &[SPILL_SPACE_WHATEVER_THE_DISK_HOLDS][..]),
-        ("every setting at the least", &SETTINGS_AT_THE_LEAST[..]),
-        ("settings raised", &SETTINGS_RAISED[..]),
-    ] {
-        let holding_their_matching_state: Vec<(&str, &str)> = settings
-            .iter()
-            .copied()
-            .filter(|(name, _)| *name != "memory.matching-state")
-            .chain([(
-                "memory.matching-state",
-                MATCHING_STATE_OF_THE_HELD_POSITIONS,
-            )])
-            .collect();
-        for (given, measured_files) in [
-            (settings, &files),
-            (settings, &documents),
-            (&holding_their_matching_state[..], &held_positions),
-        ] {
-            passed_the_peak.extend(peaks_passed(profile, given, measured_files, REQUIREMENT));
-        }
-    }
     let given = at_the_least_but_container_reading();
-    passed_the_peak.extend(peaks_past(
+    let passed_the_peak = peaks_past(
         FIXED_STATE_AND_CONTAINER_READING_OF_THE_DOCUMENTS,
         "every setting but memory.container-reading at the least",
         &given,
-        &documents,
+        &documents_and_mail_measured_against_their_peak(),
         computed_peak(&given, REQUIREMENT),
-    ));
+    );
     assert!(
         passed_the_peak.is_empty(),
         "{REQUIREMENT}: {passed_the_peak:#?}"
