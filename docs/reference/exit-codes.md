@@ -24,7 +24,7 @@ description: "What each exit code of debar scan, debar update, debar settings an
 | --- | --- |
 | 0 | It published a new image, or found nothing new. |
 | 1 | The update was refused or failed, and the current image is left as it was. |
-| 2 | It finished with warnings: a step after the publishing rename failed, a mirror failed and a later one served the update, or the new image lacks, or may lack, an own database the one before it had. The image is published or found current, and each warning says what happened. |
+| 2 | It finished with warnings: a step after the publishing rename failed, a mirror failed and a later one served the update, the new image lacks, or may lack, an own database the one before it had, or it leaves out signatures its publisher signed that Debar does not support. The image is published or found current, and each warning says what happened. |
 | 3 | Every mirror asked to be retried later: nothing is taken, the current image stays, and each mirror is left alone until the time it named. |
 | 4 | The options or settings were refused. |
 | 5 | What the update did could not be written to standard output, after it was done. |

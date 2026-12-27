@@ -123,7 +123,7 @@ impl UpdateExit {
                 "The update was refused or failed, and the current image is left as it was."
             }
             Self::FinishedWithWarnings => {
-                "It finished with warnings: a step after the publishing rename failed, a mirror failed and a later one served the update, or the new image lacks, or may lack, an own database the one before it had. The image is published or found current, and each warning says what happened."
+                "It finished with warnings: a step after the publishing rename failed, a mirror failed and a later one served the update, the new image lacks, or may lack, an own database the one before it had, or it leaves out signatures its publisher signed that Debar does not support. The image is published or found current, and each warning says what happened."
             }
             Self::WaitingForMirrors => {
                 "Every mirror asked to be retried later: nothing is taken, the current image stays, and each mirror is left alone until the time it named."
