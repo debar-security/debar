@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T08:27:13Z",
+ "generatedAt": "2026-12-27T08:39:39Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -419,7 +419,7 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 8,
+    "open": 9,
     "closed14d": 15,
     "active": 5,
     "waiting": 0
@@ -560,6 +560,16 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 1177,
+     "title": "The RAR decoders show the steps of reading a stream, not what it means",
+     "url": "https://github.com/debar-security/debar/issues/1177",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 882,
@@ -2915,9 +2925,9 @@
    "label": "goal: Updates and live swap",
    "state": "active",
    "counts": {
-    "open": 5,
+    "open": 6,
     "closed14d": 4,
-    "active": 3,
+    "active": 4,
     "waiting": 1
    },
    "measurement": null,
@@ -3046,6 +3056,18 @@
      "gates": {
       "ci": "pending",
       "review": "pass",
+      "harness": "none"
+     }
+    },
+    {
+     "number": 1176,
+     "title": "Refuse a database whose signature rests on a certificate used against a limit it states",
+     "url": "https://github.com/debar-security/debar/pull/1176",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
       "harness": "none"
      }
     }
