@@ -6,6 +6,7 @@ use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
 use crate::deflate_decoder::WindowLeft;
 use crate::folder_kept::{FolderKept, FolderSoFar};
+use crate::held_bytes::BoundedMemory;
 use crate::kept_output::KeptOutput;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ObjectWindow};
@@ -45,7 +46,7 @@ impl OneBlock<'_> {
         &self,
         context: &ModuleContext,
     ) -> Result<u64, ModuleError> {
-        let mut output = FolderKept::within(context.regenerated_reading());
+        let mut output = FolderKept::within(&BoundedMemory::default());
         if let Some(kept) = &self.kept {
             output
                 .extended_by(Rc::clone(kept))
