@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T20:56:29Z",
+ "generatedAt": "2026-12-27T20:57:30Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -408,7 +408,7 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 2,
+    "open": 3,
     "closed14d": 21,
     "active": 2,
     "waiting": 0
@@ -456,6 +456,16 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 1228,
+     "title": "An installer whose cabinet is not stored in order loses a detection the reference makes",
+     "url": "https://github.com/debar-security/debar/issues/1228",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 820,
