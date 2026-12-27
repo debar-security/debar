@@ -476,6 +476,7 @@ impl<'s> ModuleContext<'s> {
         }
     }
 
+    #[inline]
     #[must_use]
     pub fn where_the_tables_read_are(mut self, tables_read: TablesRead) -> Self {
         self.tables_read = tables_read;
@@ -499,6 +500,7 @@ impl<'s> ModuleContext<'s> {
         }
     }
 
+    #[inline]
     #[must_use]
     pub fn keeping_accounts(mut self, accounts: Option<Accounts>) -> Self {
         self.accounts = accounts;
@@ -718,12 +720,14 @@ impl<'s> ModuleContext<'s> {
         self
     }
 
+    #[inline]
     #[must_use]
     pub fn reading_beyond_the_reference_within(mut self, memory: BoundedMemory) -> Self {
         self.reading_beyond_the_reference = Some(memory);
         self
     }
 
+    #[inline]
     #[must_use]
     pub fn matching_alone_within(mut self, room: RoomToMatchAlone<'s>) -> Self {
         self.room_to_match_alone = Some(room);

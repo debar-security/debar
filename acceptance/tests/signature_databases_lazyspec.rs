@@ -734,7 +734,8 @@ fn a_result_bounds_the_files_left_out_it_names_and_the_account_lists_them_all() 
 }
 
 const PROGRAM_TRIGGER: &str = "Own.Program;Engine:51-255,Target:0;0;50524f4752414d";
-const TRIGGER_WITH_A_MACRO: &str = "Own.Program;Engine:51-255,Target:0;0&1;50524f4752414d;${1-2}1$";
+const TRIGGER_WITH_A_CONDITIONAL: &str =
+    "Own.Program;Engine:51-255,Target:0;0&1;50524f4752414d;0/(?(?=a)b|c)/";
 
 #[test]
 fn a_signature_program_of_an_operators_own_that_debar_cannot_run_fails_the_compile() {
@@ -756,7 +757,7 @@ fn a_signature_program_of_an_operators_own_that_debar_cannot_run_fails_the_compi
         ),
         (
             "trigger".to_owned(),
-            that_stops_what_runs_it(TRIGGERED, TRIGGER_WITH_A_MACRO, None),
+            that_stops_what_runs_it(TRIGGERED, TRIGGER_WITH_A_CONDITIONAL, None),
             vec!["a trigger of this form"],
         ),
     ];

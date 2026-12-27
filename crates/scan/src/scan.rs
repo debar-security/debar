@@ -3176,6 +3176,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .object_kinds()?
             .and_then(|kinds| kinds.text_normalisation())
             .map(|text| u64::from(text.normalised_in_pieces_of));
+        let links_in_mail = if self.image.monitors_addresses()? {
+            LinksInMail::Checked
+        } else {
+            LinksInMail::NotChecked
+        };
+        let type_magic = self.image.type_magic()?;
+        let unpackers_switched_on = self.unpackers_switched_on()?;
+        let imports_wanted = self.imports_wanted()?;
+        let content_switches = self.content_switches()?;
+        let accounts = self.accounts_of_the_current();
+        let tables_read = self.current().tables_read.clone();
+        let hook_points = self.hook_points_given();
+        let no_place_beyond_the_reference = self.no_place_beyond_the_reference();
+        let room_for_a_script = self.room_asked_for(self.settings.limits.most_held_for_a_script);
         let context = ModuleContext::new(
             ContextOfTheObject {
                 room: self.ledger.room(),
@@ -3205,11 +3219,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             &self.decoder_history_held,
             &self.regenerated_reading,
         )
-        .checking_links(if self.image.monitors_addresses()? {
-            LinksInMail::Checked
-        } else {
-            LinksInMail::NotChecked
-        })
+        .checking_links(links_in_mail)
         .keeping_produced_bytes_in(self.store());
         let context = if self.ledger.charges_signature_trust() {
             context
@@ -3228,13 +3238,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 ))
         };
         let mut context = context
-            .leaving_no_place_beyond_the_reference(self.no_place_beyond_the_reference())
+            .leaving_no_place_beyond_the_reference(no_place_beyond_the_reference)
             .scanned_for(self.scanned_for)
             .scanning(self.content.being_scanned())
             .read_as_told_by(self.current().arrival.listing())
-            .holding_a_script_within(
-                self.room_asked_for(self.settings.limits.most_held_for_a_script),
-            )
+            .holding_a_script_within(room_for_a_script)
             .whose_member_is(if self.layers.current_is_a_fragment() {
                 ItsMember::ScannedInAPart
             } else {
@@ -3245,13 +3253,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .noting_messages_opened_in(self.messages_opened)
             .opening_it_as(self.current().within.the_text().map(TextId::as_an_opening))
             .watching_the_room_of(room)
-            .typing_by(self.image.type_magic()?)
-            .unpacking_with(self.unpackers_switched_on()?)
-            .keeping_accounts(self.accounts_of_the_current())
-            .where_the_tables_read_are(self.current().tables_read.clone())
-            .giving_its_hook_points(self.hook_points_given())
-            .digesting_imports(self.imports_wanted()?)
-            .following(self.content_switches()?);
+            .typing_by(type_magic)
+            .unpacking_with(unpackers_switched_on)
+            .keeping_accounts(accounts)
+            .where_the_tables_read_are(tables_read)
+            .giving_its_hook_points(hook_points)
+            .digesting_imports(imports_wanted)
+            .following(content_switches);
         if self.current().arrival == Arrival::ReadAgain {
             context.opens_it_as_its_beginning_shows();
         }

@@ -418,7 +418,8 @@ fn format_name(image: &Image<'_>, kind: ObjectKind) -> Result<String, Comparison
         .object_kinds()
         .map_err(ComparisonReportError::Image)?
         .and_then(|kinds| kinds.describe(kind).ok().flatten())
-        .map(|description| description.format_name.to_owned())
+        .and_then(|description| description.format_name().ok())
+        .map(str::to_owned)
         .ok_or(ComparisonReportError::KindNotDescribed(kind))
 }
 
