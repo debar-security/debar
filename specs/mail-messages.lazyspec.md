@@ -30,7 +30,7 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 ## A Message Whose Text Has An Image In Its Style Left Unread Is Not Wholly Scanned
 
 - Where the style of a message's text that is no web page holds a `data:` after data that is not decoded, the message is not wholly scanned, naming `web-page-style-after-undecodable-data`.
-- Where `memory.regenerated-reading` has no room to read such a text again, it is not wholly scanned, naming that limit.
+- Where `memory.container-reading` has no room to read such a text again, it is not wholly scanned, naming that limit.
 
 ## A Message Attached To A Message Is Scanned As A Message Of Its Own
 

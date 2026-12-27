@@ -2314,24 +2314,26 @@ fn a_message_whose_text_has_an_image_in_its_style_left_unread_is_not_wholly_scan
     let scanned = |message: &[u8], settings: &[&str]| {
         mail_with_a_style_scanned(message, b"nothing here", &[], settings)
     };
-    let little: &[&str] = &["--memory.regenerated-reading=1KiB"];
+    let little: &[&str] = &["--memory.container-reading=1KiB"];
 
     let stopped = scanned(&cut, &[]);
-    assert_eq!(stopped["verdict"], "not-wholly-scanned", "{REQUIREMENT}");
-    assert_eq!(
-        stopped["not_scanned"][0]["what"], "web-page-style-after-undecodable-data",
-        "{REQUIREMENT}"
+    assert_eq!(stopped["verdict"], "incomplete", "{REQUIREMENT}");
+    assert!(
+        stopped["findings"]
+            .to_string()
+            .contains("web-page-style-after-undecodable-data"),
+        "{REQUIREMENT}: {stopped}"
     );
     assert_eq!(scanned(&last, &[])["verdict"], "clean", "{REQUIREMENT}");
     let without_room = scanned(&whole, little);
     assert_eq!(
-        without_room["verdict"], "not-wholly-scanned",
+        without_room["verdict"], "incomplete",
         "{REQUIREMENT}: {without_room}"
     );
     assert!(
         without_room
             .to_string()
-            .contains("memory.regenerated-reading"),
+            .contains("memory.container-reading"),
         "{REQUIREMENT}: {without_room}"
     );
     assert_eq!(scanned(&whole, &[])["verdict"], "detected", "{REQUIREMENT}");
