@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T10:04:49Z",
+ "generatedAt": "2026-12-27T11:13:42Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -794,7 +794,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "stale",
        "harness": "pending"
       }
@@ -861,11 +861,11 @@
     "Remaining programs"
    ],
    "label": "goal: Detection: signature programs",
-   "state": "not-started",
+   "state": "active",
    "counts": {
-    "open": 1,
+    "open": 2,
     "closed14d": 2,
-    "active": 0,
+    "active": 1,
     "waiting": 0
    },
    "measurement": null,
@@ -901,7 +901,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 1190,
+     "title": "Run the signature program that asks about a program's icons",
+     "url": "https://github.com/debar-security/debar/pull/1190",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    }
+   ]
   },
   {
    "id": "parity",
@@ -919,9 +932,9 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 16,
+    "open": 17,
     "closed14d": 13,
-    "active": 9,
+    "active": 11,
     "waiting": 1
    },
    "measurement": null,
@@ -992,7 +1005,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "stale",
        "harness": "pending"
       }
@@ -1066,9 +1079,20 @@
      "url": "https://github.com/debar-security/debar/issues/1184",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1191,
+      "title": "Test container signatures on the attachments of a mail message",
+      "url": "https://github.com/debar-security/debar/pull/1191",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 18,
@@ -1273,6 +1297,18 @@
       "review": "pass",
       "harness": "pending"
      }
+    },
+    {
+     "number": 1189,
+     "title": "Count a body in several parts once for each match of its last part",
+     "url": "https://github.com/debar-security/debar/pull/1189",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
     }
    ]
   },
@@ -1336,7 +1372,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "stale",
        "harness": "pending"
       }
@@ -1834,7 +1870,7 @@
    "counts": {
     "open": 9,
     "closed14d": 21,
-    "active": 3,
+    "active": 4,
     "waiting": 1
    },
    "measurement": null,
@@ -1864,7 +1900,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "stale",
        "harness": "pending"
       }
@@ -1927,9 +1963,20 @@
      "url": "https://github.com/debar-security/debar/issues/1175",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1188,
+      "title": "Keep debar scan within its memory budget however many threads scan",
+      "url": "https://github.com/debar-security/debar/pull/1188",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 672,
@@ -2622,7 +2669,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "stale",
        "harness": "pending"
       }
@@ -5286,7 +5333,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "stale",
        "harness": "pending"
       }
