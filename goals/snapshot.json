@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T20:59:58Z",
+ "generatedAt": "2026-12-27T21:18:13Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -805,9 +805,9 @@
    "label": "goal: Detection: signature programs",
    "state": "active",
    "counts": {
-    "open": 4,
+    "open": 6,
     "closed14d": 2,
-    "active": 3,
+    "active": 5,
     "waiting": 0
    },
    "measurement": null,
@@ -879,6 +879,30 @@
       "review": "none",
       "harness": "pending"
      }
+    },
+    {
+     "number": 1231,
+     "title": "Accept signature programs that never run, and say so",
+     "url": "https://github.com/debar-security/debar/pull/1231",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1232,
+     "title": "Answer the small computations of signature programs, and find a pointer's frame sooner",
+     "url": "https://github.com/debar-security/debar/pull/1232",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "pending"
+     }
     }
    ]
   },
@@ -898,7 +922,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 15,
+    "open": 18,
     "closed14d": 18,
     "active": 3,
     "waiting": 0
@@ -1061,6 +1085,36 @@
      "number": 1227,
      "title": "An ignore list leaves out more signatures than it names",
      "url": "https://github.com/debar-security/debar/issues/1227",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1233,
+     "title": "A choice with an empty branch in a body is read as if the bytes had to be there",
+     "url": "https://github.com/debar-security/debar/issues/1233",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1234,
+     "title": "Bodies that begin with a choice of single bytes under a modifier are refused",
+     "url": "https://github.com/debar-security/debar/issues/1234",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1235,
+     "title": "Container signatures for files in web pages miss what a page holds in an address",
+     "url": "https://github.com/debar-security/debar/issues/1235",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -3058,7 +3112,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 207,
+    "open": 208,
     "closed14d": 4,
     "active": 13,
     "waiting": 0
@@ -5238,6 +5292,16 @@
      "number": 1220,
      "title": "Bodies with hundreds of negated bytes are charged less work than they cost",
      "url": "https://github.com/debar-security/debar/issues/1220",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1236,
+     "title": "Rare forms of signature files that are read otherwise than by the reference",
+     "url": "https://github.com/debar-security/debar/issues/1236",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
