@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T08:01:29Z",
+ "generatedAt": "2026-12-27T08:27:13Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -847,8 +847,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1033,8 +1033,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1481,8 +1481,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -2018,7 +2018,7 @@
      "title": "Match a VBA module's source whole, however it is compressed",
      "url": "https://github.com/debar-security/debar/pull/1106",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -2091,7 +2091,7 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 12,
+    "open": 13,
     "closed14d": 21,
     "active": 4,
     "waiting": 1
@@ -2169,8 +2169,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -2209,6 +2209,16 @@
      "number": 1171,
      "title": "walk.one-filesystem does not keep a scan out of a mount that no longer answers",
      "url": "https://github.com/debar-security/debar/issues/1171",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1175,
+     "title": "Many scan threads pass memory.budget with memory that ended scans keep, and the kernel ends the scan",
+     "url": "https://github.com/debar-security/debar/issues/1175",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2927,8 +2937,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -2970,7 +2980,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "none"
       }
      }
@@ -5159,7 +5169,7 @@
     },
     {
      "number": 1161,
-     "title": "Backtracking searches past their bounds share one allowance for the whole scan",
+     "title": "One allowance for searches past their bounds, and a script's room only while it is read",
      "url": "https://github.com/debar-security/debar/issues/1161",
      "state": "open",
      "closedAt": null,
