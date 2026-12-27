@@ -60,6 +60,15 @@ impl FuzzRun<'_> {
     }
 
     #[must_use]
+    pub fn not_built<'t>(&self, targets: &[&'t str]) -> Vec<&'t str> {
+        targets
+            .iter()
+            .copied()
+            .filter(|target| !self.builds(target))
+            .collect()
+    }
+
+    #[must_use]
     pub fn part_of<'t>(&self, targets: &[&'t str], shard: Shard) -> Vec<&'t str> {
         let timed = targets
             .iter()
@@ -78,6 +87,14 @@ impl FuzzRun<'_> {
         } else {
             self.seconds
         }
+    }
+
+    fn builds(&self, target: &str) -> bool {
+        crate::start::program("cargo")
+            .current_dir(self.fuzz_workspace)
+            .args([self.toolchain, "fuzz", "build", target])
+            .status()
+            .is_ok_and(|status| status.success())
     }
 
     fn passes(&self, target: &str) -> bool {
