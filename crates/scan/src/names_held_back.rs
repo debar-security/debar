@@ -1,18 +1,32 @@
 use debar_formats::{Accounts, BoundedMemory};
 
-use crate::not_scanned::ContentNotScanned;
+use crate::not_scanned::{ContentNotScanned, WhatWasNotScanned};
+use crate::peak_memory::{ROOM_A_GROWN_LIST_TAKES, widened};
 use crate::readings_of_other_parts::{ReadingId, ReadingsOfOtherParts};
 use crate::report::LimitEvent;
 use crate::room_for_names::RoomForNames;
 use crate::texts_read::{HeldAgainst, PlaceOfAName, TextsRead};
 
-const ROOM_FOR_A_NAME: u64 = 128;
+const ROOM_FOR_A_NAME: u64 = ROOM_A_GROWN_LIST_TAKES * widened(size_of::<NameHeldBack>());
 const UNITS_FOR_A_NAME: u64 = 48;
 
 pub(crate) enum Name {
     LeftOut(LimitEvent),
     NotScanned(ContentNotScanned),
     ABinHexFileNotOpened(ContentNotScanned),
+}
+
+impl Name {
+    fn room(&self) -> u64 {
+        let of_its_text = match self {
+            Self::NotScanned(ContentNotScanned {
+                what: WhatWasNotScanned::SignatureProgram(program),
+                ..
+            }) => widened(program.capacity()),
+            Self::LeftOut(_) | Self::NotScanned(_) | Self::ABinHexFileNotOpened(_) => 0,
+        };
+        ROOM_FOR_A_NAME.saturating_add(of_its_text)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,10 +67,8 @@ impl NamesHeldBack {
             MetIn::AReadingOfOtherParts(_) => false,
             MetIn::ATextOfAMessage(name) => !self.texts.may_answer(name),
         };
-        let is_held = !nothing_can_answer
-            && self
-                .room
-                .admits(ROOM_FOR_A_NAME, UNITS_FOR_A_NAME, accounts);
+        let is_held =
+            !nothing_can_answer && self.room.admits(name.room(), UNITS_FOR_A_NAME, accounts);
         if !is_held {
             return Err(name);
         }

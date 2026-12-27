@@ -16,7 +16,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.ldb`, `.ldu` | logical signatures, but for what the next section lists |
 | `.cdb` | signatures on the entries of archives and other containers |
 | `.zmd`, `.rmd` | archive entry signatures: on the entries of a ZIP, or of a RAR, by name, sizes, encryption, CRC-32 and position |
-| `.cbc` | signature programs; one you supply runs only with `matching.unsigned-programs` on |
+| `.cbc` | signature programs, but for what the next section lists; one you supply runs only with `matching.unsigned-programs` on |
 | `.crb`, `.idb` | certificate rules; icons that logical signatures name |
 | `.fp`, `.sfp`, `.ign`, `.ign2` | false positives, signatures to leave out |
 | `.pdb`, `.gdb`, `.wdb` | monitored and allowed addresses, which the links in mail are checked against |
@@ -26,6 +26,19 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 
 One hash listed more than once at one size is reported under one name. With `matching.potentially-unwanted` on, a hash that `.hdb`, `.hsb`, `.mdb` or `.msb` files list more than once may be reported under another of its names than the reference scanner gives. It is detected all the same.
 
+A macro subsignature, `${minimum-maximum}group$` in a `.ldb` or `.ldu` file, counts the matches of the subsignature before it that a body of its group follows. Its count can differ from that of the scanner the format was written for, in either direction, where:
+
+- a body of a group also stands in another group, under a name or in a subsignature. One shared part is enough (the gaps of a body, `*` and `{n-m}`, divide it into parts): `5e5e` in the group's body `7337*5e5e*316f` and again in a subsignature `5e5e`;
+- two bodies of a group match in the same place;
+- the bytes one body is found by end those of another, longer ones;
+- a match lies where two of the 128 KiB stretches a file is matched in meet, or a body with alternatives, gaps or a boundary class ends at the end of one or of the file;
+- a match lies where two stretches of a long text's rewritten form meet, and no signature for text is placed from the end of the file (a plain count can differ there too);
+- a line of an `.ftm` file names a group.
+
+A body before a macro, in parts a bounded distance apart, is counted as that scanner counts it: not where more than eight occurrences of one part, too close to the next, follow the one in reach. Without a macro Debar detects such a body.
+
+Databases free of these agreed with that scanner in every comparison made. No signature in the official databases uses a macro.
+
 ## Not supported
 
 | Files or signatures | What they hold |
@@ -33,15 +46,17 @@ One hash listed more than once at one size is reported under one name. With `mat
 | `.yar`, `.yara` | YARA rules; a file holding only comments leaves nothing out |
 | `.ioc` | a document that declares an encoding Debar does not know, below |
 | `.cat` | security catalogues |
-| in a `.ldb` or `.ldu` file | a macro subsignature; a word, line or alphanumeric boundary at the inner edge of a part; a regular expression with a recursion or subroutine call (`(?1)`, `\g<1>`), a conditional group, `\K`, `\G`, `\R`, `\X`, a Unicode property, a control verb or anything else written `(*...)`, a callout, a quantified assertion, or an inline option other than `i`, `m`, `s`, `x`, `xx` and `U` |
+| in a `.ldb` or `.ldu` file | a regular expression with a recursion or subroutine call (`(?1)`, `\g<1>`), a conditional group, `\K`, `\G`, `\R`, `\X`, a Unicode property, a control verb or anything else written `(*...)`, a callout, a quantified assertion, or an inline option other than `i`, `m`, `s`, `x`, `xx` and `U` |
 | a line in a `.cfg` file | one turning on a check that is off by default and that Debar does not make: `PE` bit `0x80` or `OTHER` bit `0x40` |
-| in a `.ndb` or `.ndu` file | a word, line or alphanumeric boundary at the inner edge of a part |
+| in a `.cbc` file | not yet: a program that uses a call Debar does not answer yet or an operation it does not support yet; one attached to anything but a trigger or a Windows executable: a PDF, an ELF or Mach-O executable, every file before its kind is known, or the loading of the databases. A program of a format, or that declares calls or engine values, beyond those this Debar knows. Also one whose trigger holds what this table lists for a `.ldb` file. A program proven to do nothing is accepted anywhere |
 
-A scanner without these would call a file clean that they would detect. So a compile that meets one of yours is refused, naming each file, and `debar update` leaves the image in use as it was. To go on without them, remove them, or accept the loss with `--skip-unsupported-signatures` for `debar-compiler` or `update.skip-unsupported-signatures = true` for `debar update`.
+A scanner without these would call a file clean that they would detect. So a compile that meets one of yours is refused, naming each file, and for a signature program the calls and places not built yet that it needs, and `debar update` leaves the image in use as it was. To go on without them, remove them, or accept the loss with `--skip-unsupported-signatures` for `debar-compiler` or `update.skip-unsupported-signatures = true` for `debar update`.
 
 Every scan result then says so in `signatures_left_out`, whatever its verdict: how many files and lines were left out, and the first three files. The full list is in the account written when the image was compiled, under the same name: the file `debar-compiler --account` names, or `compiled/account.json` in the published generation's folder, under `generations` in `update.directory`.
 
-A signature the publisher signed never refuses a compile, since you cannot remove it and refusing would stop every later update. If one is ever not supported, the update warns, naming it, and exits 2, as does each later update that finds nothing new, and every scan result counts it. None is today.
+A signature program of yours that Debar cannot run yet refuses the compile whether `matching.unsigned-programs` is on or off: that setting belongs to a scan, and may be turned on after the image is compiled. With the loss accepted, a scan also names the program, as a `signature-program` not scanned, on each file where it would have run, and such a file is `incomplete`, not `clean`.
+
+A signature the publisher signed never refuses a compile, since you cannot remove it and refusing would stop every later update. If one is ever not supported, or a program it signed needs a call or a place that is not built yet, the update warns, naming it, the database that holds it and what the program needs, and exits 2, as does each later update that finds nothing new, and every scan result counts it. None is today.
 
 ## A database signed with an expired certificate
 
@@ -56,6 +71,26 @@ bytecode.cvd: it is signed with a certificate that has expired: that of CN=..., 
 To use such a database all the same, set `update.allow-expired-database-certificates = true` for `debar update`, or give `debar-compiler` `--allow-expired-database-certificates`. Both then name each such database every time they use it, `debar update` also when it finds nothing new, and the account lists them in `allowed_with_an_expired_certificate`. The exit status stays that of a success. The signature itself must verify either way.
 
 A database that comes without its `.sign` file is held by the older signature in its own header, which has no certificate and so no dates to judge. The same holds beside a `.sign` file of another form, empty or damaged before its first signature, or whose signatures are all for other functionality levels: Debar takes it as left out, without a message. A signature for its own level that Debar should be able to read and cannot, or a `.sign` file longer than 64 KiB, refuses the database, whatever the setting. So does one that holds more than 16 certificates or signers, more than 16 members in any other set, or more than 2,048 values in all; the publisher's hold 3 certificates, one signer and 272 values. If the databases in use hold a `.sign` file that is now refused for one of these reasons, the next `debar update` from a source that offers the same database replaces it, asking each mirror in turn. Until one gives it, updates are refused and the image in use stays; where the source lacks only that database, the refusal names the file: take one from a source that holds that database, such as a folder given with `--from`. Certificates are judged only then, never by a scan or when an image is opened, so an image in use goes on working after its databases' certificates expire.
+
+## A database signed with a certificate used against its limits
+
+A certificate can state limits on its own use: what its key may sign, for which purposes, how many authorities may stand below it, and for which names it may certify. `debar-compiler` and `debar update` refuse a database whose signature rests on a certificate used against one of them, up to and including the publisher's root, and the image in use stays. No setting allows it. The message names the certificate's holder and the limit:
+
+```
+CertificateAgainstItsLimit { holder: "CN=...", limit: AuthoritiesBelow { most: 0 } }
+```
+
+| Limit | What the certificate states |
+| --- | --- |
+| `KeyUsageWithoutSigningData`, `KeyUsageWithoutSigningCertificates` | a key usage that leaves out what its key was used for |
+| `PurposesWithoutMailProtection` | extended purposes, or a Netscape type, without e-mail protection, the purpose of a signature over a message |
+| `NotAnAuthority` | nothing that makes it an authority, though it signed another certificate |
+| `AuthoritiesBelow` | a path length shorter than the chain below it |
+| `NamesItMayCertify` | a limit on the names it may certify; Debar does not compare names, so it refuses every such authority |
+| `UnknownCriticalExtension` | an extension marked critical that Debar does not know |
+| `UnreadableOrRepeatedExtension` | one of the limits above in a form that cannot be read, or twice |
+
+The publisher's certificates of today keep every limit they state.
 
 ## Switches
 

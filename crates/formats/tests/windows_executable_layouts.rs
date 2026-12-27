@@ -8,9 +8,9 @@
 )]
 
 use debar_formats::{
-    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule,
-    ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room, WINDOWS_EXECUTABLE_SECTIONS,
-    executable_layout,
+    BoundedMemory, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
+    FormatModule, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room,
+    RoomForVersionInformation, WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
 };
 use debar_image::ObjectKind;
 use debar_matching::{ExecutableLayout, ExecutableSection, VersionInformationNeed, WorkMeter};
@@ -181,6 +181,7 @@ impl Pe {
             &self.bytes().as_slice(),
             &WorkMeter::unlimited(),
             VersionInformationNeed::Wanted,
+            &mut RoomForVersionInformation::within(&BoundedMemory::default()),
         )
         .unwrap()
     }
@@ -294,7 +295,8 @@ fn a_header_without_its_magics_sections_or_new_header_fails() {
             ObjectKind::WindowsExecutable,
             &short,
             &WorkMeter::unlimited(),
-            VersionInformationNeed::Wanted
+            VersionInformationNeed::Wanted,
+            &mut RoomForVersionInformation::within(&BoundedMemory::default())
         )
         .unwrap(),
         None

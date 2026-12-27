@@ -229,7 +229,7 @@ impl ObjectObserver for ObjectRecords<'_> {
         };
         self.objects.push(ObjectRecord {
             layer: object.layer,
-            parent: object.parent,
+            parent: object.parent.map(|parent| self.object_holding(parent)),
             depth: object.depth,
             kind: object.kind,
             size: object.bytes.length(),
@@ -392,6 +392,7 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::RegularExpressionStack => "regular-expression-stack",
         Limit::WaitingCandidates => "waiting-candidates",
         Limit::HeldTypeFinds => "type-finds",
+        Limit::ResultsMemory => "results",
         Limit::TypeFindsLeftOut => "type-finds-left-out",
         Limit::ProgramWork => "program-work",
         Limit::ProgramTime => "program-time",
@@ -417,7 +418,8 @@ fn format_name(image: &Image<'_>, kind: ObjectKind) -> Result<String, Comparison
         .object_kinds()
         .map_err(ComparisonReportError::Image)?
         .and_then(|kinds| kinds.describe(kind).ok().flatten())
-        .map(|description| description.format_name.to_owned())
+        .and_then(|description| description.format_name().ok())
+        .map(str::to_owned)
         .ok_or(ComparisonReportError::KindNotDescribed(kind))
 }
 

@@ -1,17 +1,30 @@
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use debar_image::{
     Category, ConditionsRecord, IconGroupNames, Image, ImageError, Indicator, KindCondition,
     LogicalGroup, LogicalGroupMalformed, LogicalOutcome, LogicalSignatureId,
-    LogicalSignatureRecord, MatchingPass, NameId, ObjectKind, SignatureGroup, UnwantedCategory,
+    LogicalSignatureRecord, MacroBodyId, MacrosMalformed, MatchingPass, NameId, ObjectKind,
+    SignatureGroup, UnwantedCategory,
 };
 
 use crate::executable_layout::LayoutState;
+use crate::held_lists::{
+    HELD_BESIDE_EACH_ALLOCATION, ROOM_A_GROWN_LIST_TAKES, list_bytes, widened,
+};
+use crate::macro_turns::{MacroTurns, PartsMatched, TurnsSeen, TurnsToTake};
 use crate::pattern_scan::{PatternDetection, PatternScanError, PatternSettings};
+use crate::room_for_finds::{DetectionsLeftUnlisted, RoomForFinds};
 use crate::work_meter::{CandidateWork, WorkMeter};
 
 const BITS_PER_WORD: u32 = u64::BITS;
+const PLACES_OF_AN_EVENT_WHILE_MATCHED: u64 = 2;
+const LOGICAL_EVENT_BYTES: u64 = widened(ROOM_A_GROWN_LIST_TAKES * size_of::<LogicalEvent>());
+const HELD_BY_A_TRIGGER_BYTES: u64 =
+    widened(size_of::<ProgramTrigger>() + HELD_BESIDE_EACH_ALLOCATION);
+pub const ONE_RESCAN_OF_EACH_KIND_BYTES: u64 =
+    PLACES_OF_AN_EVENT_WHILE_MATCHED * widened(ObjectKind::ALL.len()) * LOGICAL_EVENT_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectContext<'r> {
@@ -74,27 +87,89 @@ pub struct SubsignatureFacts {
     pub first_start: Option<u64>,
 }
 
+impl SubsignatureFacts {
+    fn with_the_count_of(self, macros: Option<u32>) -> Self {
+        Self {
+            count: macros.unwrap_or(self.count),
+            ..self
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramTrigger {
     pub outcome: LogicalOutcome,
     pub subsignatures: Vec<SubsignatureFacts>,
 }
 
+impl ProgramTrigger {
+    #[must_use]
+    pub fn held_bytes(&self) -> u64 {
+        HELD_BY_A_TRIGGER_BYTES.saturating_add(list_bytes(&self.subsignatures))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogicalEvent {
     Detection(PatternDetection),
     Rescan(ObjectKind),
-    ProgramTrigger(ProgramTrigger),
+    ProgramTrigger(Box<ProgramTrigger>),
     IfIconsMatch {
-        icon_groups: IconGroupNames<Vec<u8>>,
+        asked_by: SignatureOnIcons,
         then: SignatureOutcome,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignatureOnIcons {
+    group: SignatureGroup,
+    signature: LogicalSignatureId,
+}
+
+impl SignatureOnIcons {
+    pub fn icon_groups<'m>(
+        self,
+        image: &Image<'m>,
+    ) -> Result<IconGroupNames<&'m [u8]>, PatternScanError> {
+        let malformed = |reason| {
+            PatternScanError::Image(ImageError::LogicalGroupMalformed {
+                group: self.group,
+                reason,
+            })
+        };
+        let Some(view) = image.logical_group(self.group)? else {
+            return Ok(IconGroupNames::default());
+        };
+        let record = view.signature(self.signature).map_err(malformed)?;
+        let conditions = view.conditions(&record).map_err(malformed)?;
+        Ok(conditions.map_or_else(IconGroupNames::default, |conditions| conditions.icon_groups))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignatureOutcome {
     Detection(PatternDetection),
-    ProgramTrigger(ProgramTrigger),
+    ProgramTrigger(Box<ProgramTrigger>),
+}
+
+impl LogicalEvent {
+    #[must_use]
+    pub fn held_bytes(&self) -> u64 {
+        let beside_it = match self {
+            Self::ProgramTrigger(trigger)
+            | Self::IfIconsMatch {
+                then: SignatureOutcome::ProgramTrigger(trigger),
+                ..
+            } => trigger.held_bytes(),
+            Self::Detection(_)
+            | Self::Rescan(_)
+            | Self::IfIconsMatch {
+                then: SignatureOutcome::Detection(_),
+                ..
+            } => 0,
+        };
+        LOGICAL_EVENT_BYTES.saturating_add(beside_it)
+    }
 }
 
 impl SignatureOutcome {
@@ -118,6 +193,9 @@ impl SignatureOutcome {
 pub struct LogicalFindings {
     pub events: Vec<LogicalEvent>,
     pub do_not_cache: bool,
+    pub unlisted: DetectionsLeftUnlisted,
+    pub asked_for_past_the_room: bool,
+    pub repeated_rescans_left_out: bool,
 }
 
 impl LogicalFindings {
@@ -141,18 +219,88 @@ impl LogicalFindings {
 
     pub fn program_triggers(&self) -> impl Iterator<Item = &ProgramTrigger> {
         self.events.iter().filter_map(|event| match event {
-            LogicalEvent::ProgramTrigger(trigger) => Some(trigger),
+            LogicalEvent::ProgramTrigger(trigger) => Some(trigger.as_ref()),
             LogicalEvent::Detection(_)
             | LogicalEvent::Rescan(_)
             | LogicalEvent::IfIconsMatch { .. } => None,
         })
     }
 
+    pub(crate) const fn is_whole(&self) -> bool {
+        !self.unlisted.any() && !self.asked_for_past_the_room && !self.repeated_rescans_left_out
+    }
+
+    pub(crate) fn hold_nothing(&self) -> bool {
+        self.events.is_empty() && !self.do_not_cache && self.is_whole()
+    }
+
+    pub(crate) fn followed_by(&mut self, others: &Self) {
+        self.do_not_cache |= others.do_not_cache;
+        self.unlisted = self.unlisted.joined_with(others.unlisted);
+        self.asked_for_past_the_room |= others.asked_for_past_the_room;
+        self.repeated_rescans_left_out |= others.repeated_rescans_left_out;
+        self.events.extend(others.events.iter().cloned());
+    }
+
+    pub(crate) fn held_while_matched_bytes(&self) -> u64 {
+        self.held_bytes()
+            .saturating_mul(PLACES_OF_AN_EVENT_WHILE_MATCHED)
+    }
+
+    fn keep_a_rescan(
+        &mut self,
+        kind: ObjectKind,
+        past_the_room: &mut BTreeSet<ObjectKind>,
+        room: &mut RoomForFinds,
+    ) {
+        let rescan = LogicalEvent::Rescan(kind);
+        let bytes = rescan
+            .held_bytes()
+            .saturating_mul(PLACES_OF_AN_EVENT_WHILE_MATCHED);
+        if room.takes(bytes) || past_the_room.insert(kind) {
+            self.events.push(rescan);
+        } else {
+            self.repeated_rescans_left_out = true;
+        }
+    }
+
+    fn keep(&mut self, event: LogicalEvent, room: &mut RoomForFinds) {
+        let bytes = event
+            .held_bytes()
+            .saturating_mul(PLACES_OF_AN_EVENT_WHILE_MATCHED);
+        match &event {
+            LogicalEvent::Detection(detection) => {
+                if !room.takes_a_detection(bytes) {
+                    self.unlisted.note(detection.indicator);
+                    return;
+                }
+            }
+            LogicalEvent::Rescan(_)
+            | LogicalEvent::ProgramTrigger(_)
+            | LogicalEvent::IfIconsMatch { .. } => {
+                if !room.takes(bytes) {
+                    self.asked_for_past_the_room = true;
+                    return;
+                }
+            }
+        }
+        self.events.push(event);
+    }
+
+    #[must_use]
+    pub fn held_bytes(&self) -> u64 {
+        self.events
+            .iter()
+            .map(LogicalEvent::held_bytes)
+            .fold(0, u64::saturating_add)
+    }
+
     pub(crate) fn ends_the_scan(&self, every_match: bool) -> bool {
         !every_match
-            && self
-                .detections()
-                .any(|detection| detection.indicator == Indicator::Strong)
+            && (self.unlisted.strong
+                || self
+                    .detections()
+                    .any(|detection| detection.indicator == Indicator::Strong))
     }
 }
 
@@ -243,6 +391,7 @@ pub(crate) struct Counted {
 
 pub(crate) struct LogicalState<'m> {
     view: LogicalGroup<'m>,
+    macros: Option<Box<MacroTurns<'m>>>,
     group: SignatureGroup,
     matched: Vec<u64>,
     counts: BTreeMap<u32, SubsignatureCount>,
@@ -282,9 +431,14 @@ fn set_bit_in(bits: &mut [u64], index: u32) -> bool {
 }
 
 impl<'m> LogicalState<'m> {
-    pub(crate) fn new(view: LogicalGroup<'m>, group: SignatureGroup) -> Self {
+    pub(crate) fn new(
+        view: LogicalGroup<'m>,
+        macros: Option<MacroTurns<'m>>,
+        group: SignatureGroup,
+    ) -> Self {
         Self {
             view,
+            macros: macros.map(Box::new),
             group,
             matched: Vec::new(),
             counts: BTreeMap::new(),
@@ -310,6 +464,105 @@ impl<'m> LogicalState<'m> {
                 vec![0; self.view.signature_count().div_ceil(64)].into_boxed_slice();
         }
         set_bit_in(&mut self.left_incomplete, id.0);
+    }
+
+    fn macros_malformed(&self, reason: MacrosMalformed) -> PatternScanError {
+        PatternScanError::Image(ImageError::MacrosMalformed {
+            group: self.group,
+            reason,
+        })
+    }
+
+    pub(crate) fn macros(&mut self) -> Option<&mut MacroTurns<'m>> {
+        self.macros.as_deref_mut()
+    }
+
+    pub(crate) fn macros_see_parts_beside(&self) -> bool {
+        self.macros
+            .as_ref()
+            .is_some_and(|macros| macros.see_parts_beside())
+    }
+
+    pub(crate) fn leave_incomplete_without(
+        &mut self,
+        body: MacroBodyId,
+    ) -> Result<(), PatternScanError> {
+        let waiting = self
+            .macros
+            .as_ref()
+            .map(|macros| macros.signatures_waiting_for(body))
+            .transpose()
+            .map_err(|reason| self.macros_malformed(reason))?;
+        for signature in waiting.into_iter().flatten() {
+            self.leave_incomplete(signature);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn meet_for_macros(
+        &mut self,
+        anchor: u64,
+        body: MacroBodyId,
+        matches: &[Range<u64>],
+        work: &WorkMeter,
+    ) -> Result<TurnsSeen, PatternScanError> {
+        let mut seen = self.take_turns_of_macros(TurnsToTake::Before(anchor), work)?;
+        for matched in matches {
+            if let Some(macros) = self.macros.as_deref_mut() {
+                macros
+                    .meet(body, matched)
+                    .map_err(|reason| self.macros_malformed(reason))?;
+            }
+            seen = seen.and(self.take_turns_of_macros(TurnsToTake::PastTheMostWaiting, work)?);
+        }
+        Ok(seen)
+    }
+
+    pub(crate) fn end_the_walk_of_macros(
+        &mut self,
+        work: &WorkMeter,
+    ) -> Result<TurnsSeen, PatternScanError> {
+        self.take_turns_of_macros(TurnsToTake::Every, work)
+    }
+
+    fn take_turns_of_macros(
+        &mut self,
+        turns: TurnsToTake,
+        work: &WorkMeter,
+    ) -> Result<TurnsSeen, PatternScanError> {
+        let mut seen = TurnsSeen::default();
+        while let Some(taken) = self
+            .macros
+            .as_deref_mut()
+            .map(|macros| macros.take_one_of(turns))
+            .transpose()
+            .map_err(|reason| self.macros_malformed(reason))?
+            .flatten()
+        {
+            for body in taken.completed {
+                let matches = match body.parts {
+                    PartsMatched::One => CountedMatches::EachStart(vec![body.start]),
+                    PartsMatched::Many => CountedMatches::Completion {
+                        first_part_start: Some(body.start),
+                    },
+                };
+                self.count(
+                    body.signature,
+                    body.index,
+                    &matches,
+                    MatchingPass::Main,
+                    work,
+                )?;
+            }
+            seen = seen.and(taken.seen);
+        }
+        Ok(seen)
+    }
+
+    pub(crate) fn a_macro_follows(&self, id: LogicalSignatureId, index: u16) -> bool {
+        self.macros
+            .as_ref()
+            .is_some_and(|macros| macros.follow(id, index))
     }
 
     pub(crate) fn runs_a_program(&self, id: LogicalSignatureId) -> Result<bool, PatternScanError> {
@@ -362,6 +615,11 @@ impl<'m> LogicalState<'m> {
             .saturating_add(self.program_counts.len().saturating_mul(
                 std::mem::size_of::<u32>().saturating_add(std::mem::size_of::<ProgramCount>()),
             ))
+            .saturating_add(
+                self.macros
+                    .as_ref()
+                    .map_or(0, |macros| macros.state_bytes()),
+            )
     }
 
     pub(crate) fn starts_left_to_count(
@@ -399,6 +657,28 @@ impl<'m> LogicalState<'m> {
         }))
     }
 
+    pub(crate) fn count_after_the_walk(
+        &mut self,
+        id: LogicalSignatureId,
+        index: u16,
+        matches: &CountedMatches,
+        work: &WorkMeter,
+    ) -> Result<Counted, PatternScanError> {
+        if let Some(macros) = self.macros() {
+            match matches {
+                CountedMatches::Once | CountedMatches::Completion { .. } => {
+                    macros.counted_without_a_place(id, index);
+                }
+                CountedMatches::EachStart(starts) => {
+                    for start in starts {
+                        macros.matched_after_the_walk(id, index, *start);
+                    }
+                }
+            }
+        }
+        self.count(id, index, matches, MatchingPass::Main, work)
+    }
+
     pub(crate) fn count(
         &mut self,
         id: LogicalSignatureId,
@@ -430,7 +710,8 @@ impl<'m> LogicalState<'m> {
         let reached_the_ceiling = self
             .count_up_to_the_ceiling(global, subsignature.ceiling, matches)
             .map_err(|reason| self.malformed(reason))?;
-        let saturated = reached_the_ceiling && !reaches_a_program;
+        let saturated =
+            reached_the_ceiling && !reaches_a_program && !self.a_macro_follows(id, index);
         let newly_armed = pass == MatchingPass::Main
             && set_bit(&mut self.armed, id.0, self.view.signature_count());
         if newly_armed {
@@ -524,7 +805,7 @@ impl<'m> LogicalState<'m> {
             .view
             .signature(id)
             .map_err(|reason| self.malformed(reason))?;
-        Ok(self.matches_of(&record, index))
+        Ok(self.matches_of(id, &record, index))
     }
 
     pub(crate) fn recorded_starts(
@@ -560,15 +841,32 @@ impl<'m> LogicalState<'m> {
         if u32::from(index) >= record.subsignature_count {
             return Ok(false);
         }
-        Ok(self
+        let found_by_its_own_pattern = self
             .view
             .subsignature(&record, index)
             .map_err(|reason| self.malformed(reason))?
             .pattern
-            .is_some())
+            .is_some();
+        let found_for_a_macro = self
+            .macros
+            .as_ref()
+            .is_some_and(|macros| macros.follow_a_body(id, index));
+        Ok(found_by_its_own_pattern || found_for_a_macro)
     }
 
-    fn matches_of(&self, record: &LogicalSignatureRecord<'_>, index: u16) -> u64 {
+    fn matches_of(
+        &self,
+        id: LogicalSignatureId,
+        record: &LogicalSignatureRecord<'_>,
+        index: u16,
+    ) -> u64 {
+        if let Some(count) = self
+            .macros
+            .as_ref()
+            .and_then(|macros| macros.count_of(id, index))
+        {
+            return u64::from(count);
+        }
         let Some(global) = record.first_subsignature.checked_add(u32::from(index)) else {
             return 0;
         };
@@ -591,9 +889,7 @@ impl<'m> LogicalState<'m> {
         id: LogicalSignatureId,
         image: &Image<'_>,
         settings: &PatternSettings<'_>,
-        context: &ObjectContext<'_>,
-        object_length: u64,
-        layout: LayoutState<'_>,
+        object: MatchedObject<'_>,
     ) -> Result<bool, PatternScanError> {
         let record = self
             .view
@@ -609,24 +905,22 @@ impl<'m> LogicalState<'m> {
         let Some(conditions) = &conditions else {
             return Ok(true);
         };
-        Ok(
-            match conditions_before_the_outcome(conditions, context, object_length, layout) {
-                ConditionsOutcome::Hold => true,
-                ConditionsOutcome::FailOnAncestors | ConditionsOutcome::Fail => false,
-            },
-        )
+        Ok(match conditions_before_the_outcome(conditions, object) {
+            ConditionsOutcome::Hold => true,
+            ConditionsOutcome::FailOnAncestors | ConditionsOutcome::Fail => false,
+        })
     }
 
     pub(crate) fn evaluate(
         &self,
         image: &Image<'_>,
         settings: &PatternSettings<'_>,
-        context: &ObjectContext<'_>,
-        object_length: u64,
-        layout: LayoutState<'_>,
+        object: MatchedObject<'_>,
+        room: &mut RoomForFinds,
         work: &WorkMeter,
     ) -> Result<LogicalFindings, PatternScanError> {
         let mut findings = LogicalFindings::default();
+        let mut rescans_past_the_room = BTreeSet::new();
         let mut candidates: Vec<u32> = self.armed_in_order.clone();
         candidates.extend(self.view.holding_with_no_matches().map(|id| id.0));
         candidates.sort_unstable();
@@ -650,7 +944,7 @@ impl<'m> LogicalState<'m> {
             }
             let holds = self
                 .view
-                .expression_holds(id, &record, |index| self.matches_of(&record, index))
+                .expression_holds(id, &record, |index| self.matches_of(id, &record, index))
                 .map_err(|reason| self.malformed(reason))?;
             if !holds {
                 continue;
@@ -660,7 +954,7 @@ impl<'m> LogicalState<'m> {
                 .conditions(&record)
                 .map_err(|reason| self.malformed(reason))?;
             if let Some(conditions) = &conditions {
-                match conditions_before_the_outcome(conditions, context, object_length, layout) {
+                match conditions_before_the_outcome(conditions, object) {
                     ConditionsOutcome::Hold => {}
                     ConditionsOutcome::FailOnAncestors => {
                         findings.do_not_cache = true;
@@ -672,46 +966,55 @@ impl<'m> LogicalState<'m> {
             if let Some(kind) = conditions
                 .as_ref()
                 .and_then(|conditions| conditions.handler_type)
-                && !context.retyped
+                && !object.context.retyped
             {
-                findings.events.push(LogicalEvent::Rescan(kind));
+                findings.keep_a_rescan(kind, &mut rescans_past_the_room, room);
                 continue;
             }
             let outcome = if record.outcome == LogicalOutcome::Detection {
-                let name = image.signature_name(record.name)?;
                 SignatureOutcome::Detection(PatternDetection {
-                    name: name.text,
-                    indicator: name.indicator,
+                    name: record.name,
+                    indicator: image.signature_indicator(record.name)?,
                 })
             } else {
-                SignatureOutcome::ProgramTrigger(ProgramTrigger {
+                SignatureOutcome::ProgramTrigger(Box::new(ProgramTrigger {
                     outcome: record.outcome,
-                    subsignatures: self.facts_of(&record),
-                })
+                    subsignatures: self.facts_of(id, &record),
+                }))
             };
-            if let Some(icon_groups) = conditions
+            let asks_for_icons = conditions
                 .as_ref()
-                .map(|conditions| conditions.icon_groups)
-                .filter(IconGroupNames::names_any)
-            {
-                if let LayoutState::Known(_) = layout {
-                    findings.events.push(LogicalEvent::IfIconsMatch {
-                        icon_groups: icon_groups.map(<[u8]>::to_vec),
-                        then: outcome,
-                    });
+                .is_some_and(|conditions| conditions.icon_groups.names_any());
+            if asks_for_icons {
+                if let LayoutState::Known(_) = object.layout {
+                    let asked_by = SignatureOnIcons {
+                        group: self.group,
+                        signature: id,
+                    };
+                    findings.keep(
+                        LogicalEvent::IfIconsMatch {
+                            asked_by,
+                            then: outcome,
+                        },
+                        room,
+                    );
                 }
                 continue;
             }
             let strong = outcome.is_strong_detection();
-            findings.events.push(outcome.into_event());
+            findings.keep(outcome.into_event(), room);
             if strong && !settings.every_match {
-                return Ok(findings);
+                break;
             }
         }
         Ok(findings)
     }
 
-    fn facts_of(&self, record: &LogicalSignatureRecord<'_>) -> Vec<SubsignatureFacts> {
+    fn facts_of(
+        &self,
+        id: LogicalSignatureId,
+        record: &LogicalSignatureRecord<'_>,
+    ) -> Vec<SubsignatureFacts> {
         if !runs_a_program(record) {
             return Vec::new();
         }
@@ -722,6 +1025,9 @@ impl<'m> LogicalState<'m> {
                     .checked_add(index)
                     .and_then(|global| self.program_counts.get(&global))
                     .map_or_else(SubsignatureFacts::default, ProgramCount::facts)
+                    .with_the_count_of(self.macros.as_ref().and_then(|macros| {
+                        macros.count_of(id, u16::try_from(index).unwrap_or(u16::MAX))
+                    }))
             })
             .collect()
     }
@@ -747,13 +1053,19 @@ enum ConditionsOutcome {
     Fail,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct MatchedObject<'o> {
+    pub(crate) context: &'o ObjectContext<'o>,
+    pub(crate) length: u64,
+    pub(crate) layout: LayoutState<'o>,
+}
+
 fn conditions_before_the_outcome(
     conditions: &ConditionsRecord<'_>,
-    context: &ObjectContext<'_>,
-    object_length: u64,
-    layout: LayoutState<'_>,
+    object: MatchedObject<'_>,
 ) -> ConditionsOutcome {
-    let parent = context
+    let parent = object
+        .context
         .ancestors
         .first()
         .copied()
@@ -767,16 +1079,16 @@ fn conditions_before_the_outcome(
             return ConditionsOutcome::FailOnAncestors;
         }
     }
-    if !context.lies_within(&conditions.intermediates) {
+    if !object.context.lies_within(&conditions.intermediates) {
         return ConditionsOutcome::FailOnAncestors;
     }
     if conditions
         .file_size
-        .is_some_and(|range| !range.holds(object_length))
+        .is_some_and(|range| !range.holds(object.length))
     {
         return ConditionsOutcome::Fail;
     }
-    let executable = match layout {
+    let executable = match object.layout {
         LayoutState::Known(layout) => Some(layout),
         LayoutState::Missing | LayoutState::NotExecutable => None,
     };

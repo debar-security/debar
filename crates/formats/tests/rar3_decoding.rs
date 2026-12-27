@@ -504,6 +504,296 @@ fn standard_filters_turn_their_blocks_back_into_the_bytes_they_stood_for() {
 }
 
 #[test]
+fn a_delta_block_is_decoded_in_up_to_1024_channels_and_stays_as_it_was_in_more() {
+    let stored = noise(2 * 1024, 71);
+    let (differences_in_each_channel, _) = stored.as_chunks::<2>();
+    let first_row = differences_in_each_channel
+        .iter()
+        .map(|[first, _]| 0u8.wrapping_sub(*first));
+    let second_row = differences_in_each_channel
+        .iter()
+        .map(|[first, second]| 0u8.wrapping_sub(*first).wrapping_sub(*second));
+    let decoded: Vec<u8> = first_row.chain(second_row).collect();
+    let in_channels =
+        |channels| filtered_by(StandardFilter::Delta, &[(0, channels)], &stored).parts;
+    assert_eq!(in_channels(1024), [decoded]);
+    assert_eq!(in_channels(1025), std::slice::from_ref(&stored));
+}
+
+#[test]
+fn a_block_of_half_the_filter_memory_is_decoded_behind_its_input() {
+    let stored = noise(128 * 1024, 73);
+    let walked = filtered_by(StandardFilter::Delta, &[(0, 1)], &stored);
+    assert!(
+        walked.parts == [delta_of_one_channel(&stored)],
+        "the content differs"
+    );
+}
+
+#[test]
+fn a_picture_whose_first_pixel_begins_past_the_third_colour_stays_as_it_was() {
+    let stored = noise(90, 79);
+    let walked = filtered_by(StandardFilter::Picture, &[(0, 33), (1, 3)], &stored);
+    assert_eq!(walked.parts, [stored]);
+}
+
+fn delta_block_over(stored: &[u8]) -> Vec<Token> {
+    let length = u32::try_from(stored.len()).unwrap();
+    let mut tokens = vec![Token::Filter(
+        FilterRecord::new_program(StandardFilter::Delta.program(), 0, length)
+            .with_registers(&[(0, 1)])
+            .numbered(0),
+    )];
+    tokens.extend(literals(stored));
+    tokens
+}
+
+fn delta_of_one_channel(stored: &[u8]) -> Vec<u8> {
+    stored
+        .iter()
+        .scan(0u8, |before, byte| {
+            *before = before.wrapping_sub(*byte);
+            Some(*before)
+        })
+        .collect()
+}
+
+fn picture_predicted_over(left_in_the_output: &[u8], stored: &[u8], row: usize) -> Vec<u8> {
+    let mut picture = left_in_the_output.to_vec();
+    let mut stored = stored.iter();
+    for colour in 0..3 {
+        let mut left = 0u8;
+        for at in (colour..picture.len()).step_by(3) {
+            let predicted = if at < row + 3 {
+                left
+            } else {
+                let (up, up_left) = (picture[at - row], picture[at - row - 3]);
+                let estimate = i32::from(left) + i32::from(up) - i32::from(up_left);
+                let far = |byte: u8| (estimate - i32::from(byte)).abs();
+                if far(left) <= far(up) && far(left) <= far(up_left) {
+                    left
+                } else if far(up) <= far(up_left) {
+                    up
+                } else {
+                    up_left
+                }
+            };
+            left = predicted.wrapping_sub(*stored.next().unwrap());
+            picture[at] = left;
+        }
+    }
+    for [first, middle, last] in picture.as_chunks_mut::<3>().0 {
+        *first = first.wrapping_add(*middle);
+        *last = last.wrapping_add(*middle);
+    }
+    picture
+}
+
+#[test]
+fn a_picture_row_that_is_no_whole_number_of_pixels_is_predicted_from_what_the_filter_before_left() {
+    const PICTURE: usize = 90;
+    let before = noise(2 * PICTURE, 3);
+    let stored = noise(PICTURE, 23);
+    let delta = delta_of_one_channel(&before);
+    for row in [0usize, 1, 5, 9, 16, 90] {
+        let mut tokens = delta_block_over(&before);
+        tokens.push(Token::Filter(
+            FilterRecord::new_program(
+                StandardFilter::Picture.program(),
+                0,
+                u32::try_from(PICTURE).unwrap(),
+            )
+            .with_registers(&[(0, u32::try_from(row + 3).unwrap())])
+            .numbered(2),
+        ));
+        tokens.extend(literals(&stored));
+        let expected = [
+            delta.clone(),
+            picture_predicted_over(&before[PICTURE..], &stored, row),
+        ]
+        .concat();
+        let walked = walked(archive(&[packed("p.bmp", &expected, one_block(tokens))]));
+        assert_eq!(walked.parts, [expected], "a row of {row} bytes");
+        assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+    }
+}
+
+#[test]
+fn a_filter_run_over_more_than_its_block_writes_what_the_filter_before_left_after_it() {
+    let before = noise(40, 3);
+    let delta = delta_of_one_channel(&before);
+    let block = [0x90u8; 8];
+    let mut tokens = delta_block_over(&before);
+    tokens.push(Token::Filter(
+        FilterRecord::new_program(StandardFilter::X86Calls.program(), 0, 8)
+            .with_registers(&[(4, 60)])
+            .numbered(2),
+    ));
+    tokens.extend(literals(&block));
+    let expected = [&delta[..], &block, &before[8..], &delta[..20]].concat();
+    let walked = walked(archive(&[packed("f.bin", &expected, one_block(tokens))]));
+    assert_eq!(walked.parts, [expected]);
+}
+
+#[test]
+fn a_filter_over_the_block_the_filter_before_wrote_runs_over_its_bytes() {
+    let stored = noise(200, 9);
+    let mut tokens = delta_block_over(&stored);
+    tokens.insert(
+        1,
+        Token::Filter(FilterRecord {
+            length: Some(200),
+            registers: vec![(0, 1)],
+            ..FilterRecord::default()
+        }),
+    );
+    let expected = delta_of_one_channel(&delta_of_one_channel(&stored));
+    let walked = walked(archive(&[packed("f.bin", &expected, one_block(tokens))]));
+    assert_eq!(walked.parts, [expected]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+const SMALLEST_WINDOW: usize = 256 * 1024;
+const DECODED_BEFORE_THE_FILTERS: usize = 100;
+
+fn assert_a_file_longer_than_its_window_decodes_with_delta_blocks_at(
+    blocks: &[std::ops::Range<usize>],
+) {
+    let mut contents = noise(DECODED_BEFORE_THE_FILTERS, 31);
+    let mut tokens = literals(&contents);
+    let mut program = Some(StandardFilter::Delta.program());
+    for block in blocks {
+        tokens.push(Token::Filter(FilterRecord {
+            number: None,
+            start: u32::try_from(block.start - DECODED_BEFORE_THE_FILTERS).unwrap(),
+            length: Some(u32::try_from(block.len()).unwrap()),
+            registers: vec![(0, 1)],
+            program: program.take(),
+        }));
+    }
+    while contents.len() < SMALLEST_WINDOW + 500 {
+        tokens.push(Token::Match {
+            length: 100,
+            distance: 100,
+        });
+        contents.extend_from_within(contents.len() - 100..);
+    }
+    for block in blocks {
+        let decoded = delta_of_one_channel(&contents[block.clone()]);
+        contents[block.clone()].copy_from_slice(&decoded);
+    }
+    let walked = walked(archive(&[packed("w.bin", &contents, one_block(tokens))]));
+    assert!(
+        walked.parts == [contents],
+        "{blocks:?}: the content differs"
+    );
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn a_filter_whose_block_begins_a_window_later_leaves_the_unreleased_bytes_at_its_place_plain() {
+    for a_window_after in [0, 50] {
+        let start = SMALLEST_WINDOW + a_window_after;
+        let block = start..start + 20;
+        assert_a_file_longer_than_its_window_decodes_with_delta_blocks_at(std::slice::from_ref(
+            &block,
+        ));
+    }
+}
+
+#[test]
+fn two_filters_aimed_at_one_place_a_window_apart_each_run_over_their_own_block() {
+    let first = DECODED_BEFORE_THE_FILTERS..DECODED_BEFORE_THE_FILTERS + 20;
+    let a_window_later = SMALLEST_WINDOW + first.start..SMALLEST_WINDOW + first.end;
+    assert_a_file_longer_than_its_window_decodes_with_delta_blocks_at(&[first, a_window_later]);
+}
+
+struct AudioChannelModel {
+    samples: Vec<u8>,
+    weights: [i32; 3],
+    costs: [i32; 7],
+}
+
+impl AudioChannelModel {
+    fn sample_before(&self, back: usize) -> u8 {
+        let at = self.samples.len().checked_sub(back);
+        at.map_or(0, |at| self.samples[at])
+    }
+
+    fn change_before(&self, back: usize) -> i32 {
+        let change = self
+            .sample_before(back)
+            .wrapping_sub(self.sample_before(back + 1));
+        i32::from(change.cast_signed())
+    }
+
+    fn sample_of(&mut self, error: i8) {
+        let trends = [
+            self.change_before(1),
+            self.change_before(1) - self.change_before(2),
+            self.change_before(2) - self.change_before(3),
+        ];
+        let weighed: i32 = self
+            .weights
+            .iter()
+            .zip(trends)
+            .map(|(weight, trend)| weight * trend)
+            .sum();
+        let predicted = (8 * i32::from(self.sample_before(1)) + weighed).div_euclid(8);
+        let error = i32::from(error);
+        let sample = u8::try_from((predicted - error).rem_euclid(256)).unwrap();
+        self.costs[0] += (8 * error).abs();
+        for (index, trend) in trends.into_iter().enumerate() {
+            self.costs[1 + 2 * index] += (8 * error - trend).abs();
+            self.costs[2 + 2 * index] += (8 * error + trend).abs();
+        }
+        if self.samples.len().is_multiple_of(32) {
+            let costs = std::mem::take(&mut self.costs);
+            let least = costs.iter().min().unwrap();
+            let best = costs.iter().position(|cost| cost == least).unwrap();
+            if let Some(step) = best.checked_sub(1) {
+                let weight = &mut self.weights[step / 2];
+                *weight = (*weight + if step % 2 == 0 { -1 } else { 1 }).clamp(-17, 16);
+            }
+        }
+        self.samples.push(sample);
+    }
+}
+
+#[test]
+fn an_audio_block_moves_its_weights_between_minus_17_and_16_one_step_for_32_bytes() {
+    let mut stored = Vec::new();
+    let mut channels = Vec::new();
+    for (towards, bound) in [(1, -17), (-1, 16)] {
+        let mut model = AudioChannelModel {
+            samples: Vec::new(),
+            weights: [0; 3],
+            costs: [0; 7],
+        };
+        for _ in 0..32 * 40 {
+            let change = model.change_before(1);
+            let error = if change.abs() < 8 {
+                100
+            } else {
+                i8::try_from(towards * change / 8).unwrap()
+            };
+            stored.push(error.cast_unsigned());
+            model.sample_of(error);
+        }
+        assert_eq!(model.weights[0], bound);
+        channels.push(model.samples);
+    }
+    let expected: Vec<u8> = channels[0]
+        .iter()
+        .zip(&channels[1])
+        .flat_map(|(first, second)| [*first, *second])
+        .collect();
+    let audio = filtered_by(StandardFilter::Audio, &[(0, 2)], &stored);
+    assert!(audio.parts == [expected], "the samples differ");
+    assert!(audio.reached.is_empty(), "{:?}", audio.reached);
+}
+
+#[test]
 fn an_unknown_filter_program_s_block_is_left_out_and_named_as_damage() {
     let stored = b"left out block, then the rest".to_vec();
     let mut tokens = vec![Token::Filter(FilterRecord::new_program(
@@ -881,6 +1171,29 @@ fn the_ppmd_model_codes_mixed_content_to_the_same_bytes_at_low_and_high_orders()
             0x17ea_6b24_75c2_7b3f
         ]
     );
+}
+
+#[test]
+fn a_smaller_model_after_a_larger_one_runs_out_of_its_own_memory() {
+    const EIGHT_MEGABYTES: u8 = 7;
+    const ONE_MEGABYTE: u8 = 0;
+    let mut encoder = PpmdEncoder::new();
+    let first = text(10, "a model of eight megabytes");
+    let second = mixed_ppmd_content();
+    let blocks = [(&first, EIGHT_MEGABYTES), (&second, ONE_MEGABYTE)].map(|(contents, memory)| {
+        let mut symbols = encoder.text(contents);
+        symbols.extend(encoder.end_of_file());
+        encoder.block(PpmdHeader::reset(64, memory), &symbols)
+    });
+    let walked = walked_within(
+        archive(&[
+            packed("a.txt", &first, blocks[0].clone()),
+            packed("b.txt", &second, blocks[1].clone()),
+        ]),
+        12 * 1024 * 1024,
+    );
+    assert!(walked.parts == [first, second], "the content differs");
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
 }
 
 #[test]

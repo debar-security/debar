@@ -17,11 +17,15 @@ use debar_scan::{
     FormatModules, NotScannedRecords, ScanSettings, Unobserved, scan_for_a_comparison_report,
     scan_with_modules,
 };
-use test_container::{SIGNED_TEST_CONTAINER_MODULE, test_container_image_builder};
+use test_container::{
+    ContainerWriter, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER_MODULE,
+    test_container_image_builder,
+};
 
 const MEMBERS: usize = 40;
 const MEMBER_BYTES: usize = 16;
 const EXTRA_FILES: u64 = 1_000;
+const NOTED_FOR_EACH_BYTES: usize = size_of::<ListedMember>().saturating_add(size_of::<u64>());
 
 struct HoldsNoPart;
 
@@ -112,26 +116,35 @@ fn members_opened(
     container_reading: Option<u64>,
     most_files: u64,
 ) -> (usize, Vec<Limit>) {
+    let file: Vec<u8> = (0..MEMBERS)
+        .flat_map(|member| format!("member number {member:02}").into_bytes())
+        .collect();
+    assert_eq!(file.len(), MEMBERS.saturating_mul(MEMBER_BYTES));
+    members_opened_in(&file, settled, container_reading, most_files)
+}
+
+fn members_opened_in(
+    file: &[u8],
+    settled: Settled,
+    container_reading: Option<u64>,
+    most_files: u64,
+) -> (usize, Vec<Limit>) {
     let image = image_that_knows_archives();
     let image = Image::open(&image).unwrap();
     let module = ListsMembersItDidNotRead {
         settled,
         opened: AtomicUsize::new(0),
     };
-    let modules: &[&dyn FormatModule] = &[&module];
+    let modules: &[&dyn FormatModule] = &[&module, &TEST_CONTAINER_MODULE];
     let mut settings = ScanSettings {
         not_scanned: NotScannedRecords::Kept,
         ..ScanSettings::default()
     };
     settings.limits.most_regenerated_reading_memory = container_reading;
     settings.limits.extra_content.most_files = most_files;
-    let file: Vec<u8> = (0..MEMBERS)
-        .flat_map(|member| format!("member number {member:02}").into_bytes())
-        .collect();
-    assert_eq!(file.len(), MEMBERS.saturating_mul(MEMBER_BYTES));
     let report = scan_with_modules(
         &image,
-        &file.as_slice(),
+        &file,
         &settings,
         FormatModules::new(modules),
         &mut Unobserved,
@@ -148,8 +161,7 @@ fn the_members_an_archive_left_unread_wait_within_the_container_reading_memory()
         (MEMBERS, Vec::new())
     );
 
-    let of_one_member = size_of::<ListedMember>().saturating_add(size_of::<u64>());
-    let room_for_eight_members = u64::try_from(of_one_member).unwrap().saturating_mul(8);
+    let room_for_eight_members = u64::try_from(8 * NOTED_FOR_EACH_BYTES).unwrap();
     let (opened, limits) = members_opened(settled, Some(room_for_eight_members), EXTRA_FILES);
 
     assert_eq!(opened, 8, "the members that found room are still scanned");
@@ -164,6 +176,40 @@ fn members_listed_past_the_most_files_of_extra_content_are_named() {
         members_opened(settled, None, 8),
         (8, vec![Limit::ExtraFiles])
     );
+}
+
+fn members_opened_in_a_file_of(parts: usize, part: &[u8], most_files: u64) -> (usize, Vec<Limit>) {
+    let file = (0..parts)
+        .fold(ContainerWriter::new(), |writer, _| {
+            writer.beyond_the_reference(part)
+        })
+        .end()
+        .finish();
+    let settled = Settled::EveryListedMemberIsAccountedFor;
+    let room_for_the_members = u64::try_from(MEMBERS * NOTED_FOR_EACH_BYTES).unwrap();
+    members_opened_in(&file, settled, Some(room_for_the_members), most_files)
+}
+
+#[test]
+fn parts_too_short_to_be_scanned_take_no_room_of_the_container_reading_memory() {
+    let beside = |parts| members_opened_in_a_file_of(parts, b"short", EXTRA_FILES);
+
+    let beside_a_hundred = beside(100);
+
+    assert!(beside_a_hundred.0 > 0);
+    assert_eq!(beside(200), beside_a_hundred);
+}
+
+#[test]
+fn parts_the_queue_refuses_take_no_room_of_the_container_reading_memory() {
+    const MOST_FILES: u64 = 2;
+    let refused_beside_two =
+        |refused: usize| members_opened_in_a_file_of(2 + refused, b"a part of its own", MOST_FILES);
+
+    let beside_one_refused = refused_beside_two(1);
+
+    assert_eq!(beside_one_refused.1.first(), Some(&Limit::ExtraFiles));
+    assert_eq!(refused_beside_two(100), beside_one_refused);
 }
 
 #[test]

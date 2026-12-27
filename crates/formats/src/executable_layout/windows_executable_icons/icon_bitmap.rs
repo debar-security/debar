@@ -1,3 +1,4 @@
+use debar_matching::ResourceWork;
 use debar_platform::input::InputError;
 
 use crate::executable_layout::version_information::AddressMap;
@@ -68,6 +69,10 @@ pub fn decoded_icon(
     let Some(shape) = shape(pages, addresses, data_entry)? else {
         return Ok(None);
     };
+    let (width, height) = (
+        usize::try_from(shape.width).unwrap_or(0),
+        usize::try_from(shape.height).unwrap_or(0),
+    );
     let row_bytes = padded_row_bytes(u64::from(shape.width), u64::from(shape.depth.bits()));
     let mask_row_bytes = padded_row_bytes(u64::from(shape.width), 1);
     let mask_in_the_area = shape.depth != Depth::TrueColourWithAlpha;
@@ -76,11 +81,14 @@ pub fn decoded_icon(
     } else {
         row_bytes
     };
-    let height = u64::from(shape.height);
-    let Some(area) = pages.bytes(shape.pixels_at, height.saturating_mul(area_row_bytes))? else {
+    let rows = u64::from(shape.height);
+    let Some(area) = pages.bytes(shape.pixels_at, rows.saturating_mul(area_row_bytes))? else {
         return Ok(None);
     };
-    let colour_bytes = usize::try_from(height.saturating_mul(row_bytes)).unwrap_or(usize::MAX);
+    pages.charge(ResourceWork::IconDecoded {
+        pixels: width.saturating_mul(height),
+    })?;
+    let colour_bytes = usize::try_from(rows.saturating_mul(row_bytes)).unwrap_or(usize::MAX);
     let mut pixels = colours(
         &shape,
         area.get(..colour_bytes).unwrap_or_default(),
@@ -91,8 +99,8 @@ pub fn decoded_icon(
         Depth::TrueColourWithAlpha => {
             let mask_at = shape
                 .pixels_at
-                .saturating_add(height.saturating_mul(row_bytes));
-            let mask = pages.bytes(mask_at, height.saturating_mul(mask_row_bytes))?;
+                .saturating_add(rows.saturating_mul(row_bytes));
+            let mask = pages.bytes(mask_at, rows.saturating_mul(mask_row_bytes))?;
             if mask.is_none() {
                 for pixel in &mut pixels {
                     *pixel |= OPAQUE;
@@ -111,8 +119,8 @@ pub fn decoded_icon(
         *pixel = blended_onto_white(*pixel);
     }
     Ok(Some(DecodedIcon {
-        width: usize::try_from(shape.width).unwrap_or(0),
-        height: usize::try_from(shape.height).unwrap_or(0),
+        width,
+        height,
         pixels,
     }))
 }

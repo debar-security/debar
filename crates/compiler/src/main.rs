@@ -33,7 +33,8 @@ const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DI
   Where no database lists a file magic, files are typed by the signature format's default types, and\n\
   it says so; a file-type database none of whose entries loads is refused.\n\
   A set of databases that holds no signature is refused, and so are signatures of the operator's own\n\
-  that Debar does not support; --skip-unsupported-signatures compiles without them, and every scan\n\
+  that Debar does not support, a signature program it cannot run yet among them;\n\
+  --skip-unsupported-signatures compiles without them, and every scan\n\
   result names the files they were in.\n\
   A database signed with a certificate that has expired, or is not valid yet, by this machine's clock\n\
   is refused; --allow-expired-database-certificates compiles it all the same, and says so.\n\

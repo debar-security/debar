@@ -1,9 +1,11 @@
 #[path = "../builders/default_password_document.rs"]
 mod default_password_document;
 mod documents_own_reading;
+mod macros_read_beside_and_inside;
 mod references_reading;
 
 pub use documents_own_reading::assert_every_package_is_tried;
+pub use macros_read_beside_and_inside::assert_macros_are_read_as_in_any_document;
 pub use references_reading::assert_the_reference_decrypts;
 use references_reading::{
     assert_the_streams_of_a_hangul_document_are_still_inflated,
@@ -446,6 +448,14 @@ fn packages_not_decrypted_whole() -> Vec<Named> {
                 ("EncryptionInfo", &Information::default().bytes()),
                 ("Notes", &plain),
             ]),
+        ),
+        (
+            "a package and no information",
+            document(&[("EncryptedPackage", &package(&plain)), ("Notes", &plain)]),
+        ),
+        (
+            "a package and nothing else",
+            document(&[("EncryptedPackage", &package(&plain))]),
         ),
     ]
 }
