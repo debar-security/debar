@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use debar_formats::{
     BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-    DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
-    ProducedBytesHeld, Production, Reached, Room, Settlement, StoreError, StoreFault,
+    DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
+    PartBytes, ProducedBytesHeld, Production, Reached, Room, Settlement, StoreError, StoreFault,
     WorkBeyondTheReference,
 };
 use debar_image::ObjectKind;
@@ -167,6 +167,56 @@ pub fn each_output_found_behind(
     meters: &Meters,
     each_output: &mut dyn FnMut(ModuleOutput<'_>) -> Result<(), ModuleError>,
 ) -> Result<Opened, ModuleError> {
+    let extra = ExtraContentRoom {
+        store: &KeptInBuffersReservedBefore,
+        memory: BoundedMemory::bounded_by(meters.most_held),
+    };
+    each_output_with_extra_content_in(&extra, bytes_ahead, module, kind, file, meters, each_output)
+}
+
+struct NothingFits;
+
+impl ByteStore for NothingFits {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Err(StoreError::Refused(Limit::ExtraSize))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _: u64) {}
+}
+
+struct ExtraContentRoom<'s> {
+    store: &'s dyn ByteStore,
+    memory: BoundedMemory,
+}
+
+pub fn each_output_where_no_extra_content_is_kept(
+    memory: &BoundedMemory,
+    module: &dyn FormatModule,
+    kind: ObjectKind,
+    file: Vec<u8>,
+    meters: &Meters,
+    each_output: &mut dyn FnMut(ModuleOutput<'_>) -> Result<(), ModuleError>,
+) -> Result<Opened, ModuleError> {
+    let extra = ExtraContentRoom {
+        store: &NothingFits,
+        memory: memory.clone(),
+    };
+    each_output_with_extra_content_in(&extra, 0, module, kind, file, meters, each_output)
+}
+
+fn each_output_with_extra_content_in(
+    extra: &ExtraContentRoom<'_>,
+    bytes_ahead: usize,
+    module: &dyn FormatModule,
+    kind: ObjectKind,
+    file: Vec<u8>,
+    meters: &Meters,
+    each_output: &mut dyn FnMut(ModuleOutput<'_>) -> Result<(), ModuleError>,
+) -> Result<Opened, ModuleError> {
     let beyond = BeyondTheReference(meters.beyond.clone());
     reserve_the_buffers();
     let held = ProducedBytesHeld::default();
@@ -202,8 +252,8 @@ pub fn each_output_found_behind(
     )
     .keeping_produced_bytes_in(&KeptInBuffersReservedBefore);
     let mut context = context
-        .keeping_bytes_beyond_the_reference_in(&KeptInBuffersReservedBefore)
-        .reading_beyond_the_reference_within(BoundedMemory::bounded_by(meters.most_held))
+        .keeping_bytes_beyond_the_reference_in(extra.store)
+        .reading_beyond_the_reference_within(extra.memory.clone())
         .metering_work_beyond_the_reference_by(&beyond);
     let outer = Object::held(file, meters.work.clone());
     let mut object = outer.clone();

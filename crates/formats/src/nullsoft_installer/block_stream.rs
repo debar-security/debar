@@ -4,7 +4,7 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 use crate::bzip2_stream::{Bzip2, Event};
 use crate::context::ModuleContext;
 use crate::deflate_decoder::{
-    DeflateDecoder, DeflateStop, EndOfAnInstallersData, StoredLengths, WindowLeft,
+    DeflateDecoder, DeflatePlace, DeflateStop, EndOfAnInstallersData, StoredLengths, WindowLeft,
 };
 use crate::lzma_history::OutputSoFar;
 use crate::module::{ModuleError, ObjectWindow};
@@ -42,6 +42,18 @@ pub struct BlockStream<'o> {
     ended: Option<StreamEnd>,
     read_ahead: ReadAhead,
     the_references_end: Option<TheReferencesEnd>,
+}
+
+pub struct InflatingPlace {
+    decoder: Box<DeflatePlace>,
+    taken: u64,
+    produced: u64,
+}
+
+impl InflatingPlace {
+    pub const fn made_before_it(&self) -> u64 {
+        self.produced
+    }
 }
 
 enum Decoder<'o> {
@@ -120,19 +132,53 @@ impl<'o> BlockStream<'o> {
         object: &Object<'o>,
         window: ObjectWindow,
         stored_lengths: StoredLengths,
+        from: Option<&InflatingPlace>,
     ) -> Self {
         let work = object.work();
         let coding = Coding::Deflate(stored_lengths);
+        let (decoder, taken, produced) = match from {
+            Some(place) => {
+                let decoder = Decoder::Deflate(Box::new(place.decoder.gone_on_from()));
+                (decoder, place.taken, place.produced)
+            }
+            None => (
+                inflating(stored_lengths, &WindowLeft::default(), &work),
+                0,
+                0,
+            ),
+        };
         Self {
-            decoder: inflating(stored_lengths, &WindowLeft::default(), &work),
-            packed: Packed::of(object.clone(), window, None),
+            decoder,
+            packed: Packed::going_on_behind(object.clone(), window, taken),
             window,
             coding,
             work,
-            produced: 0,
+            produced,
             ended: None,
             read_ahead: ReadAhead::of(coding),
             the_references_end: None,
+        }
+    }
+
+    pub const fn produced(&self) -> u64 {
+        self.produced
+    }
+
+    pub fn bytes_a_place_holds(&self) -> u64 {
+        match &self.decoder {
+            Decoder::Deflate(decoder) => decoder.bytes_a_place_holds(),
+            Decoder::Bzip2(_) | Decoder::Lzma(_) | Decoder::LetGo(_) | Decoder::None => 0,
+        }
+    }
+
+    pub fn inflating_place(&self) -> Option<InflatingPlace> {
+        match &self.decoder {
+            Decoder::Deflate(decoder) => Some(InflatingPlace {
+                decoder: Box::new(decoder.place()),
+                taken: self.packed.taken(),
+                produced: self.produced,
+            }),
+            Decoder::Bzip2(_) | Decoder::Lzma(_) | Decoder::LetGo(_) | Decoder::None => None,
         }
     }
 

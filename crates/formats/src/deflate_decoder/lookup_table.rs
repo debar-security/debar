@@ -1,3 +1,5 @@
+use crate::deflate_decoder::history::as_count;
+
 pub const LONGEST_CODE_BITS: u32 = 15;
 const LONGEST_CODE: usize = 15;
 const FIRST_LOOKUP_BITS: u32 = 9;
@@ -28,6 +30,7 @@ pub struct Looked {
     pub bits: u32,
 }
 
+#[derive(Clone)]
 pub struct LookupTable {
     first: Box<[u32; FIRST_LOOKUP_ENTRIES]>,
     second: Vec<u32>,
@@ -76,6 +79,11 @@ impl LookupTable {
             kind,
             counts,
         })
+    }
+
+    pub fn bytes_held(&self) -> u64 {
+        let entries = self.first.len().saturating_add(self.second.len());
+        as_count(entries.saturating_mul(size_of::<u32>()))
     }
 
     pub fn bits_looked_at_in_an_installer(&self, bits: u64, available: u32) -> u32 {

@@ -1,5 +1,6 @@
 mod history;
 mod lookup_table;
+mod place;
 
 use std::sync::LazyLock;
 
@@ -12,6 +13,7 @@ use crate::deflate_decoder::history::{
 use crate::deflate_decoder::lookup_table::{
     CodeKind, LONGEST_CODE_BITS, LoneCode, Looked, LookupTable, low_bits,
 };
+pub use crate::deflate_decoder::place::DeflatePlace;
 
 const END_OF_BLOCK: u16 = 256;
 const FIRST_LENGTH_SYMBOL: u16 = 257;
@@ -228,6 +230,7 @@ enum Output {
     TooFarBack,
 }
 
+#[derive(Clone)]
 enum State {
     ZlibHeader,
     BlockHeader,
@@ -242,6 +245,7 @@ enum DynamicCodes {
     Invalid,
 }
 
+#[derive(Clone)]
 struct Codes {
     literals_and_lengths: LookupTable,
     distances: LookupTable,

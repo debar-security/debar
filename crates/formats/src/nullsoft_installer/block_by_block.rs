@@ -836,6 +836,7 @@ impl Beyond<'_, '_, '_, '_> {
                         block.window,
                         stored_lengths,
                         made.length,
+                        beyond.regenerated_reading(),
                         lies,
                     )))
                 }

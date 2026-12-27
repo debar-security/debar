@@ -37,6 +37,13 @@ impl<'o> Packed<'o> {
         }
     }
 
+    pub fn going_on_behind(object: Object<'o>, window: ObjectWindow, taken_already: u64) -> Self {
+        Self {
+            next: window.offset.saturating_add(taken_already),
+            ..Self::of(object, window, None)
+        }
+    }
+
     pub const fn object(&self) -> &Object<'o> {
         &self.object
     }

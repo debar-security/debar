@@ -55,6 +55,30 @@ impl History {
         WindowLeft { bytes: self.window }
     }
 
+    pub fn reachable_bytes(&self) -> &[u8] {
+        let oldest = self.window.len().saturating_sub(HISTORY_BYTES);
+        self.window.get(oldest..).unwrap_or_default()
+    }
+
+    pub fn reachable_alone(&self) -> Self {
+        self.with_window(self.reachable_bytes().to_vec())
+    }
+
+    pub fn with_room_to_go_on(&self) -> Self {
+        let mut window = Vec::with_capacity(WINDOW_BYTES);
+        window.extend_from_slice(self.reachable_bytes());
+        self.with_window(window)
+    }
+
+    const fn with_window(&self, window: Vec<u8>) -> Self {
+        Self {
+            handed_out: window.len(),
+            window,
+            produced: self.produced,
+            before_the_start: self.before_the_start,
+        }
+    }
+
     pub const fn empty(before_the_start: BeforeTheStart) -> Self {
         Self {
             window: Vec::new(),

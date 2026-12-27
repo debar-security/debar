@@ -106,6 +106,42 @@ fn a_stored_block_may_state_its_length_alone() {
 }
 
 #[test]
+fn a_decoder_gone_on_from_any_of_its_places_makes_the_same_bytes() {
+    const ROOM: usize = 700;
+    let words = b"words and words again, ".repeat(3000);
+    let unlike = unlike_bytes(50_000, 7);
+    let coded = [&words[..], &unlike[..], &words[..]].concat();
+    let ahead = &unlike[..3000];
+    let stream = [stored(ahead, false, StoredLengths::Alone), deflated(&coded)].concat();
+    let mut decoder = DeflateDecoder::in_an_installer(
+        StoredLengths::Alone,
+        &WindowLeft::default(),
+        WorkMeter::unlimited(),
+    );
+    let mut output = Vec::new();
+    let mut taken = 0;
+    loop {
+        let place = decoder.place();
+        assert!(decoder.bytes_a_place_holds() < 64 * 1024);
+        decoder = place.gone_on_from();
+        let piece = &stream[taken..stream.len().min(taken + ROOM)];
+        let one_call = decoder.decode(piece, &mut output, ROOM);
+        taken += one_call.used;
+        match one_call.stop {
+            DeflateStop::OutputFull | DeflateStop::InputShort if taken < stream.len() => {}
+            stop => {
+                let at_the_end = decoder.goes_on_without_looking_ahead();
+                assert!(at_the_end || stop != DeflateStop::InputShort);
+                if stop == DeflateStop::StreamEnd {
+                    break;
+                }
+            }
+        }
+    }
+    assert!(output == [ahead, &coded].concat());
+}
+
+#[test]
 fn a_length_and_the_complement_behind_it_can_be_read_either_way() {
     let both = StoredLengths::WithTheirComplements;
     let stream = [stored(b"first", false, both), stored(b"second", true, both)].concat();
