@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T11:55:27Z",
+ "generatedAt": "2026-12-27T12:16:52Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -39,9 +39,9 @@
    "label": "goal: Detection: text and web pages",
    "state": "active",
    "counts": {
-    "open": 2,
+    "open": 3,
     "closed14d": 0,
-    "active": 1,
+    "active": 2,
     "waiting": 0
    },
    "measurement": null,
@@ -78,7 +78,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 868,
+     "title": "Read web pages in UTF-16 and UTF-32",
+     "url": "https://github.com/debar-security/debar/pull/868",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pass",
+      "harness": "pending"
+     }
+    }
+   ]
   },
   {
    "id": "detect-mail",
@@ -805,7 +818,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -945,7 +958,7 @@
    "counts": {
     "open": 17,
     "closed14d": 13,
-    "active": 11,
+    "active": 12,
     "waiting": 1
    },
    "measurement": null,
@@ -966,7 +979,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1016,7 +1029,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -1080,9 +1093,20 @@
      "url": "https://github.com/debar-security/debar/issues/1151",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1194,
+      "title": "Scan what NSIS installers, more mail and encrypted Office documents hold, detect by import tables and OpenIOC hashes, and finish long expression searches",
+      "url": "https://github.com/debar-security/debar/pull/1194",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pass",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1184,
@@ -1342,7 +1366,7 @@
    "counts": {
     "open": 8,
     "closed14d": 40,
-    "active": 6,
+    "active": 7,
     "waiting": 1
    },
    "measurement": null,
@@ -1383,7 +1407,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -1395,9 +1419,20 @@
      "url": "https://github.com/debar-security/debar/issues/1144",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1194,
+      "title": "Scan what NSIS installers, more mail and encrypted Office documents hold, detect by import tables and OpenIOC hashes, and finish long expression searches",
+      "url": "https://github.com/debar-security/debar/pull/1194",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pass",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 92,
@@ -1911,7 +1946,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -2680,7 +2715,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -5344,7 +5379,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
