@@ -10,10 +10,16 @@ use crate::zip::headers::{
 };
 
 const ANOTHER_ENCRYPTION: u16 = 0x0040;
+const FIELDS_ENCRYPTED: u16 = 0x2000;
+const NOT_UNDERSTOOD: u16 = ANOTHER_ENCRYPTION | FIELDS_ENCRYPTED;
 const HALF_OF_A_CHECK: u32 = 16;
 const BYTES_OF_A_MARKED_DESCRIPTOR_WITH_WIDE_SIZES: u64 = 24;
 
-pub const FLAGS_ENCRYPTED_DATA_GOES_BY: u16 = ENCRYPTED | ANOTHER_ENCRYPTION;
+pub const FLAGS_ENCRYPTED_DATA_GOES_BY: u16 = ENCRYPTED | NOT_UNDERSTOOD;
+
+pub const fn is_understood_with(flags: u16) -> bool {
+    flags & NOT_UNDERSTOOD == 0
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Content {
@@ -43,92 +49,78 @@ pub struct DataOfAMember {
 
 pub struct EveryStatement {
     each: Vec<ToldOfItsContent>,
-    some_is_not_understood: bool,
 }
 
 impl EveryStatement {
-    pub fn of_a_member(
+    pub fn a_member_is_judged_by(
         record: &Record,
         archive: &Object<'_>,
         told_by_its_listing: Option<ToldOfItsContent>,
     ) -> Result<Self, InputError> {
-        let mut every = Self {
-            each: Vec::new(),
-            some_is_not_understood: false,
-        };
-        if record.header_length > 0 {
-            let header =
-                read_within(archive, record.offset, LOCAL_HEADER_LENGTH)?.unwrap_or_default();
-            let local = Fields::of(&header);
-            let data = DataOfAMember {
-                at: record.data_offset(),
-                packed: record.compressed_size,
-                real: record.real_size,
-            };
-            every = Self::in_its_header(&local, data);
-            if told_by_its_listing.is_none() {
-                every.and_behind_its_data(&local, data, archive)?;
-            }
+        if record.header_length == 0 {
+            return Ok(Self::of_data_alone(record.flags, told_by_its_listing));
         }
-        every.some_is_not_understood |= record.flags & ANOTHER_ENCRYPTION != 0;
-        every.each.extend(told_by_its_listing);
-        Ok(every)
+        let header = read_within(archive, record.offset, LOCAL_HEADER_LENGTH)?.unwrap_or_default();
+        let local = Fields::of(&header);
+        let data = DataOfAMember {
+            at: record.data_offset(),
+            packed: record.compressed_size,
+            real: record.real_size,
+        };
+        match told_by_its_listing {
+            Some(told) => Ok(Self::in_its_header_and_its_listing(&local, data, told)),
+            None => Self::in_its_header_and_behind_its_data(&local, data, archive),
+        }
     }
 
-    pub fn beside_its_data(
+    pub fn in_its_header_and_its_listing(
+        local: &Fields<'_>,
+        data: DataOfAMember,
+        told_by_its_listing: ToldOfItsContent,
+    ) -> Self {
+        Self {
+            each: vec![told_in_a_header(local, data), told_by_its_listing],
+        }
+    }
+
+    pub fn in_its_header_and_behind_its_data(
         local: &Fields<'_>,
         data: DataOfAMember,
         archive: &Object<'_>,
     ) -> Result<Self, InputError> {
-        let mut every = Self::in_its_header(local, data);
-        every.and_behind_its_data(local, data, archive)?;
-        Ok(every)
-    }
-
-    fn in_its_header(local: &Fields<'_>, data: DataOfAMember) -> Self {
-        let follows_the_data = follows_the_data(local);
-        let modified_at = local.u16_at(10);
-        let untold = [0, u32::from(modified_at) << HALF_OF_A_CHECK];
-        Self {
-            each: vec![ToldOfItsContent {
-                check: Some(local.u32_at(14))
-                    .filter(|check| !follows_the_data || !untold.contains(check)),
-                real_size: match local.u32_at(22) {
-                    0 if follows_the_data => data.real,
-                    SIZE_IN_A_ZIP64_FIELD => data.real,
-                    told => u64::from(told),
-                },
-                modified_at,
-            }],
-            some_is_not_understood: local.u16_at(6) & ANOTHER_ENCRYPTION != 0,
-        }
-    }
-
-    fn and_behind_its_data(
-        &mut self,
-        local: &Fields<'_>,
-        data: DataOfAMember,
-        archive: &Object<'_>,
-    ) -> Result<(), InputError> {
+        let in_its_header = told_in_a_header(local, data);
+        let mut each = vec![in_its_header];
         if follows_the_data(local) {
             let behind = told_behind(data, archive)?;
-            self.some_is_not_understood |= behind.is_empty();
-            self.each
-                .extend(behind.into_iter().map(|content| ToldOfItsContent {
-                    check: Some(content.check),
-                    real_size: content.length,
-                    modified_at: local.u16_at(10),
-                }));
+            if behind.is_empty() {
+                each.push(ToldOfItsContent {
+                    check: None,
+                    real_size: data.real,
+                    is_understood: false,
+                    ..in_its_header
+                });
+            }
+            each.extend(behind.into_iter().map(|content| ToldOfItsContent {
+                check: Some(content.check),
+                real_size: content.length,
+                ..in_its_header
+            }));
         }
-        Ok(())
+        Ok(Self { each })
+    }
+
+    fn of_data_alone(flags: u16, told_by_its_listing: Option<ToldOfItsContent>) -> Self {
+        let told = told_by_its_listing.map(|told| ToldOfItsContent {
+            is_understood: told.is_understood && is_understood_with(flags),
+            ..told
+        });
+        Self {
+            each: told.into_iter().collect(),
+        }
     }
 
     pub fn each(&self) -> &[ToldOfItsContent] {
         &self.each
-    }
-
-    pub const fn some_is_not_understood(&self) -> bool {
-        self.some_is_not_understood
     }
 
     pub fn the_one_content_told(&self) -> Option<Content> {
@@ -138,7 +130,9 @@ impl EveryStatement {
                 length: told.real_size,
             })
         })?;
-        (!self.some_is_not_understood && self.each.iter().all(|other| other.tells_of(told)))
+        self.each
+            .iter()
+            .all(|other| other.tells_of(told))
             .then_some(told)
     }
 
@@ -147,13 +141,35 @@ impl EveryStatement {
     }
 }
 
+fn told_in_a_header(local: &Fields<'_>, data: DataOfAMember) -> ToldOfItsContent {
+    let follows_the_data = follows_the_data(local);
+    let modified_at = local.u16_at(10);
+    let untold = [0, u32::from(modified_at) << HALF_OF_A_CHECK];
+    ToldOfItsContent {
+        check: Some(local.u32_at(14)).filter(|check| !follows_the_data || !untold.contains(check)),
+        real_size: match local.u32_at(22) {
+            0 if follows_the_data => data.real,
+            SIZE_IN_A_ZIP64_FIELD => data.real,
+            told => u64::from(told),
+        },
+        modified_at,
+        is_understood: is_understood_with(local.u16_at(6)),
+    }
+}
+
 fn follows_the_data(local: &Fields<'_>) -> bool {
     local.u16_at(6) & SIZES_IN_A_DATA_DESCRIPTOR != 0
 }
 
 impl ToldOfItsContent {
+    pub(super) fn tells_more_than_a_length(self) -> bool {
+        self.check.is_some() || !self.is_understood
+    }
+
     fn tells_of(self, content: Content) -> bool {
-        self.real_size == content.length && self.check.is_none_or(|check| check == content.check)
+        self.is_understood
+            && self.real_size == content.length
+            && self.check.is_none_or(|check| check == content.check)
     }
 }
 
@@ -195,4 +211,64 @@ fn told_in_a_descriptor(told: &[u8], data: DataOfAMember) -> Option<Content> {
             check: u32::from_le_bytes(*check),
             length: *real,
         })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    const CONTENT: Content = Content {
+        check: 0x1234_5678,
+        length: 9,
+    };
+    const DATA: DataOfAMember = DataOfAMember {
+        at: 0,
+        packed: 21,
+        real: CONTENT.length,
+    };
+
+    fn header_telling(check: u32, length: u32) -> Vec<u8> {
+        [
+            &b"PK\x03\x04\x14\x00\x01\x00\x08\x00\x21\x6b\x21\x00"[..],
+            &check.to_le_bytes(),
+            &[21, 0, 0, 0],
+            &length.to_le_bytes(),
+            &[1, 0, 0, 0],
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn contents_bear_out_a_statement_only_with_its_check_and_its_length() {
+        let archive = Object::held(Vec::new(), WorkMeter::unlimited());
+        for (check, length, is_borne_out) in [
+            (CONTENT.check, 9, true),
+            (CONTENT.check, 8, false),
+            (CONTENT.check ^ 1, 9, false),
+        ] {
+            let header = header_telling(check, length);
+            let mut every = EveryStatement::in_its_header_and_behind_its_data(
+                &Fields::of(&header),
+                DATA,
+                &archive,
+            )
+            .unwrap();
+            assert_eq!(every.borne_out_by(CONTENT).is_some(), is_borne_out);
+
+            every.each.insert(
+                0,
+                ToldOfItsContent {
+                    check: Some(CONTENT.check),
+                    real_size: CONTENT.length,
+                    modified_at: 0,
+                    is_understood: true,
+                },
+            );
+            assert_eq!(every.borne_out_by(CONTENT).is_some(), is_borne_out);
+        }
+    }
 }

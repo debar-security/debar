@@ -201,6 +201,7 @@ pub struct ToldOfItsContent {
     pub check: Option<u32>,
     pub real_size: u64,
     pub modified_at: u16,
+    pub is_understood: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

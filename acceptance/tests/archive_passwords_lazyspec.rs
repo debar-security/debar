@@ -359,6 +359,24 @@ fn told_otherwise_somewhere() -> Vec<Case> {
                 tells.flags_turned_in_the_directory = 0x40;
             }),
         ),
+        (
+            "another encryption in the directory of one whose sizes follow it",
+            telling(streamed(), |tells, _| {
+                tells.flags_turned_in_the_directory = 0x40;
+            }),
+        ),
+        (
+            "encrypted fields in the directory",
+            telling(locked(), |tells, _| {
+                tells.flags_turned_in_the_directory = 0x2000;
+            }),
+        ),
+        (
+            "encrypted fields in the directory of one whose sizes follow it",
+            telling(streamed(), |tells, _| {
+                tells.flags_turned_in_the_directory = 0x2000;
+            }),
+        ),
     ]
 }
 

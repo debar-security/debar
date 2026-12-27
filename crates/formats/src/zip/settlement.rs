@@ -18,6 +18,7 @@ use crate::zip::directories::{
     holds_the_magic, last_end_record,
 };
 use crate::zip::every_reading::{EveryReading, ReadAsTold, ReadingsMade};
+use crate::zip::every_statement::{DataOfAMember, EveryStatement, is_understood_with};
 use crate::zip::headers::{
     DeclaredSizes, LOCAL_HEADER_MAGIC, alike_but_for_separators, holds_nothing_as_told,
 };
@@ -308,9 +309,15 @@ enum Followed {
     Contradicted,
 }
 
+struct Unread {
+    header: [u8; 30],
+    data_at: u64,
+    length: u64,
+}
+
 enum Standing {
     AsListed,
-    NotRead { data_at: u64, length: u64 },
+    NotRead(Unread),
     ToldOtherwise,
     NothingLiesThere,
 }
@@ -426,8 +433,19 @@ impl Settling<'_, '_> {
         }
     }
 
-    fn handed_on(&mut self, record: &CentralRecord, starts_at: u64, data_at: u64, length: u64) {
+    fn handed_on(
+        &mut self,
+        record: &CentralRecord,
+        starts_at: u64,
+        unread: &Unread,
+    ) -> Result<(), InputError> {
+        let Unread {
+            header,
+            data_at,
+            length,
+        } = *unread;
         if let Some(sizes) = record.sizes {
+            let local = Fields::of(&header);
             let fields = Fields::of(&record.fixed);
             let method = fields.u16_at(10);
             let packed = starts_at.saturating_add(length).saturating_sub(data_at);
@@ -435,14 +453,24 @@ impl Settling<'_, '_> {
                 method,
                 packed,
                 real: sizes.real,
-                flags: fields.u16_at(8),
+                flags: local.u16_at(6),
             };
             let content = ToldOfItsContent {
                 check: Some(fields.u32_at(16)),
                 real_size: sizes.real,
                 modified_at: fields.u16_at(12),
+                is_understood: is_understood_with(fields.u16_at(8)),
             };
-            self.made.note(data_at, read, content);
+            let data = DataOfAMember {
+                at: data_at,
+                packed: sizes.compressed,
+                real: sizes.real,
+            };
+            self.made.note(data_at, read, || {
+                Ok(EveryStatement::in_its_header_and_its_listing(
+                    &local, data, content,
+                ))
+            })?;
             (self.not_read)(ListedMember {
                 starts_at,
                 length,
@@ -455,6 +483,7 @@ impl Settling<'_, '_> {
                 },
             });
         }
+        Ok(())
     }
 
     fn followed(&mut self, directory: &Directory, ends_at: u64) -> Result<Followed, InputError> {
@@ -477,11 +506,11 @@ impl Settling<'_, '_> {
             let place = directory.place_of(told_at).unwrap_or(u64::MAX);
             match self.standing_of(&record, place)? {
                 Standing::AsListed => found_after = place.saturating_add(1),
-                Standing::NotRead { data_at, length } => {
+                Standing::NotRead(unread) => {
                     some_share_bytes |=
                         self.carried.member_holding(place)?.is_some() || handed_on.contains(&place);
-                    self.handed_on(&record, place, data_at, length);
-                    handed_on = data_at..place.saturating_add(length);
+                    self.handed_on(&record, place, &unread)?;
+                    handed_on = unread.data_at..place.saturating_add(unread.length);
                     found_after = place.saturating_add(1);
                 }
                 Standing::ToldOtherwise => return Ok(Followed::Contradicted),
@@ -582,7 +611,11 @@ impl Settling<'_, '_> {
         {
             return Ok(Standing::ToldOtherwise);
         }
-        Ok(Standing::NotRead { data_at, length })
+        Ok(Standing::NotRead(Unread {
+            header,
+            data_at,
+            length,
+        }))
     }
 
     fn holds_nothing(&self, record: &CentralRecord, data_at: u64) -> Result<bool, InputError> {
@@ -609,7 +642,7 @@ impl Settling<'_, '_> {
         };
         Ok(match self.standing_of(record, found_at)? {
             Standing::AsListed => Some(found_at),
-            Standing::NotRead { .. } | Standing::ToldOtherwise | Standing::NothingLiesThere => None,
+            Standing::NotRead(_) | Standing::ToldOtherwise | Standing::NothingLiesThere => None,
         })
     }
 

@@ -1372,16 +1372,21 @@ fn a_directory_many_end_records_lead_to_is_walked_in_work_proportionate_to_the_f
 }
 
 fn listed_soundly(header: &Fields, data: &[u8], times: u16) -> Vec<u8> {
+    let listed = if header.packed == ELSEWHERE {
+        member()
+    } else {
+        header.clone()
+    };
+    listed_as(&listed, header, data, times)
+}
+
+fn listed_as(listed: &Fields, header: &Fields, data: &[u8], times: u16) -> Vec<u8> {
     let mut archive = Archive::default();
     archive.put(&header.holding(data));
     let listed = Fields {
         mark: CENTRAL,
         extra: Vec::new(),
-        ..if header.packed == ELSEWHERE {
-            member()
-        } else {
-            header.clone()
-        }
+        ..listed.clone()
     };
     let directory_at = archive.put(&listed.listed_at(0).repeat(usize::from(times)));
     let length = archive.here() - directory_at;
@@ -1402,6 +1407,43 @@ fn a_member_a_sound_archive_lists_is_handed_on_once_unless_it_lies_in_a_member_r
         let found = handed_on(carrying, &read);
         assert_eq!(found.behind_their_headers, 0);
         assert_eq!(found.settled, Settled::EveryListedMemberIsAccountedFor);
+    }
+}
+
+#[test]
+fn a_listed_member_is_read_again_as_its_record_tells_where_its_header_tells_otherwise() {
+    const ANOTHER_ENCRYPTION: u16 = 0x0040;
+    const FIELDS_ENCRYPTED: u16 = 0x2000;
+    let encrypted = member().flagged(ENCRYPTED);
+    let imploded = |flags| fields(IMPLODED, 40, 60).flagged(flags);
+    for (told, header, listed, again) in [
+        (
+            "another encryption",
+            encrypted.clone(),
+            encrypted.clone().flagged(ENCRYPTED | ANOTHER_ENCRYPTION),
+            ENCRYPTED | ANOTHER_ENCRYPTION,
+        ),
+        (
+            "encrypted fields",
+            encrypted.clone(),
+            encrypted.clone().flagged(ENCRYPTED | FIELDS_ENCRYPTED),
+            ENCRYPTED | FIELDS_ENCRYPTED,
+        ),
+        (
+            "another shape of imploded data",
+            imploded(2),
+            imploded(4),
+            4,
+        ),
+    ] {
+        let file = listed_as(&listed, &header, &DATA, 1);
+        let found = read_from(file);
+        assert_eq!(found.behind_their_headers, 1, "{told}");
+        assert!(
+            found.readings.iter().any(|reading| reading.flags == again),
+            "{told}: {:?}",
+            found.readings
+        );
     }
 }
 

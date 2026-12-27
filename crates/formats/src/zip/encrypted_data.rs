@@ -42,7 +42,7 @@ impl<'o> EncryptedData<'o> {
         };
         let mut header = [0; HEADER_BYTES];
         data.read_at(0, &mut header)?;
-        let told = EveryStatement::of_a_member(record, archive, told_by_its_listing)?;
+        let told = EveryStatement::a_member_is_judged_by(record, archive, told_by_its_listing)?;
         let check_by_the_format = if record.header_length == 0 {
             None
         } else {
