@@ -13,6 +13,7 @@ mod rar_archive;
 mod signature_program_text;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 
 use acceptance::database_container::unsigned_container;
@@ -2416,6 +2417,54 @@ fn a_line_of_an_import_table_hash_file_holds_a_hash_a_length_and_a_name() {
     assert!(refused.contains("own.imp"), "{REQUIREMENT}: {refused}");
 }
 
+#[test]
+fn an_unsigned_container_loads_whole_whether_a_plain_tar_or_any_number_of_gzip_streams() {
+    const REQUIREMENT: &str =
+        "An Unsigned Container Loads Whole Whether A Plain Tar Or Any Number Of Gzip Streams";
+    let directory = scratch_directory("unsigned-container-forms").unwrap();
+    let container = unsigned_container(
+        "own",
+        42,
+        &[
+            ("a.ndb", b"Own.First:0:*:4649525354\n"),
+            ("b.ndb", b"Own.Second:0:*:5345434f4e44\n"),
+        ],
+        1_700_000_000,
+    );
+    let (header, tar) = container.split_at(512);
+    let after_its_licence = &tar[1024..];
+    assert!(after_its_licence.starts_with(b"own.info"), "{REQUIREMENT}");
+    let streams = |length: usize| {
+        tar.chunks(length)
+            .flat_map(gzip_stream)
+            .collect::<Vec<u8>>()
+    };
+    let halves = streams(tar.len() / 2);
+    for (case, payload) in [
+        ("tar", tar.to_vec()),
+        ("tar-without-a-licence", after_its_licence.to_vec()),
+        ("one-stream", streams(tar.len())),
+        ("two-streams", halves.clone()),
+        ("many-streams", streams(100)),
+    ] {
+        let contents = [header, &payload].concat();
+        assert_eq!(
+            names_found_by(&directory, case, &[("own.cud", &contents)], b"FIRST SECOND"),
+            ["Own.First.UNOFFICIAL", "Own.Second.UNOFFICIAL"],
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    let cut = [header, &halves[..halves.len() - 20]].concat();
+    let databases = folder_of(&directory, "cut", &[("own.cud", &cut)]);
+    let message = refused(&databases, &directory, "cut");
+    assert!(message.contains("own.cud"), "{REQUIREMENT}: {message}");
+}
+
+fn gzip_stream(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
+}
 
 fn files_of_kind<'a>(account: &'a Value, kind: &str) -> Vec<&'a Value> {
     account["files"]

@@ -6,7 +6,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 
 | Files | What they hold |
 | --- | --- |
-| `.cvd`, `.cld`, `.cud` | containers holding the files below |
+| `.cvd`, `.cld`, `.cud` | containers holding the files below. A `.cud`, which no one signs, may hold them as a plain tar archive or as gzip, in one stream or in several one after the other |
 | `.hdb`, `.hsb`, `.hdu`, `.hsu` | hashes of whole files |
 | `.mdb`, `.msb`, `.mdu`, `.msu` | hashes of the sections of executables |
 | `.imp` | hashes of what 32-bit Windows programs import: the MD5, SHA-1 or SHA-256 of the text of their import tables, its length or `*`, and a name |
