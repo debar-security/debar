@@ -675,7 +675,7 @@ fn run_fuzz_targets(root: &Path, seconds: u32, shard: Option<Shard>) -> Result<(
     let own = if let Some(shard) = shard {
         let own = run.part_of(&targets, shard);
         eprintln!("==> build the fuzz targets of this share");
-        let broken = run.not_built(&own, std::thread::available_parallelism()?);
+        let broken = run.not_built(&own);
         if !broken.is_empty() {
             return Err(Failure(format!(
                 "fuzz targets that do not compile: {}",

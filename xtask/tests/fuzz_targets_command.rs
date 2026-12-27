@@ -147,12 +147,12 @@ impl Repository {
     }
 
     fn run_in(&self, task: &str, directory: &Path) -> Output {
-        self.run_in_tampering(task, directory, "")
+        self.run_in_tampering(&[task], directory, "")
     }
 
-    fn run_in_tampering(&self, task: &str, directory: &Path, tampered: &str) -> Output {
+    fn run_in_tampering(&self, task: &[&str], directory: &Path, tampered: &str) -> Output {
         let path = std::env::var("PATH").unwrap_or_default();
-        hermetic(Command::new(env!("CARGO_BIN_EXE_xtask")).arg(task))
+        hermetic(Command::new(env!("CARGO_BIN_EXE_xtask")).args(task))
             .current_dir(directory)
             .env(
                 "PATH",
@@ -513,14 +513,23 @@ fn a_fuzz_manifest_with_a_git_source_is_refused_by_name_before_cargo_reads_it() 
 
 #[test]
 fn a_fuzz_source_changed_after_it_was_checked_fails_the_compile_by_name() {
-    for task in ["fuzz-targets", "fuzz"] {
-        let repository = Repository::with_targets(&format!("changed-{task}"), &[REGISTERED_TARGET]);
+    for task in [
+        &["fuzz-targets"][..],
+        &["fuzz"],
+        &["fuzz", "1", "--shard", "1/1"],
+    ] {
+        let repository = Repository::with_targets("changed-source", &[REGISTERED_TARGET]);
         let tampered = repository.root.join(REGISTERED_TARGET);
 
         let outcome =
             repository.run_in_tampering(task, &repository.root, &tampered.display().to_string());
 
+        let task = task.join(" ");
         assert!(!outcome.status.success(), "{task}");
+        assert!(
+            !repository.cargo_invocations().contains(" fuzz run "),
+            "{task}"
+        );
         let reason = String::from_utf8_lossy(&outcome.stderr);
         assert!(
             reason.contains(&format!(
@@ -754,29 +763,31 @@ fn a_share_builds_its_own_targets_and_no_others_before_it_runs_any() {
 }
 
 #[test]
-fn a_share_with_a_target_that_does_not_compile_names_it_and_runs_none() {
-    for broken in ["broken_first\ntwo\nthree", "one\ntwo\nbroken_third"] {
-        let repository = Repository::with_targets("broken-build", &[REGISTERED_TARGET]);
+fn a_share_names_every_target_that_does_not_compile_and_runs_none() {
+    let repository = Repository::with_targets("broken-build", &[REGISTERED_TARGET]);
 
-        let outcome = repository.run_share_of_the_listed(&["--shard", "1/1"], broken, None);
+    let outcome = repository.run_share_of_the_listed(
+        &["--shard", "1/1"],
+        "broken_first\ntwo\nbroken_third",
+        None,
+    );
 
-        let reason = String::from_utf8_lossy(&outcome.stderr);
-        let named = broken.lines().find(|target| target.starts_with("broken_"));
-        let named = named.unwrap_or_default();
-        assert!(!outcome.status.success(), "{reason}");
+    let reason = String::from_utf8_lossy(&outcome.stderr);
+    assert!(!outcome.status.success(), "{reason}");
+    for broken in ["broken_first", "broken_third"] {
         assert!(
-            reason.contains(&format!("{named} does not compile\n")),
-            "{reason}"
-        );
-        assert!(
-            reason.ends_with(&format!("fuzz targets that do not compile: {named}\n")),
-            "{reason}"
-        );
-        assert!(
-            !repository.cargo_invocations().contains(" fuzz run "),
+            reason.contains(&format!("{broken} does not compile\n")),
             "{reason}"
         );
     }
+    assert!(
+        reason.ends_with("fuzz targets that do not compile: broken_first, broken_third\n"),
+        "{reason}"
+    );
+    assert!(
+        !repository.cargo_invocations().contains(" fuzz run "),
+        "{reason}"
+    );
 }
 
 #[test]
