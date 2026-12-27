@@ -448,7 +448,7 @@ fn refuse_past(path: &Path, contents: &[u8], most_bytes: u64) -> Result<(), Comp
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-    use debar_clamav_signatures::{FileAccount, LineOutcome};
+    use debar_clamav_signatures::{FileAccount, LineOutcome, ProgramNeed};
 
     use super::*;
 
@@ -460,6 +460,7 @@ mod tests {
                 kind: "logical signatures",
                 lines: vec![LineOutcome::Compiled, LineOutcome::NotYetCompiled],
                 signed,
+                needs: Vec::new(),
             }],
             ..Account::default()
         }
@@ -476,6 +477,28 @@ mod tests {
             left_out[0].to_string(),
             "daily.ldb in daily.cvd (logical signatures, 1 line)"
         );
+    }
+
+    #[test]
+    fn a_program_debar_cannot_run_refuses_the_compile_only_when_its_publisher_did_not_sign_it() {
+        const NAMED: &str = "1.cbc in bytecode.cvd (signature programs, 8 lines, not built yet: the call a_call_of_no_known_name)";
+        let account = |signed| Account {
+            files: vec![FileAccount {
+                file: "bytecode.cvd".to_owned(),
+                member: Some("1.cbc".to_owned()),
+                kind: "signature programs",
+                lines: vec![LineOutcome::NotYetCompiled; 8],
+                signed,
+                needs: vec![ProgramNeed::HostCall("a_call_of_no_known_name")],
+            }],
+            ..Account::default()
+        };
+
+        let publishers = account(true);
+        assert!(refuse_the_operators_unsupported_signatures(&publishers).is_ok());
+        assert_eq!(publishers.signatures_left_out()[0].to_string(), NAMED);
+        let refused = refuse_the_operators_unsupported_signatures(&account(false)).unwrap_err();
+        assert!(refused.to_string().contains(NAMED), "{refused}");
     }
 
     #[test]

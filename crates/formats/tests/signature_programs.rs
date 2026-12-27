@@ -1935,16 +1935,28 @@ fn asking_whether_icons_are_alike(
     executable: Option<&ExecutableFacts>,
     lengths: [u64; 2],
 ) -> ProgramRun {
+    asking_about_icons_named_at(
+        executable,
+        [Program::constant(0), Program::constant(0)],
+        lengths,
+    )
+}
+
+fn asking_about_icons_named_at(
+    executable: Option<&ExecutableFacts>,
+    names: [Operand; 2],
+    lengths: [u64; 2],
+) -> ProgramRun {
     let program = Program {
         globals: starting_with(vec![b'n'; usize::try_from(ICON_NAMES_HELD).unwrap()]),
-        frame_bytes: 0,
+        frame_bytes: 8,
         constants: vec![pointer_to_global(0), lengths[0], lengths[1]],
         ..host_then_return(
             HostCall::CheckIconGroupNames,
             vec![
-                argument(Program::constant(0), Width::Double),
+                argument(names[0], Width::Double),
                 argument(Program::constant(1), Width::Word),
-                argument(Program::constant(0), Width::Double),
+                argument(names[1], Width::Double),
                 argument(Program::constant(2), Width::Word),
             ],
             Vec::new(),
@@ -1967,6 +1979,26 @@ fn asking_whether_icons_are_alike(
             },
         )
         .unwrap()
+}
+
+#[test]
+fn a_name_of_icons_in_a_frame_variable_ends_the_run_however_short_it_is() {
+    let entered = ExecutableFacts {
+        entry_point: 0x200,
+        ..ExecutableFacts::default()
+    };
+    let in_the_globals = Program::constant(0);
+    let in_the_frame = Operand::FrameAddress(8);
+    for names in [
+        [in_the_frame, in_the_globals],
+        [in_the_globals, in_the_frame],
+    ] {
+        assert_eq!(
+            asking_about_icons_named_at(Some(&entered), names, [1, 1]).end,
+            RunEnd::Fault(ProgramFault::OutsideRegion),
+            "{names:?}"
+        );
+    }
 }
 
 #[test]

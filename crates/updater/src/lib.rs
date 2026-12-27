@@ -676,6 +676,7 @@ mod tests {
             file: "daily.cvd".to_owned(),
             member: Some(member.to_owned()),
             holds: "logical signatures".to_owned(),
+            needs: Vec::new(),
             lines: 2,
             signed_by_the_publisher,
             because: LeftOutBecause::NotSupported,
