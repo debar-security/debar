@@ -10,7 +10,7 @@ use debar_formats::{
     NamesOfMailParts, NormalisedText, Object, ObjectWindow, ObjectWindows, PageScripts, Part,
     PartBytes, PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint,
     PlacesHandedOn, PlacesOnceDecoded, ProducedBytesHeld, Production, ProgramBounds,
-    ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom,
+    ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause, ReadBy, ReadFrom,
     ReadingCharged, Regenerable, RoomAsked, RoomForVersionInformation, RoomToMatchAlone, RunEnd,
     RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled,
     Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
@@ -891,7 +891,7 @@ impl Content {
 #[derive(Debug, Clone, Copy, Default)]
 struct ReadFromAContainer {
     place: Option<PlaceInAContainer>,
-    begins: Option<WhereAPartBegins>,
+    begins: Option<(WhereAPartBegins, ReadBy)>,
 }
 
 #[derive(Clone, Default)]
@@ -1162,10 +1162,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if let Some(place) = read_from.place {
             self.names_held_back.readings.scanned_by_itself(place);
         }
-        if let (Some(begins), Some(kind)) = (read_from.begins, kind) {
-            self.names_held_back
-                .readings
-                .begun_and_scanned_by_itself(ObjectBegun { begins, kind }, &self.accounts);
+        if let (Some((begins, read_by)), Some(kind)) = (read_from.begins, kind) {
+            self.names_held_back.readings.begun_and_scanned_by_itself(
+                ObjectBegun { begins, kind },
+                read_by,
+                &self.accounts,
+            );
         }
         if let Some(text) = text {
             self.names_held_back.texts.was_scanned(text);
@@ -3535,6 +3537,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if matches!(part.role, PartRole::Child { .. }) {
             places.read_from.begins = self.where_a_part_begins(&in_the_account);
         }
+        if let Some((begins, ReadBy::TheReferenceAlone)) = places.read_from.begins {
+            let inside = self.current().reading_of_other_parts;
+            places.begins.reading_of_other_parts = self
+                .names_held_back
+                .readings
+                .one_of_a_part_the_reference_alone_reads(begins, inside, &self.accounts);
+        }
         self.last_part_scanned = None;
         let read_from = places.read_from;
         let text = places.begins.text;
@@ -3662,7 +3671,24 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.name_what_the_account_shows(left)
     }
 
+    fn note_the_parts_read_as_the_format_states(&mut self) {
+        let container = self.current().id;
+        let Some(account) = &self.current().account else {
+            return;
+        };
+        let alike = account.accounts.take_parts_read_as_the_format_states();
+        for offset in alike.as_slice() {
+            self.names_held_back
+                .readings
+                .the_format_reads_alike_what_begins_at(WhereAPartBegins {
+                    container,
+                    offset: *offset,
+                });
+        }
+    }
+
     fn close_the_account_with(&mut self, module: &dyn FormatModule) -> Result<(), ScanFailure> {
+        self.note_the_parts_read_as_the_format_states();
         if self.the_account_is_not_asked() {
             return Ok(());
         }
@@ -5915,13 +5941,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(outcome)
     }
 
-    fn where_a_part_begins(&self, part: &PartInTheAccount) -> Option<WhereAPartBegins> {
+    fn where_a_part_begins(&self, part: &PartInTheAccount) -> Option<(WhereAPartBegins, ReadBy)> {
         let current = self.current();
-        let offset = current.account.as_ref()?.where_a_part_begins(part)?;
-        Some(WhereAPartBegins {
-            container: current.id,
-            offset,
-        })
+        let (offset, read_by) = current.account.as_ref()?.where_a_part_begins(part)?;
+        let container = current.id;
+        Some((WhereAPartBegins { container, offset }, read_by))
     }
 
     fn reading_of_what_begins_at(&mut self, offset: u64, kind: ObjectKind) -> Option<ReadingId> {

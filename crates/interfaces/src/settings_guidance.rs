@@ -131,8 +131,8 @@ pub const fn guidance(id: SettingId) -> Guidance {
             how_to_size: "It is one allowance for the whole scan, nesting included, independent of `memory.produced-bytes`. One scan's peak memory counts up to 64 MiB of it beside `memory.picture-or-script`, from which what is held past that is taken, or the whole of it beside what matching one object holds, whichever is larger. For a RAR 5 archive raise it to at least the archive's dictionary, and more for solid files whose window grows; it takes no `unbounded`, and a value too large is refused with the largest it takes.",
         },
         SettingId::ExtraContent => Guidance {
-            when_to_change: "Raise it when results name `extra-content` on files whose extra content, what Debar scans beyond what the format's own scanner does (listed in `docs/beyond-the-reference/`), does not fit; lower it to save memory. It cannot be set per request.",
-            how_to_size: "It is memory only: one scan's peak grows by up to this amount, beside `memory.produced-bytes`, and extra content never spills to disk. Its processor time is bounded by `limits.extra-content-work`; it takes no `unbounded`.",
+            when_to_change: "Raise it when results name `extra-content` on files whose extra content, what Debar scans beyond what the format's own scanner does (listed in `docs/beyond-the-reference/`), does not fit while it waits to be scanned; lower it to save memory. It cannot be set per request.",
+            how_to_size: "It is memory only: one scan's peak grows by up to this amount, beside `memory.produced-bytes`, and what waits never spills to disk. Its processor time is bounded by `limits.extra-content-work`; it takes no `unbounded`.",
         },
         SettingId::ExtraContentObjects => Guidance {
             when_to_change: "Raise it when results name `extra-content-objects` on files holding many objects of extra content. Set it to 0 to scan no extra content, which names `extra-content-objects` and leaves such files not wholly scanned.",

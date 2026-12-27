@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use debar_formats::{Accounts, BoundedMemory, GrowingRoom, ObjectWindow};
+use debar_formats::{Accounts, BoundedMemory, GrowingRoom, ObjectWindow, ReadBy};
 use debar_image::ObjectKind;
 
 use crate::report::LayerId;
@@ -43,6 +43,15 @@ pub(crate) struct ObjectBegun {
     pub(crate) kind: ObjectKind,
 }
 
+impl ObjectBegun {
+    const fn first_of(begins: WhereAPartBegins) -> Self {
+        Self {
+            begins,
+            kind: ObjectKind::Untyped,
+        }
+    }
+}
+
 struct Reading {
     inside: Option<ReadingId>,
     of: ReadingOf,
@@ -51,12 +60,15 @@ struct Reading {
 enum ReadingOf {
     PlacesNotAllScanned(usize),
     AnObjectReadPastItsPart(ObjectBegun),
+    APartTheReferenceAloneReads(WhereAPartBegins),
 }
 
 pub(crate) struct ReadingsOfOtherParts {
     readings: Vec<Reading>,
     places_not_scanned: BTreeMap<PlaceInAContainer, ReadingId>,
     begun_and_scanned: BTreeSet<ObjectBegun>,
+    scanned_as_the_reference_alone_reads: BTreeSet<ObjectBegun>,
+    read_alike: BTreeSet<ObjectBegun>,
     room: GrowingRoom,
     room_for_those_begun: GrowingRoom,
 }
@@ -67,6 +79,8 @@ impl ReadingsOfOtherParts {
             readings: Vec::new(),
             places_not_scanned: BTreeMap::new(),
             begun_and_scanned: BTreeSet::new(),
+            scanned_as_the_reference_alone_reads: BTreeSet::new(),
+            read_alike: BTreeSet::new(),
             room: accounts.memory().growing_room(),
             room_for_those_begun: containers.growing_room(),
         }
@@ -122,6 +136,28 @@ impl ReadingsOfOtherParts {
         inside: Option<ReadingId>,
         accounts: &Accounts,
     ) -> Option<ReadingId> {
+        self.one_more(ReadingOf::AnObjectReadPastItsPart(object), inside, accounts)
+    }
+
+    pub(crate) fn one_of_a_part_the_reference_alone_reads(
+        &mut self,
+        begins: WhereAPartBegins,
+        inside: Option<ReadingId>,
+        accounts: &Accounts,
+    ) -> Option<ReadingId> {
+        self.one_more(
+            ReadingOf::APartTheReferenceAloneReads(begins),
+            inside,
+            accounts,
+        )
+    }
+
+    fn one_more(
+        &mut self,
+        of: ReadingOf,
+        inside: Option<ReadingId>,
+        accounts: &Accounts,
+    ) -> Option<ReadingId> {
         accounts
             .work()
             .charge_within_the_budget(UNITS_FOR_A_PLACE)
@@ -130,22 +166,40 @@ impl ReadingsOfOtherParts {
             return None;
         }
         let reading = ReadingId(self.readings.len());
-        self.readings.push(Reading {
-            inside,
-            of: ReadingOf::AnObjectReadPastItsPart(object),
-        });
+        self.readings.push(Reading { inside, of });
         Some(reading)
     }
 
-    pub(crate) fn begun_and_scanned_by_itself(&mut self, object: ObjectBegun, accounts: &Accounts) {
+    pub(crate) fn begun_and_scanned_by_itself(
+        &mut self,
+        object: ObjectBegun,
+        read_by: ReadBy,
+        accounts: &Accounts,
+    ) {
         if accounts
             .work()
             .charge_within_the_budget(UNITS_FOR_A_PLACE)
             .is_ok()
-            && self.room_for_those_begun.grown_by(ROOM_FOR_A_PLACE)
+            && self
+                .room_for_those_begun
+                .grown_by(ROOM_FOR_A_PLACE.saturating_mul(2))
         {
-            self.begun_and_scanned.insert(object);
+            match read_by {
+                ReadBy::TheFormat => self.begun_and_scanned.insert(object),
+                ReadBy::TheReferenceAlone => {
+                    self.scanned_as_the_reference_alone_reads.insert(object)
+                }
+            };
         }
+    }
+
+    pub(crate) fn the_format_reads_alike_what_begins_at(&mut self, begins: WhereAPartBegins) {
+        let first = ObjectBegun::first_of(begins);
+        let alike = self
+            .scanned_as_the_reference_alone_reads
+            .range(first..)
+            .take_while(|object| object.begins == begins);
+        self.read_alike.extend(alike);
     }
 
     pub(crate) fn all_of_it_was_scanned_by_other_parts(&self, reading: ReadingId) -> bool {
@@ -157,8 +211,13 @@ impl ReadingsOfOtherParts {
             let is_answered = match &reading.of {
                 ReadingOf::PlacesNotAllScanned(left) => *left == 0,
                 ReadingOf::AnObjectReadPastItsPart(object) => {
-                    self.begun_and_scanned.contains(object)
+                    self.begun_and_scanned.contains(object) || self.read_alike.contains(object)
                 }
+                ReadingOf::APartTheReferenceAloneReads(begins) => self
+                    .begun_and_scanned
+                    .range(ObjectBegun::first_of(*begins)..)
+                    .next()
+                    .is_some_and(|object| object.begins == *begins),
             };
             if is_answered {
                 return true;

@@ -793,6 +793,13 @@ impl<'o> StreamsLeftOut<'o> {
         };
         let read_alike = reached && self.lies_alike(handed_over);
         self.note_who_read(entry, read_alike && named_alike);
+        if read_alike
+            && self.read_otherwise_by_the_reference.is_some()
+            && let Some(accounts) = context.accounts()
+            && let Some(begins_at) = stream.begins_at()?
+        {
+            accounts.a_part_was_read_as_the_format_states(begins_at);
+        }
         if is_a_presentation && !handed_over.given.storages {
             let presentation = Presentation {
                 chain: entry.chain,

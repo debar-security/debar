@@ -11,7 +11,7 @@ What Debar scans beyond what the signature format's reference scanner scans, and
 ## Content Found Beyond The Reference Never Takes A Limit's Room From The Reference's Objects
 
 - Extra content is an object only Debar finds, such as a RAR 5 archive inside another file or a RAR comment the reference drops, and every object found inside one.
-- It is scanned after every other object of the file, at whatever depth it is found, and counts against neither `limits.scan-size`, `limits.objects` nor `limits.scan-work`, so no object the reference scanner finds is refused for its sake.
+- It is scanned after every other object of the file, at whatever depth it is found, and counts against neither the `limits.scan-size`, the `limits.objects` nor the `limits.scan-work` of the reference's objects, so no object the reference scanner finds is refused for its sake.
 - It is reported where it was found: its parent is the object it was found in.
 - When one detection is asked for, extra content is scanned only when the file's other objects gave no detection and no alert, a potentially unwanted one included.
 
@@ -20,10 +20,11 @@ What Debar scans beyond what the signature format's reference scanner scans, and
 - Extra content counts against `limits.depth`, `limits.extra-content-objects`, `memory.extra-content` and `limits.extra-content-work`.
 - At `limits.extra-content-objects` 0 no extra content is scanned; `extra-content-objects` is named among the limits reached and the scan is not wholly scanned.
 - At most `limits.extra-content-objects` objects wait to be scanned as extra content; one found while that many wait is left out, and `extra-content-objects` is named.
-- An extra object whose bytes are not read straight from the scanned file, such as a member decompressed from an archive, and that does not fit `memory.extra-content` is not scanned, and `extra-content` is named.
+- An extra object found while the reference's objects are scanned, whose bytes are not read straight from the scanned file, such as a member decompressed from an archive, waits within `memory.extra-content`; one that does not fit is not scanned, and `extra-content` is named.
 - Extra content left when `limits.extra-content-work` is spent is not scanned, and `extra-content-work` is named.
-- What a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is held in memory, never spilled, within `memory.extra-content`; what does not fit is not scanned, `extra-content` is named and the scan is not wholly scanned.
-- `memory.extra-content` takes no `unbounded`, and a value over 1 GiB is refused, since extra content is held in memory.
+- What a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is kept where the scan keeps what the reference's objects decompress to, which are done by then: in memory within `memory.produced-bytes`, and in the scan's spill beyond it, whatever `memory.extra-content` is.
+- Extra content counts against a `limits.scan-size` of its own, apart from what the reference's objects count; what passes it is not scanned, and `scan-size` is named.
+- `memory.extra-content` takes no `unbounded`, and a value over 1 GiB is refused, since what waits is held in memory.
 - A file whose hash is listed as a false positive is `clean`, however much extra content they leave out.
 - None of them changes what the file's other objects give.
 

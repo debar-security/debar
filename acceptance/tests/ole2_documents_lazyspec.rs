@@ -11,6 +11,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 
+use acceptance::cabinet::{Compression as CabinetCompression, File, Folder, cabinet};
 use acceptance::excel_workbook::{
     BEGINNING_OF_FILE, BYTES_BEFORE_A_PNG_PICTURE, CONTINUED, DRAWING_GROUP, END_OF_FILE, SHEET,
     beginning_of_file, biff_record, office_art, picture_record, sheet, workbook_with_pictures,
@@ -6480,4 +6481,148 @@ fn macros_beside_or_inside_a_decrypted_package_are_read_as_in_any_document() {
 fn a_protected_document_is_named_whether_or_not_it_is_decrypted() {
     const REQUIREMENT: &str = "A Protected Document Is Named Whether Or Not It Is Decrypted";
     default_password::assert_a_protected_document_is_named(REQUIREMENT);
+}
+
+const CABINET_TYPES: &str = "\
+0:0:4d534346:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
+1:*:4d534346:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
+";
+const BYTES_OF_A_FILE_PAST_THE_EXTRA_MEMORY: usize = 6 << 20;
+
+fn bytes_that_do_not_compress(length: usize) -> Vec<u8> {
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    std::iter::repeat_with(|| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state.to_le_bytes()
+    })
+    .flatten()
+    .take(length)
+    .collect()
+}
+
+fn large_sector_at(sector: usize) -> usize {
+    (sector + 1) * LARGE_SECTOR_BYTES
+}
+
+fn with_two_sectors_exchanged(mut document: Vec<u8>, first: usize) -> Vec<u8> {
+    let second = first + 1;
+    let (one, other) = (large_sector_at(first), large_sector_at(second));
+    for byte in 0..LARGE_SECTOR_BYTES {
+        document.swap(one + byte, other + byte);
+    }
+    let entry_of = |sector: usize| large_sector_at(0) + 4 * sector;
+    let mut link = |from: usize, to: usize| {
+        document[entry_of(from)..entry_of(from) + 4]
+            .copy_from_slice(&u32::try_from(to).unwrap().to_le_bytes());
+    };
+    link(first - 1, second);
+    link(second, first);
+    link(first, second + 1);
+    document
+}
+
+fn scanned_at_the_defaults(
+    directory: &Path,
+    compiled: &CompiledImage,
+    contents: &[u8],
+) -> (String, Vec<String>, Vec<String>) {
+    let input = directory.join("installer");
+    write_file(&input, contents).unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .arg("scan")
+        .arg("--image")
+        .arg(&compiled.image)
+        .arg(&input)
+        .output()
+        .unwrap();
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let texts = |field: &str, key: &str| -> Vec<String> {
+        record[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry[key].as_str().map(str::to_owned))
+            .collect()
+    };
+    (
+        record["verdict"].as_str().unwrap().to_owned(),
+        texts("detections", "name"),
+        texts("findings", "limit"),
+    )
+}
+
+fn installer_of(packed: &[u8]) -> (Vec<u8>, usize) {
+    let (document, _) =
+        ole2_document_in_sectors_of(LARGE_SECTOR_BYTES, &[Node::stream("installed.cab", packed)]);
+    let starts = document
+        .windows(packed.len().min(64))
+        .position(|window| packed.starts_with(window))
+        .unwrap();
+    (document, starts / LARGE_SECTOR_BYTES - 1)
+}
+
+#[test]
+fn a_cabinet_in_an_installer_is_scanned_whole_wherever_its_sectors_lie() {
+    const REQUIREMENT: &str = "A Cabinet In An Installer Is Scanned Whole Wherever Its Sectors Lie";
+    let (directory, compiled) =
+        databases_with("ole2-installer-cabinet", &[("cabinets.ftm", CABINET_TYPES)]);
+    let installed = |last: &[u8]| {
+        let mut contents = bytes_that_do_not_compress(BYTES_OF_A_FILE_PAST_THE_EXTRA_MEMORY);
+        contents.extend_from_slice(last);
+        cabinet(&[Folder::of(
+            CabinetCompression::Mszip,
+            vec![File::new("installed.bin", &contents)],
+        )])
+        .unwrap()
+    };
+    let scanned = |contents: &[u8]| scanned_at_the_defaults(&directory, &compiled, contents);
+    let ordinary = installed(b"an ordinary end");
+
+    let (in_order, cabinet_starts) = installer_of(&ordinary);
+    let (verdict, _, named) = scanned(&in_order);
+    assert_eq!(
+        (verdict.as_str(), named),
+        ("clean", vec![]),
+        "{REQUIREMENT}"
+    );
+
+    for exchanged in [cabinet_starts + 1, cabinet_starts + 700] {
+        let exchanged = with_two_sectors_exchanged(in_order.clone(), exchanged);
+        let (verdict, _, named) = scanned(&exchanged);
+        assert_eq!(
+            (verdict.as_str(), named),
+            ("clean", vec![]),
+            "{REQUIREMENT}"
+        );
+    }
+
+    let (carrying, cabinet_starts) = installer_of(&installed(MEMBER_BODY));
+    let exchanged = with_two_sectors_exchanged(carrying, cabinet_starts + 1);
+    let (verdict, detected, _) = scanned(&exchanged);
+    assert_eq!(verdict, "detected", "{REQUIREMENT}");
+    assert_eq!(detected, ["Test.Member.UNOFFICIAL"], "{REQUIREMENT}");
+
+    let mut damaged = ordinary.clone();
+    let middle = damaged.len() / 2;
+    damaged[middle..middle + 64].fill(0xff);
+    let (damaged, cabinet_starts) = installer_of(&damaged);
+    for damaged in [
+        with_two_sectors_exchanged(damaged.clone(), cabinet_starts + 1),
+        damaged,
+    ] {
+        let (verdict, _, named) = scanned(&damaged);
+        assert_eq!(verdict, "incomplete", "{REQUIREMENT}");
+        assert_eq!(named, ["damaged-structure"], "{REQUIREMENT}");
+    }
+
+    let behind_other_bytes = [&[b'x'; 100][..], &ordinary].concat();
+    let (begins_inside, starts) = installer_of(&behind_other_bytes);
+    let (verdict, _, named) = scanned(&with_two_sectors_exchanged(begins_inside, starts + 1));
+    assert_eq!(verdict, "incomplete", "{REQUIREMENT}");
+    assert!(
+        named.contains(&"damaged-structure".to_owned()),
+        "{REQUIREMENT}"
+    );
 }

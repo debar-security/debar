@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use debar_formats::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, DecodingEnd, Holds, JudgedWhole,
-    Object, ObjectWindow, PartBytes, RawSectors, ReadFrom, StatesBytesInUse,
+    Object, ObjectWindow, PartBytes, RawSectors, ReadBy, ReadFrom, StatesBytesInUse,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -66,10 +66,11 @@ impl AccountOfAnObject {
         }
     }
 
-    pub(crate) fn where_a_part_begins(&self, part: &PartInTheAccount) -> Option<u64> {
+    pub(crate) fn where_a_part_begins(&self, part: &PartInTheAccount) -> Option<(u64, ReadBy)> {
         match &part.from {
             Some(ReadFrom::TheObject(lies)) if self.its_parts_lie_in_sectors => {
-                lies.in_the_order_read().first().map(|first| first.offset)
+                let first = lies.in_the_order_read().first()?;
+                Some((first.offset, lies.read_by()))
             }
             _ => None,
         }

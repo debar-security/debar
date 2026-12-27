@@ -194,6 +194,12 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - A stream the reference scanner does not reach, or reads only in part, is scanned as extra content (`extra-content`), beside what the reference reads of it.
 - A comparison report holds what the reference scanner reaches; `debar comparison-report --unproved-extra-content` adds the rest.
 
+## A Cabinet In An Installer Is Scanned Whole Wherever Its Sectors Lie
+
+- At the default settings every file of a cabinet that is a stream of an OLE2 document, an installer for example, is scanned from the cabinet read in the order of its stream, though its sectors lie in another order in the file, and though the reference scanner reads the stream only in part.
+- A search of the document's raw bytes finds that cabinet too, and reads it in the order of the file. What it names there, damage or an object found past the recorded count, is not named where the stream that begins at the same place was scanned by itself as the same kind of file.
+- A cabinet damaged in the order of its stream is `incomplete`, naming `damaged-structure`, and so is an installer whose raw bytes hold a damaged cabinet that begins where no stream does.
+
 ## A Stream Or Directory Entry That Cannot Be Followed Takes No Other Stream With It And Is Named
 
 - Native mode reads every entry of an OLE2 directory, whichever entries link to it, and scans each stream the links do not lead to as extra content (`extra-content`).
