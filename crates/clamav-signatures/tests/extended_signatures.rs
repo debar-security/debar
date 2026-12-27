@@ -1,5 +1,10 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::format_collect
+)]
 
 use debar_clamav_signatures::{
     Account, DatabaseError, DatabaseFile, LineOutcome, MalformedBody, MalformedExtendedLine,
@@ -9,6 +14,7 @@ use debar_image::{
     ExecutableAnchor, Image, ImageBuilder, PatternSignatureId, Placement, RecordedOutcome,
     SignatureGroup,
 };
+use md5::{Digest as _, Md5};
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 
@@ -442,4 +448,58 @@ Test.WholeSectionChoice:1:SE1:41(42|43)434445
             "{offset}"
         );
     }
+}
+
+fn digest(text: &str) -> String {
+    Md5::digest(text)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn basic_outcome(ignored: &str, line: &str) -> Result<LineOutcome, DatabaseError> {
+    let files = [("a.ign2", ignored), ("own.db", line)].map(|(name, contents)| DatabaseFile {
+        name,
+        contents: contents.as_bytes(),
+    });
+    let account = compile(&files, &mut ImageBuilder::new())?;
+    let own = account.files.iter().find(|file| file.file == "own.db");
+    Ok(own.unwrap().lines[0])
+}
+
+#[test]
+fn a_basic_line_is_ignored_by_its_name_and_by_the_digest_of_the_whole_line_before_its_body_is_read()
+{
+    for line in ["Own.A=41424344", "Own.A=4142zz", "Own.A==41424344"] {
+        for ignored in ["Own.A\n".to_owned(), format!("Own.A:{}\n", digest(line))] {
+            assert_eq!(
+                basic_outcome(&ignored, line).unwrap(),
+                LineOutcome::Ignored,
+                "{line} {ignored}"
+            );
+        }
+    }
+    let by_the_name = format!("Own.A:{}\n", digest("Own.A"));
+    assert_eq!(
+        basic_outcome(&by_the_name, "Own.A=41424344").unwrap(),
+        LineOutcome::Compiled
+    );
+}
+
+#[test]
+fn a_basic_line_may_be_8190_characters_long() {
+    let line = |digits: usize| format!("Own.Name={}", "41".repeat(digits / 2));
+    let longest = format!("{}{}", "N", line(8180));
+    assert_eq!(longest.len(), 8190);
+    assert_eq!(
+        basic_outcome("# none\n", &longest).unwrap(),
+        LineOutcome::Compiled
+    );
+    assert!(matches!(
+        basic_outcome("# none\n", &format!("N{longest}")),
+        Err(DatabaseError::MalformedExtendedLine {
+            reason: MalformedExtendedLine::TooLong,
+            ..
+        })
+    ));
 }

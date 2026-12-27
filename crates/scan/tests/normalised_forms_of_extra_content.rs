@@ -32,6 +32,7 @@ fn scanned_within(content: &str, most_extra_bytes_held: u64, limits: &Limits) ->
     let mut builder = test_container_image_builder().unwrap();
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: 128 * 1024,
+        of_texts_found_to_be_pages: false,
     });
     builder.add_type_magic(MagicTable::Files, 0, b"<html>", ObjectKind::Html);
     describe(&mut builder, ObjectKind::Html, None);

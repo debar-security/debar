@@ -49,6 +49,12 @@ Which objects a scan finds inside a file, or makes of it again as another kind, 
 
 - A logical signature whose container is a kind is reported on an object held by an object of that kind, and not on the top-level file.
 
+## An Intermediates Condition Is Tested Against The Kinds Holding The Object
+
+- A logical signature whose `Intermediates` names kinds joined by `>` is reported on an object held by an object of the last kind, itself held by one of the kind before, and so on outwards.
+- `CL_TYPE_ANY` among them asks only for one level more, and the kind before it is tested against the same object: `CL_TYPE_ZIP>CL_TYPE_ANY` holds for what a ZIP holds directly.
+- There are at least as many levels above what is matched as the condition names. A view, such as a page without its tags or a text's normalised text, is itself a level below its file, so `CL_TYPE_ANY` holds in the views of a page scanned on its own, and never for a top-level file's own bytes.
+
 ## A False-Positive Hash Of An Object Inside Another Trusts Only That Object
 
 - A detection on an object whose hash a false-positive list holds is not reported; the detections on the file holding it still are.
