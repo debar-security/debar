@@ -738,6 +738,7 @@ impl<'m> Image<'m> {
     ) -> Result<ControlFlow<()>, ImageError> {
         for purpose in [
             HashPurpose::ExecutableSectionDetection,
+            HashPurpose::ExecutableImportDetection,
             HashPurpose::WholeObjectDetection,
         ] {
             for key in PartitionKey::all_with(purpose) {
@@ -762,7 +763,9 @@ impl<'m> Image<'m> {
                 category: Category::Malware,
                 ..key
             }),
-            HashPurpose::ExecutableSectionDetection | HashPurpose::WholeObjectTrust => None,
+            HashPurpose::ExecutableSectionDetection
+            | HashPurpose::ExecutableImportDetection
+            | HashPurpose::WholeObjectTrust => None,
         };
         for entry in partition.entries() {
             let (size, digest) = entry.map_err(malformed)?;

@@ -25,6 +25,9 @@ mod iso_9660_image;
 mod lzfse_stream;
 #[path = "../../../acceptance/src/cabinet/mszip_frames.rs"]
 mod mszip_frames;
+#[path = "../../../acceptance/src/nullsoft_installers.rs"]
+#[allow(dead_code)]
+mod nullsoft_installers;
 #[path = "../../../acceptance/src/prefix_code_lengths.rs"]
 #[allow(dead_code)]
 mod prefix_code_lengths;
@@ -2971,6 +2974,67 @@ fn every_partition_of_a_run_of_a() -> ExpressionTree {
     ])
 }
 
+fn a_search_past_its_bounds_with_the_steps_it_spares_ends_soon(requirement: &str) {
+    let one_or_more = |repeats| repeated(1, byte(repeats));
+    let image = backtracking_image(ExpressionTree::Concat(vec![
+        one_or_more(b'a'),
+        one_or_more(b' '),
+        byte(b'='),
+        one_or_more(b' '),
+        byte(b'"'),
+    ]));
+    let (letters, spaces) = (vec![b'a'; 145_000], vec![b' '; 145_000]);
+    assert_cut_by(
+        &backtracked(
+            &image,
+            &marked(&[&letters, &spaces, b"=", &spaces, b";\""]),
+            &[],
+        ),
+        Limit::RegularExpressionSteps,
+        requirement,
+        "145,000 letters and twice as many spaces, looked through again from every letter",
+    );
+}
+
+fn a_run_that_what_follows_cannot_begin_with_takes_no_steps(requirement: &str) {
+    let spaces_then_a_doubled_letter = ExpressionTree::Concat(vec![
+        byte(b':'),
+        repeated(0, byte(b' ')),
+        captured(byte(b'a')),
+        ExpressionTree::Backreference {
+            group: 1,
+            caseless: false,
+        },
+    ]);
+    let image = backtracking_image(spaces_then_a_doubled_letter);
+    let spaces = vec![b' '; 200_000];
+    assert_detected_and_complete(
+        &backtracked(
+            &image,
+            &marked(&[b":", &spaces, b"b :", &spaces, b"aa"]),
+            &[],
+        ),
+        requirement,
+        "a match behind a long run",
+    );
+}
+
+fn a_search_without_the_byte_every_match_needs_names_no_bound(image: &[u8], requirement: &str) {
+    let without_the_needed_byte = marked(&[&[b'a'; 18], b"c aa"]);
+    for tightened in [
+        Vec::new(),
+        vec![("limits.regular-expression-choices", "4".to_owned())],
+        vec![("limits.regular-expression-stack", "4".to_owned())],
+    ] {
+        let nothing_to_find = backtracked(image, &without_the_needed_byte, &tightened);
+        assert!(
+            !nothing_to_find.found && nothing_to_find.limits.is_empty() && nothing_to_find.complete,
+            "{requirement}: {tightened:?}: without the byte every match needs, no limit is named: {:?}",
+            nothing_to_find.limits
+        );
+    }
+}
+
 #[test]
 fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expression_takes_from_one_position()
  {
@@ -3014,6 +3078,9 @@ fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expre
     trials_that_take_no_step_stop_at_the_instructions_the_steps_allow(REQUIREMENT);
     the_other_endings_with_no_step_bound(REQUIREMENT);
     a_bound_reached_before_the_scan_time_is_named_with_it(REQUIREMENT);
+    a_run_that_what_follows_cannot_begin_with_takes_no_steps(REQUIREMENT);
+    a_search_past_its_bounds_with_the_steps_it_spares_ends_soon(REQUIREMENT);
+    a_search_without_the_byte_every_match_needs_names_no_bound(&image, REQUIREMENT);
     let matched_before_the_bound = every_match_image(every_partition_of_a_run_of_a());
     let two_then_a_run_then_one = marked(&[b" aab aab ", &[b'a'; 18], b"c aab"]);
     let (found, limits, completion) =
@@ -3623,7 +3690,7 @@ fn a_bound_reached_before_the_scan_time_is_named_with_it(requirement: &str) {
     let after_the_mark = backreference_across_pages_contents();
     let path = file_holding(
         "regular-expression-steps-and-scan-time",
-        &marked(&[&[b'a'; 18], b"c", &after_the_mark[MARK.len()..]]),
+        &marked(&[&[b'a'; 18], b"c", &after_the_mark[MARK.len()..], b" b"]),
     );
     let paged = whole_object_bytes(Some("0B"));
     let whole = scanned_whole(&image, &path, &paged);
@@ -5279,6 +5346,170 @@ fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compa
             settings_file: None,
             environment: Vec::new(),
             command_line: vec![("limits.icon-group-entries".to_owned(), refused.to_owned())],
+        });
+        assert!(given.is_err(), "{REQUIREMENT}: {refused}");
+    }
+}
+
+const IMPORTING_SECTION_AT: usize = 0x200;
+const NAMED_FUNCTION_AT: usize = IMPORTING_SECTION_AT + 0x50;
+
+fn program_importing_named_functions(functions: usize) -> Vec<u8> {
+    const SECTION_AT: usize = IMPORTING_SECTION_AT;
+    const LIBRARY_AT: usize = 0x40;
+    const FUNCTION_AT: usize = NAMED_FUNCTION_AT - IMPORTING_SECTION_AT;
+    const LIST_AT: usize = 0x60;
+    let section = (LIST_AT + 4 * (functions + 1) + 0x200).next_multiple_of(0x200);
+    let address = |offset: usize| u32::try_from(0x1000 + offset).unwrap();
+    let mut program = vec![0u8; SECTION_AT + section];
+    let mut put = |at: usize, field: &[u8]| {
+        program[at..at + field.len()].copy_from_slice(field);
+    };
+    put(0, b"MZ\x90");
+    put(0x3c, &0x80u32.to_le_bytes());
+    put(0x80, b"PE\0\0");
+    put(0x86, &1u16.to_le_bytes());
+    put(0x94, &0xe0u16.to_le_bytes());
+    put(0x98, &0x10bu16.to_le_bytes());
+    let section_length = u32::try_from(section).unwrap();
+    for (at, field) in [
+        (0x98 + 16, address(0)),
+        (0x98 + 32, 0x1000),
+        (0x98 + 36, 0x200),
+        (0x98 + 60, 0x200),
+        (0x98 + 92, 16),
+        (0x98 + 104, address(0)),
+        (0x98 + 108, 40),
+        (0x178 + 8, section_length),
+        (0x178 + 12, address(0)),
+        (0x178 + 16, section_length),
+        (0x178 + 20, 0x200),
+        (SECTION_AT + 12, address(LIBRARY_AT)),
+        (SECTION_AT + 16, address(LIST_AT)),
+    ] {
+        put(at, &field.to_le_bytes());
+    }
+    put(SECTION_AT + LIBRARY_AT, b"a.dll");
+    put(SECTION_AT + FUNCTION_AT + 2, b"f");
+    for index in 0..functions {
+        put(
+            SECTION_AT + LIST_AT + 4 * index,
+            &address(FUNCTION_AT).to_le_bytes(),
+        );
+    }
+    program
+}
+
+const LISTED_IMPORTS: &str = "Test.Imports";
+
+fn image_listing_the_imports_of(functions: usize) -> Vec<u8> {
+    let text = vec!["a.f"; functions].join(",");
+    let mut builder = builder_typing(b"MZ", ObjectKind::WindowsExecutable);
+    builder.describe_object_kind(
+        ObjectKind::WindowsExecutable,
+        KindDescription {
+            format_name: "WindowsExecutable".to_owned(),
+            groups: vec![RAW],
+            recognition: RecognitionRank::default(),
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: false,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: None,
+            executable: true,
+        },
+    );
+    builder.set_engine_features(&[EngineFeature::ExecutableImportHashes]);
+    let need = DigestNeed {
+        md5: true,
+        ..DigestNeed::default()
+    };
+    builder
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::ExecutableImportDetection,
+            category: Category::Malware,
+            size: HashedSize::Exactly(u32::try_from(text.len()).unwrap()),
+            digest: Digest::Md5(ObjectDigests::of(text.as_bytes(), need).md5.unwrap()),
+            name: LISTED_IMPORTS,
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    builder
+        .add_logical_signature(&LogicalSignature {
+            outcome: LogicalOutcome::Detection,
+            group: RAW,
+            category: Category::Malware,
+            name: "Test.Elsewhere",
+            indicator: Indicator::Strong,
+            expression: &leaf(0),
+            subsignatures: &[content(b"a.dll")],
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap();
+    builder.finish().unwrap()
+}
+
+#[test]
+fn limits_executable_imports_bounds_the_functions_read_from_a_windows_programs_import_table() {
+    const REQUIREMENT: &str =
+        "limits.executable-imports Bounds The Functions Read From A Windows Program's Import Table";
+    let scanned_program = |functions: usize, program: &[u8], given: &[(&str, String)]| {
+        let image = image_listing_the_imports_of(functions);
+        let report = scan(
+            &Image::open(&image).unwrap(),
+            &Held(program),
+            &settings(given),
+            &mut Unobserved,
+        );
+        let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+        let found: Vec<String> = report
+            .reported
+            .into_iter()
+            .map(|found| found.name)
+            .collect();
+        (found, limits)
+    };
+    let scanned = |functions: usize, given: &[(&str, String)]| {
+        let program = program_importing_named_functions(functions);
+        scanned_program(functions, &program, given)
+    };
+    let most = |most: &str| ("limits.executable-imports", most.to_owned());
+    let both = || vec!["Test.Elsewhere".to_owned(), LISTED_IMPORTS.to_owned()];
+    let elsewhere = || vec!["Test.Elsewhere".to_owned()];
+
+    assert_eq!(scanned(3, &[most("3")]), (both(), vec![]), "{REQUIREMENT}");
+    assert_eq!(
+        scanned(3, &[most("2")]),
+        (elsewhere(), vec![Limit::ExecutableImports]),
+        "{REQUIREMENT}"
+    );
+    let whole = program_importing_named_functions(3);
+    let names_too_near_the_end = &whole[..NAMED_FUNCTION_AT + 257];
+    for (allowed, limits) in [("3", vec![]), ("2", vec![Limit::ExecutableImports])] {
+        assert_eq!(
+            scanned_program(3, names_too_near_the_end, &[most(allowed)]),
+            (elsewhere(), limits),
+            "{REQUIREMENT}: names left out"
+        );
+    }
+    assert_eq!(
+        scanned(100_000, &[]),
+        (both(), vec![]),
+        "{REQUIREMENT}: at the default"
+    );
+    assert_eq!(
+        scanned(100_000, &[("limits.scan-work", "40ms".to_owned())]),
+        (elsewhere(), vec![Limit::ScanTime]),
+        "{REQUIREMENT}: past the scan work limit"
+    );
+
+    for refused in ["unbounded", "0"] {
+        let given = EffectiveSettings::from_given(&GivenSettings {
+            settings_file: None,
+            environment: Vec::new(),
+            command_line: vec![("limits.executable-imports".to_owned(), refused.to_owned())],
         });
         assert!(given.is_err(), "{REQUIREMENT}: {refused}");
     }

@@ -122,6 +122,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "indicator_documents"
+path = "../crates/clamav-signatures/fuzz_targets/indicator_documents.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "file_types"
 path = "../crates/clamav-signatures/fuzz_targets/file_types.rs"
 test = false
@@ -229,6 +236,13 @@ bench = false
 [[bin]]
 name = "excel_macro_sheets"
 path = "../crates/formats/fuzz_targets/excel_macro_sheets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nullsoft_installers"
+path = "../crates/formats/fuzz_targets/nullsoft_installers.rs"
 test = false
 doc = false
 bench = false
@@ -425,6 +439,13 @@ bench = false
 [[bin]]
 name = "executable_layouts"
 path = "../crates/formats/fuzz_targets/executable_layouts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_tables"
+path = "../crates/formats/fuzz_targets/import_tables.rs"
 test = false
 doc = false
 bench = false

@@ -395,6 +395,7 @@ fn noted(sighting: &Sighting) -> Noted {
         | Sight::Hashed(_)
         | Sight::TrustTested(_)
         | Sight::SectionHashed { .. }
+        | Sight::ImportsHashed { .. }
         | Sight::Fact(_)
         | Sight::Entry(_) => Noted::Other,
     }
@@ -455,6 +456,7 @@ fn as_sighted(sighting: &Sighting) -> Sighted {
             Sight::Matched { .. } => Seen::Matched,
             Sight::Hashed(_) | Sight::TrustTested(_) => Seen::Hashed,
             Sight::SectionHashed { .. } => Seen::SectionHashed,
+            Sight::ImportsHashed { .. } => Seen::ImportsHashed,
             Sight::Alert { .. } => Seen::Alert,
             Sight::Fact(Fact::Script(_)) => Seen::ScriptFact,
             Sight::Fact(_) => Seen::OtherFact,
@@ -481,6 +483,7 @@ fn report_differs_only_by(
             | Sight::Hashed(_)
             | Sight::TrustTested(_)
             | Sight::SectionHashed { .. }
+            | Sight::ImportsHashed { .. }
             | Sight::Entry(_)
             | Sight::Fact(_) => {}
         }

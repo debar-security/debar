@@ -26,9 +26,14 @@ The type a scan reports for a file, from the file-type databases loaded with the
 - A ZIP, RAR, 7z or cabinet archive before the mark, ending or starting beside it, or after it is scanned as it is in the same file without the mark.
 - Marks count in the order they start, wherever in them they are recognised, and those that start at one byte in the order the databases list them. So an archive is scanned beside a mark that starts at the byte before its own mark or at the byte after, and beside one listed after it that starts at the same byte.
 
-## A File Typed As Never Scanned Has No Detection
+## A File Typed As Never Scanned Is Matched As Data
 
-- A file the database types as never scanned is reported with that type and no detection, even when a signature matches its bytes or hash.
+- A file the database types as never scanned, such as an MP3 or Ogg recording or an SQLite database, is reported with that type, and is detected as other data is: by its hash, by the signatures for files of any type, pattern and logical alike, and by those for data of no other type. So is such a file inside another, by the signatures for what lies in that type of file too, one inside extra content, and one typed so by a pattern after its start.
+- The signatures for one type of file, such as those for Windows programs, are not matched against it. So a web page or a script typed so is matched as data only.
+- A mark after its start that would type text or other data as a web page, a script or a document changes nothing. An archive or disk image behind it is looked for as `specs/content-behind-an-end.lazyspec.md` says.
+- Where one detection is asked for, a detection in such a file's own bytes is reported only when nothing else in the scanned file gives a detection or an alert.
+- Matching it counts against `limits.extra-content-objects` and `limits.extra-content-work`, which are named when they leave it out, never against `limits.scan-work`, and takes nothing of `memory.extra-content`.
+- One the databases list as a false positive has no detection, nor has one inside an archive they list as one.
 
 ## Files Are Typed By The Signature Format's Default Types When No Database Lists A File Magic
 

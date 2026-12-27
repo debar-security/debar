@@ -7,18 +7,20 @@ use debar_clamav_update_rules::{
     DetachedSignatureFileTooLong, detached_signature_beside, is_a_detached_signature_file,
 };
 use debar_image::{
-    BuildError, Category, CertificateRule, ContainerSignature, DatabaseRecord, EngineFeature,
-    HashEntryId, HashPurpose, HashSignature, IconGroups, ImageBuilder, LogicalOutcome,
+    BuildError, Category, ContainerSignature, DatabaseRecord, EngineFeature, HashEntryId,
+    HashPurpose, HashSignature, HashedSize, IconGroups, ImageBuilder, LogicalOutcome,
     LogicalSignature, MagicTable, ObjectKind, PartMemory, Pattern, PatternElement, PatternOutcome,
     PatternSignature, Placement, ProgramKind, ProgramProofBounds, ReportWindows,
     SecondsSinceTheEpoch, SignatureGroup, SignatureProgram, Subsignature, SwitchedOffByALine,
-    TextNormalisation, TypeFinding, UnwantedCategory, UrlRule,
+    TextNormalisation, TypeFinding, UnwantedCategory,
 };
 
-use crate::account::{Account, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness};
+use crate::account::{
+    Account, DamagedDocument, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness,
+};
 use crate::archive_entry_lines::{self, MalformedArchiveEntryLine};
 use crate::certificate_lines::{
-    CertificateFile, MalformedCertificateLine, ReadCertificateLine, repeats_a_stored_rule,
+    CertificateFile, CertificateRulesInForce, MalformedCertificateLine, ReadCertificateLine,
 };
 use crate::container::{self, ContainerError, ContainerKind, Member};
 use crate::container_lines::{self, MalformedContainerLine, ReadContainerLine};
@@ -34,8 +36,10 @@ use crate::hash_duplicates::entries_not_reported;
 use crate::hash_lines::{FieldOrder, HashFile, MalformedLine, ReadLine, read_line};
 use crate::icon_lines::{self, MalformedIconLine, ReadIconLine};
 use crate::ignore_list::IgnoreList;
+use crate::indicator_documents::{is_space_in_c, read_document};
 use crate::line_text::{lines, without_line_ending};
 use crate::logical_lines::{self, LogicalLine, MalformedLogicalLine, ReadLogicalLine};
+use crate::name_classes::indicator_named;
 use crate::program_inertness::{self, DatabaseProofSteps};
 use crate::program_lowering::{self, Lowering};
 use crate::program_text::{
@@ -46,9 +50,7 @@ use crate::type_names::{
     GENERIC_GROUP, GROUPS_MATCHED_AGAINST_NORMALISED_TEXT, KINDS_FOUND_BEYOND_THE_REFERENCE,
     TEXT_TARGET_GROUP, TYPE_RECOGNITION_GROUP, describe_object_kinds,
 };
-use crate::url_lines::{
-    self, MalformedUrlLine, ReadUrlLine, UrlFile, shadowed_by_an_allowed_digest,
-};
+use crate::url_lines::{self, MalformedUrlLine, ReadUrlLine, UrlFile, UrlRulesInForce};
 
 const DEFAULT_FILE_TYPES: &str = "the signature format's default file types";
 const UNOFFICIAL_SUFFIX: &str = ".UNOFFICIAL";
@@ -283,6 +285,7 @@ enum FileKind {
     Logical(Category),
     ContainerSignatures,
     ArchiveEntries(ObjectKind),
+    Indicators,
     NotYetCompiled(&'static str),
 }
 
@@ -290,6 +293,8 @@ const SECTION_HASHES: [&str; 2] = [
     "executable section hashes",
     "executable section hashes, potentially unwanted",
 ];
+
+const IMPORT_HASHES: &str = "import table hashes";
 
 const fn hashes(purpose: HashPurpose, category: Category, field_order: FieldOrder) -> FileKind {
     FileKind::Hashes(HashFile {
@@ -318,6 +323,11 @@ const SECTION_UNWANTED: FileKind = hashes(
     HashPurpose::ExecutableSectionDetection,
     Category::PotentiallyUnwanted,
     FieldOrder::SizeHashName,
+);
+const IMPORTS: FileKind = hashes(
+    HashPurpose::ExecutableImportDetection,
+    Category::Malware,
+    FieldOrder::HashSizeName,
 );
 const TRUST: FileKind = hashes(
     HashPurpose::WholeObjectTrust,
@@ -350,8 +360,8 @@ const FILE_KINDS: [(&str, FileKind); 38] = [
     ("ftm", FileKind::FileTypes),
     ("gdb", FileKind::UrlRules(UrlFile::Monitored)),
     ("idb", FileKind::Icons),
-    ("imp", FileKind::NotYetCompiled("import table hashes")),
-    ("ioc", FileKind::NotYetCompiled("indicators of compromise")),
+    ("imp", IMPORTS),
+    ("ioc", FileKind::Indicators),
     ("ldb", FileKind::Logical(Category::Malware)),
     ("ldu", FileKind::Logical(Category::PotentiallyUnwanted)),
     ("ndb", FileKind::Extended(Category::Malware)),
@@ -368,6 +378,9 @@ const FILE_KINDS: [(&str, FileKind); 38] = [
 
 const NOT_SIGNATURES: &str = "not signatures";
 const YARA_RULES: &str = "YARA rules";
+const INDICATORS_IN_ANOTHER_ENCODING: &str =
+    "indicators of compromise in an encoding Debar does not read";
+const CHARACTERS_A_NAME_REPLACES: [char; 10] = ['\\', '/', '?', '%', '*', ':', '|', '"', '<', '>'];
 const LINE_COMMENT: &[u8] = b"//";
 const BLOCK_COMMENT: &[u8] = b"/*";
 const BLOCK_COMMENT_END: &[u8] = b"*/";
@@ -404,6 +417,7 @@ fn kind_description(kind: FileKind) -> &'static str {
             (HashPurpose::ExecutableSectionDetection, Category::PotentiallyUnwanted) => {
                 SECTION_HASHES[1]
             }
+            (HashPurpose::ExecutableImportDetection, _) => IMPORT_HASHES,
             (HashPurpose::WholeObjectTrust, _) => "false-positive hashes",
         },
         FileKind::Basic => "basic signatures",
@@ -421,6 +435,7 @@ fn kind_description(kind: FileKind) -> &'static str {
         }
         FileKind::ContainerSignatures => "container signatures",
         FileKind::ArchiveEntries(_) => "archive entry signatures",
+        FileKind::Indicators => "indicators of compromise",
         FileKind::NotYetCompiled(holds) => holds,
     }
 }
@@ -482,25 +497,7 @@ pub fn compile_within(
         (load_priority(left.name, *left_kind), left.name)
             .cmp(&(load_priority(right.name, *right_kind), right.name))
     });
-    let mut loader = Loader {
-        image,
-        ignored: IgnoreList::default(),
-        pages: PagesMatched::AsTheSwitchesSay,
-        account,
-        longest_parts: BTreeMap::new(),
-        hash_lines: Vec::new(),
-        lines_needing_a_feature: Vec::new(),
-        switch_lines: BTreeMap::new(),
-        magic: Vec::new(),
-        switches: EngineSwitches::default(),
-        certificate_rules: Vec::new(),
-        icon_groups: None,
-        url_rules: Vec::new(),
-        startup_program_loaded: false,
-        proof_steps: BTreeMap::new(),
-        proof_bounds,
-        dates,
-    };
+    let mut loader = Loader::new(image, account, proof_bounds, dates);
     for (file, kind) in databases {
         match kind {
             FileKind::Container(container_kind) => {
@@ -583,9 +580,9 @@ struct Loader<'i> {
     switch_lines: BTreeMap<SwitchModule, SwitchLine>,
     magic: Vec<file_type_lines::MagicLine>,
     switches: EngineSwitches,
-    certificate_rules: Vec<CertificateRule>,
+    certificate_rules: CertificateRulesInForce,
     icon_groups: Option<IconGroups>,
-    url_rules: Vec<UrlRule>,
+    url_rules: UrlRulesInForce,
     startup_program_loaded: bool,
     proof_steps: BTreeMap<String, DatabaseProofSteps>,
     proof_bounds: ProgramProofBounds,
@@ -610,7 +607,34 @@ struct LinePlace {
     line: usize,
 }
 
-impl Loader<'_> {
+impl<'i> Loader<'i> {
+    fn new(
+        image: &'i mut ImageBuilder,
+        account: Account,
+        proof_bounds: ProgramProofBounds,
+        dates: CertificateDatesRule,
+    ) -> Self {
+        Self {
+            image,
+            ignored: IgnoreList::default(),
+            pages: PagesMatched::AsTheSwitchesSay,
+            account,
+            longest_parts: BTreeMap::new(),
+            hash_lines: Vec::new(),
+            lines_needing_a_feature: Vec::new(),
+            switch_lines: BTreeMap::new(),
+            magic: Vec::new(),
+            switches: EngineSwitches::default(),
+            certificate_rules: CertificateRulesInForce::default(),
+            icon_groups: None,
+            url_rules: UrlRulesInForce::default(),
+            startup_program_loaded: false,
+            proof_steps: BTreeMap::new(),
+            proof_bounds,
+            dates,
+        }
+    }
+
     fn finish(mut self) -> Result<Account, DatabaseError> {
         self.withdraw_unreported_duplicates()?;
         self.use_the_default_file_types_unless_a_file_magic_is_listed()?;
@@ -670,18 +694,19 @@ impl Loader<'_> {
         self.account_for_what_is_switched_off(&enabled);
         self.image
             .record_switched_off(self.account.switched_off.clone());
-        for rule in self.certificate_rules.drain(..).rev() {
+        for rule in self.certificate_rules.into_rules().into_iter().rev() {
             self.image.add_certificate_rule(rule);
         }
         if let Some(groups) = self.icon_groups.take() {
             self.image.set_icon_groups(groups);
         }
-        if !self.url_rules.is_empty() {
+        let url_rules = self.url_rules.into_rules();
+        if !url_rules.is_empty() {
             self.image
                 .set_top_level_domains(&top_level_domains())
                 .map_err(DatabaseError::Image)?;
         }
-        for rule in self.url_rules.drain(..) {
+        for rule in url_rules {
             self.image.add_url_rule(rule);
         }
         self.image
@@ -693,13 +718,6 @@ impl Loader<'_> {
         let mut withdrawn: Vec<HashEntryId> = Vec::new();
         for bucket in self.image.hash_buckets_with_repeated_keys() {
             withdrawn.extend(entries_not_reported(&bucket));
-        }
-        for (bucket, unwanted) in self.image.hash_buckets_shared_with_unwanted() {
-            withdrawn.extend(
-                entries_not_reported(&bucket)
-                    .into_iter()
-                    .filter(|id| unwanted.contains(id)),
-            );
         }
         withdrawn.sort();
         withdrawn.dedup();
@@ -823,6 +841,7 @@ impl Loader<'_> {
             FileKind::Icons => self.load_icons(source, kind, contents),
             FileKind::UrlRules(url_file) => self.load_url_rules(source, url_file, kind, contents),
             FileKind::Programs => self.load_program(source, kind, contents),
+            FileKind::Indicators => self.load_indicators(source, kind, contents),
             FileKind::NotYetCompiled(YARA_RULES) if holds_only_comments(contents) => {
                 self.account_every_line(source, Some(kind), contents, LineOutcome::Comment);
                 Ok(())
@@ -894,6 +913,72 @@ impl Loader<'_> {
                     self.hash_lines.push(LinePlace { file, line: index });
                     LineOutcome::Compiled
                 }
+            });
+        }
+        self.record(source, Some(kind), outcomes);
+        Ok(())
+    }
+
+    fn load_indicators(
+        &mut self,
+        source: &Source<'_>,
+        kind: FileKind,
+        contents: &[u8],
+    ) -> Result<(), DatabaseError> {
+        let Ok(document) = read_document(contents) else {
+            let holds = FileKind::NotYetCompiled(INDICATORS_IN_ANOTHER_ENCODING);
+            self.account_every_line(source, Some(holds), contents, LineOutcome::NotYetCompiled);
+            return Ok(());
+        };
+        let file = self.account.files.len();
+        let named = name_of_a_document(source.member.unwrap_or(source.file));
+        let suffix = if source.official {
+            ""
+        } else {
+            UNOFFICIAL_SUFFIX
+        };
+        for (line, hash) in document.contents.iter().enumerate().rev() {
+            let Some(hash) = hash else {
+                continue;
+            };
+            let name = format!("{named}.{}{suffix}", hash.written);
+            let id = self
+                .image
+                .add_hash_signature(&HashSignature {
+                    purpose: HashPurpose::WholeObjectDetection,
+                    category: Category::Malware,
+                    size: HashedSize::Any,
+                    digest: hash.digest,
+                    name: &name,
+                    indicator: indicator_named(&name),
+                })
+                .map_err(DatabaseError::Image)?;
+            if usize::try_from(id.0).ok() != Some(self.hash_lines.len()) {
+                return Err(DatabaseError::Image(BuildError::TooManySignatures));
+            }
+            self.hash_lines.push(LinePlace { file, line });
+        }
+        let mut outcomes: Vec<LineOutcome> = document
+            .contents
+            .iter()
+            .map(|hash| match hash {
+                Some(_) => LineOutcome::Compiled,
+                None => LineOutcome::NotLoaded,
+            })
+            .collect();
+        if !outcomes.contains(&LineOutcome::Compiled) {
+            self.account.without_a_hash.push(match source.member {
+                Some(member) => format!("{}, member {member}", source.file),
+                None => source.file_name(),
+            });
+        }
+        if let Some(unread) = document.unread {
+            outcomes.extend(std::iter::repeat_n(LineOutcome::PastDamage, unread.lines));
+            self.account.damaged.push(DamagedDocument {
+                file: source.file_name(),
+                member: source.member_name(),
+                line: unread.from_line,
+                damage: unread.damage,
             });
         }
         self.record(source, Some(kind), outcomes);
@@ -1319,9 +1404,15 @@ impl Loader<'_> {
                 })
             })
             .collect();
-        if !enabled.contains(&EngineFeature::ExecutableSectionHashes) {
+        for (feature, kinds) in [
+            (EngineFeature::ExecutableSectionHashes, &SECTION_HASHES[..]),
+            (EngineFeature::ExecutableImportHashes, &[IMPORT_HASHES][..]),
+        ] {
+            if enabled.contains(&feature) {
+                continue;
+            }
             for file in &mut self.account.files {
-                if SECTION_HASHES.contains(&file.kind) {
+                if kinds.contains(&file.kind) {
                     for line in &mut file.lines {
                         if *line == LineOutcome::Compiled {
                             *line = LineOutcome::SwitchedOff;
@@ -1370,11 +1461,10 @@ impl Loader<'_> {
                     LineOutcome::OutsideFunctionalityLevel
                 }
                 ReadCertificateLine::Rule(rule) => {
-                    if repeats_a_stored_rule(&self.certificate_rules, &rule) {
-                        LineOutcome::ShadowedByDuplicate
-                    } else {
-                        self.certificate_rules.push(rule);
+                    if self.certificate_rules.add_unless_repeated(rule) {
                         LineOutcome::Compiled
+                    } else {
+                        LineOutcome::ShadowedByDuplicate
                     }
                 }
             });
@@ -1439,11 +1529,10 @@ impl Loader<'_> {
                 ReadUrlLine::Comment => LineOutcome::Comment,
                 ReadUrlLine::OutsideFunctionalityLevel => LineOutcome::OutsideFunctionalityLevel,
                 ReadUrlLine::Rule(rule) => {
-                    if shadowed_by_an_allowed_digest(&self.url_rules, &rule) {
-                        LineOutcome::ShadowedByDuplicate
-                    } else {
-                        self.url_rules.push(rule);
+                    if self.url_rules.add_unless_its_digest_is_allowed(rule) {
                         LineOutcome::Compiled
+                    } else {
+                        LineOutcome::ShadowedByDuplicate
                     }
                 }
             });
@@ -1690,6 +1779,13 @@ fn feature_needed_by(signature: &LogicalLine<'_>) -> Option<EngineFeature> {
     }
 }
 
+fn name_of_a_document(file: &str) -> String {
+    file.replace(
+        |character| is_space_in_c(character) || CHARACTERS_A_NAME_REPLACES.contains(&character),
+        "_",
+    )
+}
+
 const UNWANTED_PREFIX: &str = "PUA";
 const LONGEST_UNWANTED_CATEGORY: usize = 31;
 
@@ -1722,9 +1818,14 @@ fn member_kind(member: &Member) -> Option<FileKind> {
 
 #[cfg(test)]
 mod tests {
-    use debar_clamav_update_rules::DATABASE_EXTENSIONS;
+    #![allow(clippy::unwrap_used)]
 
-    use super::FILE_KINDS;
+    use debar_clamav_update_rules::DATABASE_EXTENSIONS;
+    use debar_image::{DigestAlgorithm, Image, PartitionKey};
+
+    use super::*;
+
+    const DIGEST: &str = "44d88612fea8a8f36de82e1278abb02f";
 
     #[test]
     fn the_update_rules_name_every_database_extension_this_part_compiles() {
@@ -1733,5 +1834,48 @@ mod tests {
         compiled.sort_unstable();
         named.sort_unstable();
         assert_eq!(compiled, named);
+    }
+
+    const DIGEST_BYTES: [u8; 16] = [
+        0x44, 0xd8, 0x86, 0x12, 0xfe, 0xa8, 0xa8, 0xf3, 0x6d, 0xe8, 0x2e, 0x12, 0x78, 0xab, 0xb0,
+        0x2f,
+    ];
+
+    #[test]
+    fn a_hash_of_a_document_in_a_publishers_container_is_named_without_unofficial() {
+        let document = format!(
+            "<ioc><Indicator><IndicatorItem><Content type='md5'>{DIGEST}</Content></IndicatorItem></Indicator></ioc>"
+        );
+        for (official, named) in [
+            (true, format!("daily.ioc.{DIGEST}")),
+            (false, format!("daily.ioc.{DIGEST}.UNOFFICIAL")),
+        ] {
+            let mut image = ImageBuilder::new();
+            let source = Source {
+                file: "daily.cvd",
+                member: Some("daily.ioc"),
+                official,
+                signed: official,
+            };
+            Loader::new(
+                &mut image,
+                Account::default(),
+                ProgramProofBounds::DEFAULT,
+                CertificateDatesRule::NO_CERTIFICATE_IS_VALID,
+            )
+            .load_indicators(&source, FileKind::Indicators, document.as_bytes())
+            .unwrap();
+            let bytes = image.finish().unwrap();
+            let image = Image::open(&bytes).unwrap();
+            let hashes = image
+                .hash_partition(PartitionKey {
+                    purpose: HashPurpose::WholeObjectDetection,
+                    category: Category::Malware,
+                    algorithm: DigestAlgorithm::Md5,
+                })
+                .unwrap();
+            let name = hashes.lookup_any_size(&DIGEST_BYTES).unwrap().unwrap();
+            assert_eq!(image.signature_name(name).unwrap().text, named);
+        }
     }
 }

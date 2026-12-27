@@ -1482,7 +1482,7 @@ fn a_group_cut_short_by_a_backtracking_bound_is_matched_again_as_a_fresh_scan_ma
             group: 1,
             item: Box::new(word_run()),
         },
-        ExpressionTree::literal(b"="),
+        ExpressionTree::literal(b"a="),
         ExpressionTree::Backreference {
             group: 1,
             caseless: false,
@@ -1493,7 +1493,7 @@ fn a_group_cut_short_by_a_backtracking_bound_is_matched_again_as_a_fresh_scan_ma
         None,
     );
     let image = Image::open(&image).unwrap();
-    let object = b"MARK aaaa=aa;";
+    let object = b"MARK aaaaa=aa;";
     let cut_short = outcomes_reusing(&image, object, Some(1), &MatchedGroups::default());
     assert_eq!(
         found_and_bounds_named(&cut_short),
