@@ -9,13 +9,14 @@ use debar_clamav_update_rules::{
 use debar_image::{
     BuildError, Category, CertificateRule, ContainerSignature, DatabaseRecord, EngineFeature,
     HashEntryId, HashPurpose, HashSignature, IconGroups, ImageBuilder, LogicalOutcome,
-    LogicalSignature, MagicTable, PartMemory, Pattern, PatternElement, PatternOutcome,
+    LogicalSignature, MagicTable, ObjectKind, PartMemory, Pattern, PatternElement, PatternOutcome,
     PatternSignature, Placement, ProgramKind, ProgramProofBounds, ReportWindows,
     SecondsSinceTheEpoch, SignatureGroup, SignatureProgram, Subsignature, SwitchedOffByALine,
     TextNormalisation, TypeFinding, UnwantedCategory, UrlRule,
 };
 
 use crate::account::{Account, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness};
+use crate::archive_entry_lines::{self, MalformedArchiveEntryLine};
 use crate::certificate_lines::{
     CertificateFile, MalformedCertificateLine, ReadCertificateLine, repeats_a_stored_rule,
 };
@@ -97,6 +98,12 @@ pub enum DatabaseError {
         member: Option<String>,
         line: usize,
         reason: MalformedContainerLine,
+    },
+    MalformedArchiveEntryLine {
+        file: String,
+        member: Option<String>,
+        line: usize,
+        reason: MalformedArchiveEntryLine,
     },
     EmptyHashFile {
         file: String,
@@ -189,6 +196,12 @@ impl fmt::Display for DatabaseError {
                 line,
                 reason,
             } => write!(formatter, "{} line {line}: {reason}", place(file, member)),
+            Self::MalformedArchiveEntryLine {
+                file,
+                member,
+                line,
+                reason,
+            } => write!(formatter, "{} line {line}: {reason}", place(file, member)),
             Self::EmptyHashFile { file, member } | Self::EmptyDatabaseFile { file, member } => {
                 write!(formatter, "{} is empty", place(file, member))
             }
@@ -261,10 +274,13 @@ enum FileKind {
     UrlRules(UrlFile),
     Programs,
     Hashes(HashFile),
+    Basic,
     Extended(Category),
+    ExtendedWithPagesAsWritten,
     FileTypes,
     Logical(Category),
     ContainerSignatures,
+    ArchiveEntries(ObjectKind),
     NotYetCompiled(&'static str),
 }
 
@@ -307,7 +323,7 @@ const TRUST: FileKind = hashes(
     FieldOrder::HashSizeName,
 );
 
-const FILE_KINDS: [(&str, FileKind); 37] = [
+const FILE_KINDS: [(&str, FileKind); 38] = [
     ("cvd", FileKind::Container(ContainerKind::HeaderSigned)),
     ("cld", FileKind::Container(ContainerKind::IndexSigned)),
     ("ign", FileKind::IgnoreList),
@@ -328,10 +344,7 @@ const FILE_KINDS: [(&str, FileKind); 37] = [
     ("cfg", FileKind::Switches),
     ("crb", FileKind::CertificateRules),
     ("cud", FileKind::Container(ContainerKind::Unsigned)),
-    (
-        "db",
-        FileKind::NotYetCompiled("signatures of the oldest form"),
-    ),
+    ("db", FileKind::Basic),
     ("ftm", FileKind::FileTypes),
     ("gdb", FileKind::UrlRules(UrlFile::Monitored)),
     ("idb", FileKind::Icons),
@@ -343,14 +356,14 @@ const FILE_KINDS: [(&str, FileKind); 37] = [
     ("ndu", FileKind::Extended(Category::PotentiallyUnwanted)),
     ("pdb", FileKind::UrlRules(UrlFile::Monitored)),
     ("pwdb", FileKind::NotYetCompiled("archive passwords")),
-    ("rmd", FileKind::NotYetCompiled(ARCHIVE_ENTRY_SIGNATURES)),
-    ("sdb", FileKind::NotYetCompiled("script signatures")),
+    ("rmd", FileKind::ArchiveEntries(ObjectKind::Rar)),
+    ("sdb", FileKind::ExtendedWithPagesAsWritten),
     ("wdb", FileKind::UrlRules(UrlFile::Allowed)),
     ("yar", FileKind::NotYetCompiled(YARA_RULES)),
     ("yara", FileKind::NotYetCompiled(YARA_RULES)),
+    ("zmd", FileKind::ArchiveEntries(ObjectKind::Zip)),
 ];
 
-const ARCHIVE_ENTRY_SIGNATURES: &str = "archive entry signatures of the oldest form";
 const NOT_SIGNATURES: &str = "not signatures";
 const YARA_RULES: &str = "YARA rules";
 const LINE_COMMENT: &[u8] = b"//";
@@ -365,11 +378,6 @@ fn kind_of(name: &str) -> Option<FileKind> {
         .iter()
         .find(|(known, _)| known.eq_ignore_ascii_case(extension))
         .map(|(_, kind)| *kind)
-        .or_else(|| {
-            extension
-                .eq_ignore_ascii_case("zmd")
-                .then_some(FileKind::NotYetCompiled(ARCHIVE_ENTRY_SIGNATURES))
-        })
 }
 
 fn kind_description(kind: FileKind) -> &'static str {
@@ -396,7 +404,11 @@ fn kind_description(kind: FileKind) -> &'static str {
             }
             (HashPurpose::WholeObjectTrust, _) => "false-positive hashes",
         },
+        FileKind::Basic => "basic signatures",
         FileKind::Extended(Category::Malware) => "extended signatures",
+        FileKind::ExtendedWithPagesAsWritten => {
+            "extended signatures, with web pages matched as written"
+        }
         FileKind::Extended(Category::PotentiallyUnwanted) => {
             "extended signatures, potentially unwanted"
         }
@@ -406,6 +418,7 @@ fn kind_description(kind: FileKind) -> &'static str {
             "logical signatures, potentially unwanted"
         }
         FileKind::ContainerSignatures => "container signatures",
+        FileKind::ArchiveEntries(_) => "archive entry signatures",
         FileKind::NotYetCompiled(holds) => holds,
     }
 }
@@ -470,6 +483,7 @@ pub fn compile_within(
     let mut loader = Loader {
         image,
         ignored: IgnoreList::default(),
+        pages: PagesMatched::AsTheSwitchesSay,
         account,
         longest_parts: BTreeMap::new(),
         hash_lines: Vec::new(),
@@ -559,6 +573,7 @@ impl<'a> Source<'a> {
 struct Loader<'i> {
     image: &'i mut ImageBuilder,
     ignored: IgnoreList,
+    pages: PagesMatched,
     account: Account,
     longest_parts: BTreeMap<SignatureGroup, u32>,
     hash_lines: Vec<LinePlace>,
@@ -573,6 +588,12 @@ struct Loader<'i> {
     proof_steps: BTreeMap<String, DatabaseProofSteps>,
     proof_bounds: ProgramProofBounds,
     dates: CertificateDatesRule,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PagesMatched {
+    AsTheSwitchesSay,
+    AsWrittenToo,
 }
 
 struct SwitchLine {
@@ -634,7 +655,8 @@ impl Loader<'_> {
             );
         }
         let enabled = self.switches.enabled_features();
-        describe_object_kinds(self.image, &enabled);
+        let pages_as_written = self.pages == PagesMatched::AsWrittenToo;
+        describe_object_kinds(self.image, &enabled, pages_as_written);
         self.image.set_text_normalisation(TextNormalisation {
             normalised_in_pieces_of: SCAN_WINDOW_LENGTH.saturating_add(
                 self.longest_parts
@@ -642,6 +664,7 @@ impl Loader<'_> {
                     .copied()
                     .unwrap_or(0),
             ),
+            of_texts_found_to_be_pages: pages_as_written,
         });
         name_engine_alerts(self.image).map_err(DatabaseError::Image)?;
         self.image.set_engine_features(&enabled);
@@ -771,10 +794,23 @@ impl Loader<'_> {
     ) -> Result<(), DatabaseError> {
         match kind {
             FileKind::Hashes(hash_file) => self.load_hashes(source, hash_file, kind, contents),
-            FileKind::Extended(category) => self.load_extended(source, category, kind, contents),
+            FileKind::Basic => {
+                self.load_extended(source, kind, contents, extended_lines::read_basic_line)
+            }
+            FileKind::Extended(category) => {
+                self.load_extended(source, kind, contents, |line, ignored| {
+                    extended_lines::read_line(category, line, ignored)
+                })
+            }
+            FileKind::ExtendedWithPagesAsWritten => {
+                self.load_with_pages_as_written(source, kind, contents)
+            }
             FileKind::FileTypes => self.load_file_types(source, kind, contents),
             FileKind::Logical(category) => self.load_logical(source, category, kind, contents),
             FileKind::ContainerSignatures => self.load_container_signatures(source, kind, contents),
+            FileKind::ArchiveEntries(archive) => {
+                self.load_archive_entry_signatures(source, archive, kind, contents)
+            }
             FileKind::IgnoreList => {
                 self.ignored.add_entries_from(contents);
                 self.account_every_line(source, Some(kind), contents, LineOutcome::NotASignature);
@@ -865,22 +901,25 @@ impl Loader<'_> {
     fn load_extended(
         &mut self,
         source: &Source<'_>,
-        category: Category,
         kind: FileKind,
         contents: &[u8],
+        read_line: impl for<'l> Fn(
+            &'l [u8],
+            &IgnoreList,
+        ) -> Result<ReadExtendedLine<'l>, MalformedExtendedLine>,
     ) -> Result<(), DatabaseError> {
         refuse_an_empty_file(source, contents)?;
         let mut outcomes = Vec::new();
         let mut unofficial_name = String::new();
         for (index, line) in lines(contents).enumerate() {
-            let read =
-                extended_lines::read_line(category, without_line_ending(line), &self.ignored)
-                    .map_err(|reason| DatabaseError::MalformedExtendedLine {
-                        file: source.file.to_owned(),
-                        member: source.member.map(str::to_owned),
-                        line: index.saturating_add(1),
-                        reason,
-                    })?;
+            let read = read_line(without_line_ending(line), &self.ignored).map_err(|reason| {
+                DatabaseError::MalformedExtendedLine {
+                    file: source.file.to_owned(),
+                    member: source.member.map(str::to_owned),
+                    line: index.saturating_add(1),
+                    reason,
+                }
+            })?;
             outcomes.push(match read {
                 ReadExtendedLine::Comment => LineOutcome::Comment,
                 ReadExtendedLine::Ignored => LineOutcome::Ignored,
@@ -888,6 +927,7 @@ impl Loader<'_> {
                     LineOutcome::OutsideFunctionalityLevel
                 }
                 ReadExtendedLine::TargetNotLoaded => LineOutcome::TargetNotLoaded,
+                ReadExtendedLine::BodyNotRead => LineOutcome::NotLoaded,
                 ReadExtendedLine::NeverReports(loaded) => {
                     self.lengthen(SignatureGroup(loaded.target), loaded.longest_part);
                     LineOutcome::NeverReports
@@ -1007,6 +1047,29 @@ impl Loader<'_> {
         Ok(())
     }
 
+    fn load_with_pages_as_written(
+        &mut self,
+        source: &Source<'_>,
+        kind: FileKind,
+        contents: &[u8],
+    ) -> Result<(), DatabaseError> {
+        self.load_extended(source, kind, contents, |line, ignored| {
+            extended_lines::read_line(Category::Malware, line, ignored)
+        })?;
+        let a_signature_loaded = self.account.files.last().is_some_and(|file| {
+            file.lines.iter().any(|line| {
+                matches!(
+                    line,
+                    LineOutcome::Compiled | LineOutcome::NeverReports | LineOutcome::NotYetCompiled
+                )
+            })
+        });
+        if a_signature_loaded {
+            self.pages = PagesMatched::AsWrittenToo;
+        }
+        Ok(())
+    }
+
     fn load_container_signatures(
         &mut self,
         source: &Source<'_>,
@@ -1015,50 +1078,80 @@ impl Loader<'_> {
     ) -> Result<(), DatabaseError> {
         refuse_an_empty_file(source, contents)?;
         let mut outcomes = Vec::new();
-        let mut unofficial_name = String::new();
         for (index, line) in lines(contents).enumerate() {
             let read = container_lines::read_line(without_line_ending(line), &self.ignored)
                 .map_err(|reason| DatabaseError::MalformedContainerLine {
-                    file: source.file.to_owned(),
-                    member: source.member.map(str::to_owned),
+                    file: source.file_name(),
+                    member: source.member_name(),
                     line: index.saturating_add(1),
                     reason,
                 })?;
-            outcomes.push(match read {
-                ReadContainerLine::Comment => LineOutcome::Comment,
-                ReadContainerLine::OutsideFunctionalityLevel => {
-                    LineOutcome::OutsideFunctionalityLevel
-                }
-                ReadContainerLine::Ignored => LineOutcome::Ignored,
-                ReadContainerLine::NameNotText => LineOutcome::NeverReports,
-                ReadContainerLine::Signature(signature) => {
-                    let name = if source.official {
-                        signature.name
-                    } else {
-                        unofficial_name.clear();
-                        unofficial_name.push_str(signature.name);
-                        unofficial_name.push_str(UNOFFICIAL_SUFFIX);
-                        &unofficial_name
-                    };
-                    self.image
-                        .add_container_signature(&ContainerSignature {
-                            name,
-                            indicator: signature.indicator,
-                            container: signature.container,
-                            container_size: signature.container_size,
-                            entry_name: signature.entry_name,
-                            compressed_size: signature.compressed_size,
-                            real_size: signature.real_size,
-                            encrypted: signature.encrypted,
-                            position: signature.position,
-                        })
-                        .map_err(DatabaseError::Image)?;
-                    LineOutcome::Compiled
-                }
-            });
+            outcomes.push(self.compile_container_line(source, read)?);
         }
         self.record(source, Some(kind), outcomes);
         Ok(())
+    }
+
+    fn load_archive_entry_signatures(
+        &mut self,
+        source: &Source<'_>,
+        archive: ObjectKind,
+        kind: FileKind,
+        contents: &[u8],
+    ) -> Result<(), DatabaseError> {
+        refuse_an_empty_file(source, contents)?;
+        let mut outcomes = Vec::new();
+        for (index, line) in lines(contents).enumerate() {
+            let read =
+                archive_entry_lines::read_line(archive, without_line_ending(line), &self.ignored)
+                    .map_err(|reason| DatabaseError::MalformedArchiveEntryLine {
+                    file: source.file_name(),
+                    member: source.member_name(),
+                    line: index.saturating_add(1),
+                    reason,
+                })?;
+            outcomes.push(self.compile_container_line(source, read)?);
+        }
+        self.record(source, Some(kind), outcomes);
+        Ok(())
+    }
+
+    fn compile_container_line(
+        &mut self,
+        source: &Source<'_>,
+        read: ReadContainerLine<'_>,
+    ) -> Result<LineOutcome, DatabaseError> {
+        let signature = match read {
+            ReadContainerLine::Comment => return Ok(LineOutcome::Comment),
+            ReadContainerLine::OutsideFunctionalityLevel => {
+                return Ok(LineOutcome::OutsideFunctionalityLevel);
+            }
+            ReadContainerLine::Ignored => return Ok(LineOutcome::Ignored),
+            ReadContainerLine::NeverReports => return Ok(LineOutcome::NeverReports),
+            ReadContainerLine::Signature(signature) => signature,
+        };
+        let unofficial_name;
+        let name = if source.official {
+            signature.name
+        } else {
+            unofficial_name = format!("{}{UNOFFICIAL_SUFFIX}", signature.name);
+            &unofficial_name
+        };
+        self.image
+            .add_container_signature(&ContainerSignature {
+                name,
+                indicator: signature.indicator,
+                container: signature.container,
+                container_size: signature.container_size,
+                entry_name: signature.entry_name,
+                compressed_size: signature.compressed_size,
+                real_size: signature.real_size,
+                encrypted: signature.encrypted,
+                position: signature.position,
+                stated_check: signature.stated_check,
+            })
+            .map_err(DatabaseError::Image)?;
+        Ok(LineOutcome::Compiled)
     }
 
     fn load_file_types(
@@ -1625,29 +1718,14 @@ fn member_kind(member: &Member) -> Option<FileKind> {
 mod tests {
     use debar_clamav_update_rules::DATABASE_EXTENSIONS;
 
-    use super::{FILE_KINDS, kind_of};
+    use super::FILE_KINDS;
 
     #[test]
     fn the_update_rules_name_every_database_extension_this_part_compiles() {
         let mut compiled: Vec<&str> = FILE_KINDS.iter().map(|(extension, _)| *extension).collect();
-        let mut named: Vec<&str> = DATABASE_EXTENSIONS
-            .iter()
-            .copied()
-            .filter(|extension| kind_of(&format!("a.{extension}")).is_some())
-            .collect();
+        let mut named: Vec<&str> = DATABASE_EXTENSIONS.to_vec();
         compiled.sort_unstable();
         named.sort_unstable();
-        let not_compiled: Vec<&&str> = DATABASE_EXTENSIONS
-            .iter()
-            .filter(|extension| kind_of(&format!("a.{extension}")).is_none())
-            .collect();
-        assert!(not_compiled.is_empty(), "{not_compiled:?}");
-        named.retain(|extension| compiled.contains(extension));
-        assert_eq!(
-            compiled.len().saturating_add(1),
-            DATABASE_EXTENSIONS.len(),
-            "every compiled extension and zmd"
-        );
         assert_eq!(compiled, named);
     }
 }

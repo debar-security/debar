@@ -21,6 +21,8 @@ pub const FULL_STOP_LEAD: u8 = 0xa1;
 const BYTES_MAKING_A_FULL_STOP_AFTER_ITS_LEAD: [u8; 3] = *b"CDO";
 const LARGEST_SINGLE_BYTE_ENTITY: u64 = 0xfe;
 const ENTITY_VALUE_MASK: u64 = 0xffff;
+const FIRST_REFERENCE_TOO_LARGE_FOR_A_DECIMAL_DIGIT: i64 = i64::MAX / 10;
+const FIRST_REFERENCE_TOO_LARGE_FOR_A_HEXADECIMAL_DIGIT: i64 = i64::MAX / 16;
 const DATA_URI_START: &[u8] = b"data:";
 const QUOTED_DATA_URI_START: &[u8] = b"\"data:";
 const MOST_MEDIA_TYPE_BYTES: usize = 1024;
@@ -80,12 +82,19 @@ enum State {
     ClosedInItsArguments,
     EntityOpening(EntityEnteredFrom),
     NamedEntity(EntityEnteredFrom),
-    NumericEntityOpening(EntityEnteredFrom),
     NumericEntity(EntityEnteredFrom, Radix),
     DataUriMediaType,
     WhitespaceInDataUriMediaType,
+    DataUriOpening,
     DataUriData,
     DataUriEscape(Option<u8>),
+    DataUriEscapeRead(DataUriEscapeValue),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DataUriEscapeValue {
+    NoDigit,
+    Byte(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +108,18 @@ impl Radix {
         match self {
             Self::Decimal => 10,
             Self::Hexadecimal => 16,
+        }
+    }
+
+    const fn multiplier_after(self, value: i64) -> Option<i64> {
+        if matches!(self, Self::Hexadecimal)
+            && value < FIRST_REFERENCE_TOO_LARGE_FOR_A_HEXADECIMAL_DIGIT
+        {
+            Some(Self::Hexadecimal.base())
+        } else if value < FIRST_REFERENCE_TOO_LARGE_FOR_A_DECIMAL_DIGIT {
+            Some(Self::Decimal.base())
+        } else {
+            None
         }
     }
 
@@ -128,6 +149,10 @@ impl HighByteGroup {
 
     fn is_full_stop(&self) -> bool {
         is_a_full_stop(&self.0)
+    }
+
+    fn makes_a_full_stop_with(&self, after_it: u8) -> bool {
+        self.0 == [FULL_STOP_LEAD] && makes_a_full_stop(after_it)
     }
 }
 
@@ -516,9 +541,9 @@ impl PageNormaliser {
             self.state,
             State::DataUriData
                 | State::DataUriEscape(_)
+                | State::DataUriEscapeRead(_)
                 | State::EntityOpening(EntityEnteredFrom::DataUriData)
                 | State::NamedEntity(EntityEnteredFrom::DataUriData)
-                | State::NumericEntityOpening(EntityEnteredFrom::DataUriData)
                 | State::NumericEntity(EntityEnteredFrom::DataUriData, _)
         )
     }
@@ -626,12 +651,13 @@ impl PageNormaliser {
             State::ClosedInItsArguments => self.closed_in_its_arguments(),
             State::EntityOpening(from) => self.entity_opening(from, byte),
             State::NamedEntity(from) => self.named_entity(from, byte),
-            State::NumericEntityOpening(from) => self.numeric_entity_opening(from, byte),
             State::NumericEntity(from, radix) => self.numeric_entity(from, radix, byte),
             State::DataUriMediaType => self.data_uri_media_type(byte),
             State::WhitespaceInDataUriMediaType => self.whitespace_in_data_uri_media_type(byte),
+            State::DataUriOpening => self.data_uri_opening(),
             State::DataUriData => self.data_uri_data(byte),
             State::DataUriEscape(first_digit) => self.data_uri_escape(first_digit, byte),
+            State::DataUriEscapeRead(value) => self.data_uri_escape_read(value),
         }
     }
 
@@ -706,9 +732,7 @@ impl PageNormaliser {
     }
 
     fn high_bytes(&mut self, byte: u8) -> Step {
-        if self.text_group.0 == [FULL_STOP_LEAD]
-            && BYTES_MAKING_A_FULL_STOP_AFTER_ITS_LEAD.contains(&byte)
-        {
+        if self.text_group.makes_a_full_stop_with(byte) {
             self.without_comments.write(b'.');
             self.without_tags.write(b'.');
             self.text_group.0.clear();
@@ -765,21 +789,16 @@ impl PageNormaliser {
             self.state = State::Comment;
             return Step::Consumed;
         }
-        self.state = if !self.outside_elements() && byte != b'/' {
-            State::Text
-        } else {
-            State::TagName
-        };
+        if !self.outside_elements() && byte != b'/' {
+            self.without_comments.write(byte.to_ascii_lowercase());
+            self.state = State::Text;
+            return Step::Consumed;
+        }
+        self.state = State::TagName;
         Step::Again
     }
 
     fn tag_name(&mut self, byte: u8) -> Step {
-        if (byte == b'>' || is_whitespace(byte))
-            && self.element == Element::Script
-            && self.tag.name == b"/script"
-        {
-            self.script_edges.closed = true;
-        }
         if byte == b'>' {
             self.without_comments.write(b'>');
             self.state = State::TagEnded;
@@ -827,6 +846,7 @@ impl PageNormaliser {
                 self.state = State::ClosedInItsArguments;
             }
             b'=' => {
+                self.tag.argument_name_ended = false;
                 self.without_comments.write(b'=');
                 self.state = State::ValueOpening;
             }
@@ -876,12 +896,6 @@ impl PageNormaliser {
         self.tag.quoting_ended = false;
         self.tag.skipping_whitespace_in_value = false;
         self.state = State::Value;
-        if is_quote(byte) {
-            self.tag.quote = Some(byte);
-            self.without_comments.write(b'"');
-            self.tag.push_value_byte(b'"');
-            return Step::Consumed;
-        }
         self.tag.quote = None;
         Step::Again
     }
@@ -893,7 +907,22 @@ impl PageNormaliser {
             }
             self.tag.skipping_whitespace_in_value = false;
         }
-        if self.tag.quote == Some(byte) {
+        if self.tag.value == DATA_URI_START || self.tag.value == QUOTED_DATA_URI_START {
+            self.without_comments.take_back_last_byte();
+            if self.tag.quote.is_some() {
+                self.without_comments.write(b'"');
+            }
+            self.media_type.clear();
+            self.state = State::DataUriMediaType;
+            return Step::Again;
+        }
+        if is_quote(byte) && self.tag.value.is_empty() {
+            self.tag.quote = Some(byte);
+            self.without_comments.write(b'"');
+            self.tag.push_value_byte(b'"');
+            return Step::Consumed;
+        }
+        if self.tag.quote == Some(byte) && !self.tag.quoting_ended {
             self.without_comments.write(b'"');
             self.tag.push_value_byte(b'"');
             self.store_an_argument_with_its_value();
@@ -902,7 +931,7 @@ impl PageNormaliser {
         }
         if is_quote(byte) {
             self.without_comments.write(b'"');
-            self.tag.push_value_byte(byte);
+            self.tag.push_value_byte(b'"');
             return Step::Consumed;
         }
         if is_whitespace(byte) || byte == b'>' {
@@ -930,18 +959,16 @@ impl PageNormaliser {
             return Step::Consumed;
         }
         if !self.value_group.0.is_empty() {
+            if self.value_group.makes_a_full_stop_with(byte) {
+                self.value_group.0.clear();
+                self.without_comments.write(b'.');
+                self.tag.push_value_byte(b'.');
+                return Step::Consumed;
+            }
             self.emit_value_group();
         }
         self.without_comments.write(byte.to_ascii_lowercase());
         self.tag.push_value_byte(byte);
-        if self.tag.value == DATA_URI_START || self.tag.value == QUOTED_DATA_URI_START {
-            self.without_comments.take_back_last_byte();
-            if self.tag.quote.is_some() {
-                self.without_comments.write(b'"');
-            }
-            self.media_type.clear();
-            self.state = State::DataUriMediaType;
-        }
         Step::Consumed
     }
 
@@ -999,7 +1026,10 @@ impl PageNormaliser {
         self.work.take(PageStep::TagActedOn, 1);
         self.note(|tag| tag.link_event(acted_at));
         match self.tag.name.as_slice() {
-            b"/script" => self.leave_the_style_for(Element::None),
+            b"/script" => {
+                self.script_edges.closed = self.element == Element::Script;
+                self.leave_the_style_for(Element::None);
+            }
             b"/style" if self.element == Element::Style => {
                 if self.style.end_at(acted_at) == StyleEnd::BeforeItsStart
                     && self.content == ContentBeingScanned::Required
@@ -1079,7 +1109,7 @@ impl PageNormaliser {
         self.entity_name.clear();
         self.entity_value = 0;
         if byte == b'#' {
-            self.state = State::NumericEntityOpening(from);
+            self.state = State::NumericEntity(from, Radix::Decimal);
             return Step::Consumed;
         }
         if self.references == CharacterReferences::NumericAlone {
@@ -1138,20 +1168,15 @@ impl PageNormaliser {
         }
     }
 
-    fn numeric_entity_opening(&mut self, from: EntityEnteredFrom, byte: u8) -> Step {
-        if byte == b'x' || byte == b'X' {
+    fn numeric_entity(&mut self, from: EntityEnteredFrom, radix: Radix, byte: u8) -> Step {
+        if self.entity_value == 0 && matches!(byte, b'x' | b'X') {
             self.state = State::NumericEntity(from, Radix::Hexadecimal);
             return Step::Consumed;
         }
-        self.state = State::NumericEntity(from, Radix::Decimal);
-        Step::Again
-    }
-
-    fn numeric_entity(&mut self, from: EntityEnteredFrom, radix: Radix, byte: u8) -> Step {
         if let Some(digit) = radix.digit(byte) {
-            let grown = self
-                .entity_value
-                .checked_mul(radix.base())
+            let grown = radix
+                .multiplier_after(self.entity_value)
+                .and_then(|multiplier| self.entity_value.checked_mul(multiplier))
                 .and_then(|value| value.checked_add(i64::from(digit)));
             if let Some(value) = grown {
                 self.entity_value = value;
@@ -1163,9 +1188,12 @@ impl PageNormaliser {
         }
         if byte == b';' {
             let value = self.entity_value.unsigned_abs();
+            if from == EntityEnteredFrom::Value {
+                self.tag.push_value_byte(low_byte(value));
+            }
             if value < u64::from(FIRST_HIGH_BYTE) {
-                let lowercased = low_byte(value).to_ascii_lowercase();
-                self.write_numeric_byte(from, lowercased);
+                self.without_comments
+                    .write(low_byte(value).to_ascii_lowercase());
             } else {
                 self.work.take(PageStep::ReferenceWritten, 1);
                 match self.references {
@@ -1175,9 +1203,6 @@ impl PageNormaliser {
                     CharacterReferences::NumericAlone => self
                         .without_comments
                         .write(low_byte(value).to_ascii_lowercase()),
-                }
-                if from == EntityEnteredFrom::Value {
-                    self.tag.push_value_byte(low_byte(value));
                 }
             }
             self.state = return_state(from);
@@ -1193,17 +1218,10 @@ impl PageNormaliser {
         self.without_comments.write(byte);
     }
 
-    fn write_numeric_byte(&mut self, from: EntityEnteredFrom, byte: u8) {
-        self.without_comments.write(byte);
-        if from == EntityEnteredFrom::Value {
-            self.tag.push_value_byte(byte);
-        }
-    }
-
     fn data_uri_media_type(&mut self, byte: u8) -> Step {
         if is_quote(byte) {
             if self.tag.quote == Some(byte) {
-                self.abandon_data_uri();
+                self.leave_the_data_uri_and_its_argument();
             } else {
                 self.add_to_the_media_type(b'"');
             }
@@ -1211,7 +1229,7 @@ impl PageNormaliser {
         }
         if is_whitespace(byte) || byte == b'>' {
             if self.tag.quote.is_none() {
-                self.abandon_data_uri();
+                self.leave_the_data_uri_and_its_argument();
                 return Step::Again;
             }
             self.add_to_the_media_type(if byte == b'>' { b'>' } else { b' ' });
@@ -1220,10 +1238,7 @@ impl PageNormaliser {
             return Step::Consumed;
         }
         if byte == b',' {
-            self.work.take(PageStep::DataUriOpened, 1);
-            self.data_uri_files.open(&self.media_type);
-            self.next_data_uri_quote = DataUriQuote::EndsTheData;
-            self.state = State::DataUriData;
+            self.state = State::DataUriOpening;
             return Step::Consumed;
         }
         self.add_to_the_media_type(byte.to_ascii_lowercase());
@@ -1244,10 +1259,23 @@ impl PageNormaliser {
         Step::Again
     }
 
-    fn abandon_data_uri(&mut self) {
+    fn leave_the_data_uri_and_its_argument(&mut self) {
+        self.tag.argument_name.clear();
+        self.leave_the_data_uri();
+    }
+
+    fn leave_the_data_uri(&mut self) {
         self.tag.value.clear();
         self.tag.quote = None;
         self.state = State::Arguments;
+    }
+
+    fn data_uri_opening(&mut self) -> Step {
+        self.work.take(PageStep::DataUriOpened, 1);
+        self.data_uri_files.open(&self.media_type);
+        self.next_data_uri_quote = DataUriQuote::EndsTheData;
+        self.state = State::DataUriData;
+        Step::Again
     }
 
     fn data_uri_data(&mut self, byte: u8) -> Step {
@@ -1258,7 +1286,7 @@ impl PageNormaliser {
         };
         if ends {
             self.data_uri_files.close();
-            self.abandon_data_uri();
+            self.leave_the_data_uri();
             return Step::Consumed;
         }
         match byte {
@@ -1271,25 +1299,35 @@ impl PageNormaliser {
 
     fn data_uri_escape(&mut self, first_digit: Option<u8>, byte: u8) -> Step {
         let digit = Radix::Hexadecimal.digit(byte);
-        match (first_digit, digit) {
+        let value = match (first_digit, digit) {
             (None, Some(first)) => {
                 self.state = State::DataUriEscape(Some(first));
                 return Step::Consumed;
             }
             (None, None) => {
-                self.data_uri_files.write(b'%');
-                self.data_uri_files.write(b'0');
                 if byte == b'\\' && self.place_in_the_chunk == PlaceInTheChunk::Within {
                     self.next_data_uri_quote = DataUriQuote::IsData;
                 }
+                DataUriEscapeValue::NoDigit
             }
-            (Some(first), second) => {
-                let value = first.saturating_mul(16).saturating_add(second.unwrap_or(0));
-                self.data_uri_files.write(value);
+            (Some(first), second) => DataUriEscapeValue::Byte(
+                first.saturating_mul(16).saturating_add(second.unwrap_or(0)),
+            ),
+        };
+        self.state = State::DataUriEscapeRead(value);
+        Step::Consumed
+    }
+
+    fn data_uri_escape_read(&mut self, value: DataUriEscapeValue) -> Step {
+        match value {
+            DataUriEscapeValue::NoDigit => {
+                self.data_uri_files.write(b'%');
+                self.data_uri_files.write(b'0');
             }
+            DataUriEscapeValue::Byte(byte) => self.data_uri_files.write(byte),
         }
         self.state = State::DataUriData;
-        Step::Consumed
+        Step::Again
     }
 }
 

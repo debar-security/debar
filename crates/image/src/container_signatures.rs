@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use zerocopy::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
@@ -14,6 +16,7 @@ const SIZE_ANY: u8 = 0;
 const SIZE_EXACTLY: u8 = 1;
 const SIZE_BETWEEN: u8 = 2;
 const UNBOUNDED: u32 = 0;
+const ANY_CHECK: u32 = 0;
 const ENCRYPTED_ANY: u8 = 0;
 const ENCRYPTED_NO: u8 = 1;
 const ENCRYPTED_YES: u8 = 2;
@@ -40,6 +43,7 @@ struct ContainerEntry {
     compressed_size: SizeEntry,
     real_size: SizeEntry,
     position: SizeEntry,
+    stated_check: U32,
     text_start: U32,
     text_length: U32,
     states: U32,
@@ -66,6 +70,7 @@ pub struct PendingContainerSignature {
     pub real_size: SizeCondition,
     pub encrypted: Option<bool>,
     pub position: SizeCondition,
+    pub stated_check: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +170,7 @@ pub fn build(
             compressed_size: size_entry(signature.compressed_size),
             real_size: size_entry(signature.real_size),
             position: size_entry(signature.position),
+            stated_check: U32::new(signature.stated_check.map_or(ANY_CHECK, NonZeroU32::get)),
             text_start: u32_of(text_start)?,
             text_length: u32_of(text_length)?,
             states: u32_of(states)?,
@@ -227,6 +233,7 @@ pub struct ContainerSignatureRecord<'m> {
     pub real_size: SizeCondition,
     pub encrypted: Option<bool>,
     pub position: SizeCondition,
+    pub stated_check: Option<NonZeroU32>,
 }
 
 #[derive(Clone, Copy)]
@@ -314,5 +321,6 @@ fn record_of<'m>(
             _ => return None,
         },
         position: size_condition(&entry.position)?,
+        stated_check: NonZeroU32::new(entry.stated_check.get()),
     })
 }

@@ -1,12 +1,133 @@
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use debar_formats::{Limit, Object, TriggerFacts};
-use debar_matching::SubsignatureFacts;
+use debar_image::SignatureProgramId;
+use debar_matching::{ScanStop, SubsignatureFacts, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::scan_time::SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK;
 
 const WINDOW_LENGTH: usize = 4096;
+
+const PARTS_OF_THE_SETTING_THE_RESERVE_IS_ONE_OF: u64 = 8;
+const PARTS_OF_THE_RESERVE_A_PROGRAM_MAY_TAKE_ONE_OF: u64 = 8;
+const PARTS_OF_ITS_PROGRAMS_REST_A_RUN_MAY_TAKE_ONE_OF: u64 = 2;
+
+#[derive(Debug, Clone)]
+pub(crate) struct ProgramWork {
+    meter: WorkMeter,
+    reserve: Option<Reserve>,
+    done_in_the_reserve: Rc<RefCell<WorkDone>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Reserve {
+    opens_once_spent: u64,
+    holds: u64,
+}
+
+#[derive(Debug, Default)]
+struct WorkDone {
+    by_each_program: BTreeMap<SignatureProgramId, u64>,
+    by_all: u64,
+}
+
+impl Reserve {
+    const fn behind(allowed: u64) -> Self {
+        Self {
+            opens_once_spent: allowed,
+            holds: allowed / PARTS_OF_THE_SETTING_THE_RESERVE_IS_ONE_OF,
+        }
+    }
+
+    const fn taken_once(self, spent: u64) -> u64 {
+        spent.saturating_sub(self.opens_once_spent)
+    }
+}
+
+impl ProgramWork {
+    pub(crate) fn with_a_reserve_behind(allowed: Option<u64>, stop: Option<&ScanStop>) -> Self {
+        let reserve = allowed.map(Reserve::behind);
+        let with_the_reserve =
+            reserve.map(|reserve| reserve.opens_once_spent.saturating_add(reserve.holds));
+        Self {
+            meter: WorkMeter::stopped_by(with_the_reserve, stop.cloned()),
+            reserve,
+            done_in_the_reserve: Rc::default(),
+        }
+    }
+
+    pub(crate) fn on(meter: WorkMeter) -> Self {
+        Self {
+            meter,
+            reserve: None,
+            done_in_the_reserve: Rc::default(),
+        }
+    }
+
+    pub(crate) const fn meter(&self) -> &WorkMeter {
+        &self.meter
+    }
+
+    pub(crate) fn most_for_a_run_of(&self, program: SignatureProgramId) -> Option<u64> {
+        let left = self.meter.left()?;
+        let Some(reserve) = self.reserve else {
+            return Some(left);
+        };
+        let spent = self.meter.spent();
+        let left_before_the_reserve = reserve.opens_once_spent.saturating_sub(spent);
+        let reserve_left = reserve.holds.saturating_sub(reserve.taken_once(spent));
+        let done = self.done_in_the_reserve.borrow();
+        let its_own = done.by_each_program.get(&program).copied().unwrap_or(0);
+        let still_its_own = (reserve_left.saturating_add(its_own)
+            / PARTS_OF_THE_RESERVE_A_PROGRAM_MAY_TAKE_ONE_OF)
+            .saturating_sub(its_own);
+        let left_past_the_setting = left.saturating_sub(left_before_the_reserve);
+        let of_the_reserve = still_its_own.min(left_past_the_setting)
+            / PARTS_OF_ITS_PROGRAMS_REST_A_RUN_MAY_TAKE_ONE_OF;
+        Some(left.min(left_before_the_reserve.saturating_add(of_the_reserve)))
+    }
+
+    pub(crate) fn has_none_left_for(&self, program: SignatureProgramId) -> bool {
+        let spent = self.meter.ran_out()
+            || self
+                .most_for_a_run_of(program)
+                .is_some_and(|most| most < SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK);
+        spent && self.meter.stopped_for().is_none()
+    }
+
+    pub(crate) fn within_the_bound_of<T>(
+        &self,
+        program: SignatureProgramId,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        let kept_for_later_runs = self
+            .most_for_a_run_of(program)
+            .zip(self.meter.left())
+            .and_then(|(most, left)| self.meter.set_aside(left.saturating_sub(most)));
+        let taken_before = self.taken_of_the_reserve();
+        let done_before = self.done_in_the_reserve.borrow().by_all;
+        let ended = run();
+        let taken = self.taken_of_the_reserve().saturating_sub(taken_before);
+        let mut done = self.done_in_the_reserve.borrow_mut();
+        let by_runs_inside = done.by_all.saturating_sub(done_before);
+        let its_own = taken.saturating_sub(by_runs_inside);
+        if its_own > 0 {
+            let of_the_program = done.by_each_program.entry(program).or_default();
+            *of_the_program = of_the_program.saturating_add(its_own);
+            done.by_all = done.by_all.saturating_add(its_own);
+        }
+        drop(kept_for_later_runs);
+        ended
+    }
+
+    fn taken_of_the_reserve(&self) -> u64 {
+        self.reserve
+            .map_or(0, |reserve| reserve.taken_once(self.meter.spent()))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RunAllowance {
@@ -16,9 +137,9 @@ pub(crate) struct RunAllowance {
 
 pub(crate) fn run_allowance(
     most_program_work: Option<u64>,
-    program_time_left: Option<u64>,
+    most_scan_work: Option<u64>,
 ) -> RunAllowance {
-    let units_left = program_time_left.map(|left| {
+    let units_left = most_scan_work.map(|left| {
         left.checked_div(SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK)
             .unwrap_or(0)
     });
@@ -233,7 +354,111 @@ mod tests {
     use debar_matching::WorkMeter;
     use debar_platform::input::{InputError, ObjectBytes};
 
-    use super::{BlocksRead, ReadByBlocks};
+    use debar_image::SignatureProgramId;
+
+    use super::{BlocksRead, ProgramWork, ReadByBlocks};
+
+    const ALLOWED: u64 = 800_000;
+    const RESERVE: u64 = 100_000;
+    const GREEDY: SignatureProgramId = SignatureProgramId(0);
+    const OTHER: SignatureProgramId = SignatureProgramId(1);
+
+    fn reserving() -> ProgramWork {
+        ProgramWork::with_a_reserve_behind(Some(ALLOWED), None)
+    }
+
+    fn doing_all_it_may(work: &ProgramWork) {
+        while work.meter().charge_within_the_budget(1).is_ok() {}
+    }
+
+    fn a_run_of(work: &ProgramWork, program: SignatureProgramId) -> u64 {
+        let before = work.meter().spent();
+        work.within_the_bound_of(program, || doing_all_it_may(work));
+        work.meter().spent() - before
+    }
+
+    #[test]
+    fn a_run_has_all_that_is_left_of_the_setting_whatever_its_program_did_before() {
+        let work = reserving();
+        for spent in [0, 300_000, 300_000, 199_000] {
+            work.within_the_bound_of(GREEDY, || {
+                assert!(work.meter().charge_within_the_budget(spent).is_ok());
+            });
+            let left = ALLOWED - work.meter().spent();
+            assert!(work.most_for_a_run_of(GREEDY).unwrap() >= left);
+            work.within_the_bound_of(OTHER, || {
+                let of_the_outer_runs_share = RESERVE / 8 / 2 / 2;
+                assert_eq!(
+                    work.most_for_a_run_of(GREEDY),
+                    Some(left + of_the_outer_runs_share)
+                );
+            });
+        }
+        assert!(work.done_in_the_reserve.borrow().by_each_program.is_empty());
+    }
+
+    #[test]
+    fn once_the_setting_is_spent_a_program_takes_at_most_an_eighth_of_what_the_others_leave() {
+        let work = reserving();
+        let past_the_setting = a_run_of(&work, GREEDY) - ALLOWED;
+        assert_eq!(past_the_setting, RESERVE / 8 / 2);
+        assert_eq!(
+            work.most_for_a_run_of(GREEDY),
+            Some((RESERVE / 8 - past_the_setting) / 2)
+        );
+        let mut taken = past_the_setting;
+        let mut runs = 1;
+        while !work.has_none_left_for(GREEDY) {
+            let more = a_run_of(&work, GREEDY);
+            assert!(more > 0 && more <= (RESERVE / 8 - taken) / 2);
+            taken += more;
+            runs += 1;
+        }
+        assert!(runs > 8 && taken <= RESERVE / 8);
+        assert_eq!(a_run_of(&work, OTHER), (RESERVE - taken) / 8 / 2);
+    }
+
+    #[test]
+    fn all_programs_together_never_pass_the_setting_and_its_reserve() {
+        let work = reserving();
+        for _ in 0..40 {
+            for program in (0..200).map(SignatureProgramId) {
+                a_run_of(&work, program);
+            }
+        }
+        assert!(work.meter().spent() <= ALLOWED + RESERVE);
+        assert!(work.has_none_left_for(SignatureProgramId(500)));
+    }
+
+    #[test]
+    fn a_run_inside_another_takes_from_the_reserve_for_its_own_program_alone() {
+        let work = reserving();
+        work.meter().charge(ALLOWED);
+        work.within_the_bound_of(OTHER, || {
+            work.meter().charge(10);
+            a_run_of(&work, GREEDY);
+            assert!(!work.meter().ran_out());
+            work.meter().charge(20);
+        });
+        let done = work.done_in_the_reserve.borrow();
+        assert_eq!(done.by_each_program[&OTHER], 30);
+        assert_eq!(
+            done.by_each_program[&GREEDY] + 30,
+            work.meter().spent() - ALLOWED
+        );
+    }
+
+    #[test]
+    fn work_without_a_bound_and_work_of_another_kind_have_no_reserve() {
+        let unbounded = ProgramWork::with_a_reserve_behind(None, None);
+        unbounded.within_the_bound_of(GREEDY, || unbounded.meter().charge(ALLOWED));
+        assert_eq!(unbounded.most_for_a_run_of(GREEDY), None);
+        assert!(!unbounded.has_none_left_for(GREEDY));
+
+        let of_another_kind = ProgramWork::on(WorkMeter::allowing(ALLOWED));
+        assert_eq!(a_run_of(&of_another_kind, GREEDY), ALLOWED);
+        assert!(of_another_kind.has_none_left_for(OTHER));
+    }
 
     struct FirstReads {
         bytes: Vec<u8>,
