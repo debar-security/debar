@@ -99,6 +99,15 @@ impl BlockRuns {
         }
     }
 
+    pub fn remember_from(
+        &self,
+        first: u64,
+        resources: &mut Resources<'_, '_>,
+    ) -> Result<bool, WalkCutShort> {
+        resources.pages.charge(ResourceWork::RunLookedFor)?;
+        Ok(self.places.contains_key(&first))
+    }
+
     fn run(&self, place: Place) -> Option<&Run> {
         self.runs.get(usize::try_from(place.run).ok()?)
     }
