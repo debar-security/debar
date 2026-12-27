@@ -316,6 +316,11 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                     return Ok(None);
                 };
                 let run = self.window.get(start..end).unwrap_or_default();
+                self.source
+                    .work()
+                    .charge_setup_within_the_budget(SetupWork::RichText(
+                        RichTextWork::ObjectData { bytes: run.len() },
+                    ))?;
                 objects.decode_run(run, &mut self.decoded_run);
                 self.taken_from_run = 0;
                 self.source.charge_decoded(self.decoded_run.len())?;
@@ -376,6 +381,9 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         finished: FinishedObject,
         context: &mut ModuleContext,
     ) -> Result<ObjectOutcome<'o>, ModuleError> {
+        self.source
+            .work()
+            .charge_setup_within_the_budget(SetupWork::RichText(RichTextWork::ObjectEnded))?;
         let native = finished.native;
         self.budget.released(native.held(), context);
         let written = native.written();

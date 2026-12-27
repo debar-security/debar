@@ -80,18 +80,23 @@ pub enum Progress {
 impl EmbeddedObjects {
     pub fn decode_run(&mut self, run: &[u8], decoded: &mut Vec<u8>) {
         decoded.clear();
-        let mut digits = run.iter().filter_map(|&byte| hex_value(byte));
-        if let Some(high) = self.held_high_digit {
-            let Some(low) = digits.next() else {
-                return;
+        let mut left = run;
+        while let [first, rest @ ..] = left {
+            if self.held_high_digit.is_none()
+                && let Some((&[high, low], behind)) = left.split_first_chunk()
+                && let (Some(high), Some(low)) = (hex_value(high), hex_value(low))
+            {
+                decoded.push(high.wrapping_shl(4) | low);
+                left = behind;
+                continue;
+            }
+            left = rest;
+            let Some(digit) = hex_value(*first) else {
+                continue;
             };
-            decoded.push(high.wrapping_shl(4) | low);
-            self.held_high_digit = None;
-        }
-        while let Some(high) = digits.next() {
-            match digits.next() {
-                Some(low) => decoded.push(high.wrapping_shl(4) | low),
-                None => self.held_high_digit = Some(high),
+            match self.held_high_digit.take() {
+                Some(high) => decoded.push(high.wrapping_shl(4) | digit),
+                None => self.held_high_digit = Some(digit),
             }
         }
     }
@@ -295,8 +300,27 @@ impl NativeBeingWritten {
     }
 }
 
+const NO_DIGIT: u8 = 16;
+const VALUES_OF_DIGITS: [u8; 256] = values_of_digits();
+
+const fn values_of_digits() -> [u8; 256] {
+    let mut values = [NO_DIGIT; 256];
+    let mut rest: &mut [u8] = &mut values;
+    let mut byte = 0u8;
+    while let Some((value, others)) = rest.split_first_mut() {
+        *value = match byte {
+            b'0'..=b'9' => byte.wrapping_sub(b'0'),
+            b'a'..=b'f' => byte.wrapping_sub(b'a').wrapping_add(10),
+            b'A'..=b'F' => byte.wrapping_sub(b'A').wrapping_add(10),
+            _ => NO_DIGIT,
+        };
+        rest = others;
+        byte = byte.wrapping_add(1);
+    }
+    values
+}
+
 fn hex_value(byte: u8) -> Option<u8> {
-    char::from(byte)
-        .to_digit(16)
-        .and_then(|value| u8::try_from(value).ok())
+    let value = VALUES_OF_DIGITS.get(usize::from(byte)).copied()?;
+    (value != NO_DIGIT).then_some(value)
 }
