@@ -1,102 +1,216 @@
-use std::cmp::Ordering;
+use std::cmp::Reverse;
+use std::ops::Range;
 
 use debar_image::{Digest, HashBucket, HashEntryId};
 
+use crate::ranked_entries::{RankedEntries, RankedEntry};
+
 pub fn entries_not_reported(bucket: &HashBucket) -> Vec<HashEntryId> {
-    let mut lookup_order = bucket.entries_in_load_order.clone();
-    arrange_for_lookup(&mut lookup_order);
-    let mut repeated: Vec<&Digest> = Vec::new();
-    let mut seen: Vec<&Digest> = bucket
-        .entries_in_load_order
+    let entries = &bucket.entries_in_load_order;
+    let mut by_digest: Vec<(LookupRank, usize)> = entries
         .iter()
-        .map(|(_, digest)| digest)
+        .enumerate()
+        .map(|(index, (_, digest))| (lookup_rank(digest), index))
         .collect();
-    seen.sort();
-    for pair in seen.windows(2) {
-        if let [earlier, later] = pair
-            && earlier == later
-            && repeated.last() != Some(earlier)
-        {
-            repeated.push(earlier);
-        }
-    }
-    let mut withdrawn = Vec::new();
-    for digest in repeated {
-        let Some(reported) = first_found(&lookup_order, digest) else {
-            continue;
-        };
-        withdrawn.extend(
-            bucket
-                .entries_in_load_order
-                .iter()
-                .filter(|(id, candidate)| candidate == digest && *id != reported)
-                .map(|(id, _)| *id),
-        );
-    }
-    withdrawn
-}
+    by_digest.sort_unstable();
 
-fn lookup_ordering(left: &Digest, right: &Digest) -> Ordering {
-    let leading_word = |digest: &Digest| {
-        let bytes = digest.bytes();
-        let mut word = [0u8; 4];
-        for (slot, byte) in word.iter_mut().zip(bytes) {
-            *slot = *byte;
-        }
-        u32::from_le_bytes(word)
-    };
-    let rest = |digest: &Digest| digest.bytes().get(4..).unwrap_or_default().to_vec();
-    leading_word(right)
-        .cmp(&leading_word(left))
-        .then_with(|| rest(left).cmp(&rest(right)))
-}
-
-fn arrange_for_lookup(entries: &mut [(HashEntryId, Digest)]) {
-    let mut ranges = vec![(0usize, entries.len())];
-    while let Some((start, end)) = ranges.pop() {
-        if end.saturating_sub(start) < 2 {
-            continue;
-        }
-        let Some(pivot) = entries.get(start).map(|(_, digest)| *digest) else {
-            continue;
-        };
-        let mut scanning = start.saturating_add(1);
-        let mut limit = end;
-        while scanning < limit {
-            let orders_after = entries
-                .get(scanning)
-                .is_some_and(|(_, digest)| lookup_ordering(digest, &pivot) == Ordering::Greater);
-            if orders_after {
-                limit = limit.saturating_sub(1);
-                if limit != scanning {
-                    entries.swap(scanning, limit);
-                }
-            } else {
-                scanning = scanning.saturating_add(1);
+    let mut ranked = vec![0usize; entries.len()];
+    let mut repeated = Vec::new();
+    let mut start = 0usize;
+    for (rank, same) in by_digest
+        .chunk_by(|(one, _), (other, _)| one == other)
+        .enumerate()
+    {
+        for (_, index) in same {
+            if let Some(slot) = ranked.get_mut(*index) {
+                *slot = rank;
             }
         }
-        let pivot_place = scanning.saturating_sub(1);
-        if pivot_place != start {
-            entries.swap(start, pivot_place);
+        let end = start.saturating_add(same.len());
+        if same.len() > 1
+            && let Some(found_at) = place_looked_up(entries.len(), &(start..end))
+        {
+            repeated.push(Repeated { found_at, same });
         }
-        ranges.push((limit, end));
-        ranges.push((start, pivot_place));
+        start = end;
     }
+
+    let places: Vec<usize> = repeated.iter().map(|digest| digest.found_at).collect();
+    let reported = arranged_at(&places, &ranked);
+    repeated
+        .iter()
+        .zip(reported)
+        .flat_map(|(digest, reported)| {
+            digest
+                .same
+                .iter()
+                .filter(move |(_, index)| *index != reported)
+        })
+        .filter_map(|(_, index)| entries.get(*index).map(|(id, _)| *id))
+        .collect()
 }
 
-fn first_found(entries: &[(HashEntryId, Digest)], wanted: &Digest) -> Option<HashEntryId> {
+struct Repeated<'a> {
+    found_at: usize,
+    same: &'a [(LookupRank<'a>, usize)],
+}
+
+type LookupRank<'a> = (Reverse<u32>, &'a [u8]);
+
+fn lookup_rank(digest: &Digest) -> LookupRank<'_> {
+    let (leading_word, rest) = digest
+        .bytes()
+        .split_first_chunk::<4>()
+        .map_or((0, digest.bytes()), |(word, rest)| {
+            (u32::from_le_bytes(*word), rest)
+        });
+    (Reverse(leading_word), rest)
+}
+
+fn place_looked_up(count: usize, wanted: &Range<usize>) -> Option<usize> {
     let mut low = 0usize;
-    let mut high = entries.len().checked_sub(1)?;
+    let mut high = count.checked_sub(1)?;
     while low <= high {
         let middle = low.checked_add(high)? / 2;
-        let (id, here) = entries.get(middle)?;
-        match lookup_ordering(wanted, here) {
-            Ordering::Less => {
-                high = middle.checked_sub(1)?;
-            }
-            Ordering::Greater => low = middle.checked_add(1)?,
-            Ordering::Equal => return Some(*id),
+        if middle < wanted.start {
+            low = middle.checked_add(1)?;
+        } else if middle < wanted.end {
+            return Some(middle);
+        } else {
+            high = middle.checked_sub(1)?;
         }
     }
     None
+}
+
+struct Unarranged {
+    start: usize,
+    entries: RankedEntries,
+}
+
+fn arranged_at(places: &[usize], ranks_in_load_order: &[usize]) -> Vec<usize> {
+    let entries: Vec<RankedEntry> = ranks_in_load_order
+        .iter()
+        .enumerate()
+        .map(|(index, rank)| RankedEntry { index, rank: *rank })
+        .collect();
+    let mut arranged = vec![0usize; places.len()];
+    let mut waiting = vec![Unarranged {
+        start: 0,
+        entries: RankedEntries::in_order(&entries),
+    }];
+    while let Some(Unarranged { start, entries }) = waiting.pop() {
+        let end = start.saturating_add(entries.count());
+        let first_wanted = places.partition_point(|place| *place < start);
+        if places.get(first_wanted).is_none_or(|place| *place >= end) {
+            continue;
+        }
+        let Some((pivot, others)) = entries.without_first() else {
+            continue;
+        };
+        let (within, above) = parted_at(pivot.rank, others);
+        let pivot_place = start.saturating_add(within.count());
+        if let Ok(wanted) = places.binary_search(&pivot_place)
+            && let Some(slot) = arranged.get_mut(wanted)
+        {
+            *slot = pivot.index;
+        }
+        waiting.push(Unarranged {
+            start: pivot_place.saturating_add(1),
+            entries: above,
+        });
+        if let Some((others, last)) = within.without_last() {
+            waiting.push(Unarranged {
+                start,
+                entries: others.led_by(last),
+            });
+        }
+    }
+    arranged
+}
+
+fn parted_at(pivot_rank: usize, entries: RankedEntries) -> (RankedEntries, RankedEntries) {
+    let mut within = RankedEntries::default();
+    let mut above = RankedEntries::default();
+    let mut unread = entries;
+    loop {
+        let (passed, rest) = unread.split_before_the_first_above(pivot_rank);
+        within = within.followed_by(passed);
+        let Some((moved_behind, rest)) = rest.without_first() else {
+            return (within, above);
+        };
+        let (rest, already_behind) = rest.split_behind_the_last_within(pivot_rank);
+        above = already_behind.followed_by(above.led_by(moved_behind));
+        let Some((rest, moved_ahead)) = rest.without_last() else {
+            return (within, above);
+        };
+        unread = rest.led_by(moved_ahead);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+mod tests {
+    use super::arranged_at;
+
+    fn arranged_one_swap_at_a_time(ranks: &[usize]) -> Vec<usize> {
+        let mut entries: Vec<(usize, usize)> = ranks.iter().copied().enumerate().collect();
+        let mut ranges = vec![(0, entries.len())];
+        while let Some((start, end)) = ranges.pop() {
+            if end < start + 2 {
+                continue;
+            }
+            let (mut reading, mut above) = (start + 1, end);
+            while reading < above {
+                if entries[reading].1 > entries[start].1 {
+                    above -= 1;
+                    entries.swap(reading, above);
+                } else {
+                    reading += 1;
+                }
+            }
+            entries.swap(start, reading - 1);
+            ranges.extend([(above, end), (start, reading - 1)]);
+        }
+        entries.into_iter().map(|(index, _)| index).collect()
+    }
+
+    fn assert_arranged_alike(ranks: &[usize]) {
+        let places: Vec<usize> = (0..ranks.len()).collect();
+        let swapped = arranged_one_swap_at_a_time(ranks);
+        assert_eq!(arranged_at(&places, ranks), swapped, "{ranks:?}");
+        for place in places {
+            assert_eq!(arranged_at(&[place], ranks), [swapped[place]], "{ranks:?}");
+        }
+    }
+
+    #[test]
+    fn every_short_list_is_arranged_as_by_one_swap_at_a_time() {
+        for count in 0..=6u32 {
+            for written in 0..4usize.pow(count) {
+                let ranks: Vec<usize> = (0..count)
+                    .map(|place| written / 4usize.pow(place) % 4)
+                    .collect();
+                assert_arranged_alike(&ranks);
+            }
+        }
+    }
+
+    #[test]
+    fn long_lists_of_every_order_are_arranged_as_by_one_swap_at_a_time() {
+        const COUNT: usize = 150;
+        let orders: [fn(usize) -> usize; 7] = [
+            |_| 0,
+            |place| place,
+            |place| COUNT - place,
+            |place| place.min(COUNT - place),
+            |place| place % 2,
+            |place| place * 7_919 % 31,
+            |place| (place * place + 11) % 1_009,
+        ];
+        for order in orders {
+            let ranks: Vec<usize> = (0..COUNT).map(order).collect();
+            assert_arranged_alike(&ranks);
+        }
+    }
 }
