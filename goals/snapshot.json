@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T19:30:58Z",
+ "generatedAt": "2026-12-27T20:31:13Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -82,7 +82,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -133,7 +133,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -839,7 +839,7 @@
      "title": "Run programs attached to ELF and Mach-O files, and let a program choose its content's kind and read it back",
      "url": "https://github.com/debar-security/debar/pull/1200",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -1206,11 +1206,11 @@
     "Every part handed on or named, still to be proven: gzip, bzip2, xz, mail, PDF, RTF, Flash, web pages, plain text, executables, NSIS installers"
    ],
    "label": "goal: Nothing unscanned reported clean",
-   "state": "not-started",
+   "state": "active",
    "counts": {
     "open": 1,
     "closed14d": 43,
-    "active": 0,
+    "active": 1,
     "waiting": 0
    },
    "measurement": null,
@@ -1221,9 +1221,20 @@
      "url": "https://github.com/debar-security/debar/issues/1205",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1221,
+      "title": "Charge extra content to its own work, and name that limit whenever it is reached",
+      "url": "https://github.com/debar-security/debar/pull/1221",
+      "draft": true,
+      "conflicts": true,
+      "gates": {
+       "ci": "none",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 92,
@@ -1672,11 +1683,11 @@
    ],
    "gaps": [],
    "label": "goal: Scan time and memory bounded",
-   "state": "not-started",
+   "state": "active",
    "counts": {
-    "open": 6,
+    "open": 7,
     "closed14d": 24,
-    "active": 0,
+    "active": 4,
     "waiting": 0
    },
    "measurement": null,
@@ -1697,9 +1708,20 @@
      "url": "https://github.com/debar-security/debar/issues/1121",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1221,
+      "title": "Charge extra content to its own work, and name that limit whenever it is reached",
+      "url": "https://github.com/debar-security/debar/pull/1221",
+      "draft": true,
+      "conflicts": true,
+      "gates": {
+       "ci": "none",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1122,
@@ -1707,9 +1729,20 @@
      "url": "https://github.com/debar-security/debar/issues/1122",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1221,
+      "title": "Charge extra content to its own work, and name that limit whenever it is reached",
+      "url": "https://github.com/debar-security/debar/pull/1221",
+      "draft": true,
+      "conflicts": true,
+      "gates": {
+       "ci": "none",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1133,
@@ -1727,14 +1760,46 @@
      "url": "https://github.com/debar-security/debar/issues/1197",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1221,
+      "title": "Charge extra content to its own work, and name that limit whenever it is reached",
+      "url": "https://github.com/debar-security/debar/pull/1221",
+      "draft": true,
+      "conflicts": true,
+      "gates": {
+       "ci": "none",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1198,
      "title": "The night's fuzzing found an input that fails the fuzz target tar_archives",
      "url": "https://github.com/debar-security/debar/issues/1198",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": null,
+     "pr": {
+      "number": 1221,
+      "title": "Charge extra content to its own work, and name that limit whenever it is reached",
+      "url": "https://github.com/debar-security/debar/pull/1221",
+      "draft": true,
+      "conflicts": true,
+      "gates": {
+       "ci": "none",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
+    },
+    {
+     "number": 1222,
+     "title": "What a mail keeps of its parts while it is read is missing from the stated memory peak",
+     "url": "https://github.com/debar-security/debar/issues/1222",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
