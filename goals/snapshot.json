@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T16:09:45Z",
+ "generatedAt": "2026-12-27T16:19:31Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -202,7 +202,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -223,7 +223,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -499,7 +499,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -520,7 +520,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -997,7 +997,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -1272,7 +1272,7 @@
      "title": "Match macro subsignatures and boundaries inside a body",
      "url": "https://github.com/debar-security/debar/pull/1090",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "pass-merges",
@@ -1838,7 +1838,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -1859,7 +1859,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -2458,7 +2458,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -2479,7 +2479,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -2500,7 +2500,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -2620,7 +2620,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -2641,7 +2641,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -2805,7 +2805,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -3002,10 +3002,10 @@
    "label": "goal: Tooling and process",
    "state": "waiting",
    "counts": {
-    "open": 1,
+    "open": 2,
     "closed14d": 13,
     "active": 0,
-    "waiting": 1
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -3149,6 +3149,18 @@
      "conflicts": false,
      "gates": {
       "ci": "pass",
+      "review": "none",
+      "harness": "none"
+     }
+    },
+    {
+     "number": 1211,
+     "title": "Build acceptance's test programs unoptimised and give amd64 eight shares",
+     "url": "https://github.com/debar-security/debar/pull/1211",
+     "draft": false,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
       "review": "none",
       "harness": "none"
      }
@@ -4154,7 +4166,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -5252,7 +5264,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
