@@ -105,6 +105,13 @@ pub struct Planted {
     pub resealed: fn(&mut [u8]),
 }
 
+pub fn named_in_a_sample_alone(sample: &str) -> &'static [&'static str] {
+    match sample {
+        ole2::UNDER_THE_DEFAULT_PASSWORD => &["encrypted-document"],
+        _ => &[],
+    }
+}
+
 pub fn text_starting_with(marker: &[u8], length: usize) -> Vec<u8> {
     let mut text = marker.to_vec();
     let mut line = 0u32;

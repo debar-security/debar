@@ -142,7 +142,9 @@ fn what_stands_directly_behind_the_end_of_an_archive_or_a_document_is_scanned() 
     let hidden = hidden();
     for (name, file) in files_that_tell_their_end() {
         let alone = bench.scan(&file, &[]);
-        assert_eq!(alone.verdict, "clean", "{requirement}: {name} alone");
+        let named = samples::named_in_a_sample_alone(&name);
+        assert_eq!(alone.named, named, "{requirement}: {name} alone");
+        assert!(alone.detections.is_empty(), "{requirement}: {name} alone");
         for between in [&b""[..], &[0; 700], b"\r\n", b" \r\n\0\0\n"] {
             let found = bench.scan(&[&file, between, &hidden].concat(), &[]);
             assert_eq!(found.detections, [DETECTED], "{requirement}: {name}");
@@ -213,11 +215,10 @@ fn an_archive_found_behind_an_end_ends_too(bench: &Bench, requirement: &str) {
     for (name, first) in files_that_tell_their_end() {
         for between in [&b""[..], &[0; 700], b"\n"] {
             for archive in [&of_a_7z_archive, &of_a_zip_archive] {
+                let found = bench.scan(&[&first, between, archive].concat(), &[]);
                 assert_eq!(
-                    bench
-                        .scan(&[&first, between, archive].concat(), &[])
-                        .verdict,
-                    "clean",
+                    found.named,
+                    samples::named_in_a_sample_alone(&name),
                     "{requirement}: an archive behind {name}"
                 );
             }

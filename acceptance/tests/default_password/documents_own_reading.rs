@@ -62,7 +62,18 @@ fn documents_opened(plain: &[u8]) -> Vec<Named> {
     let another_salt = with_another_salt().bytes();
     let before = text("before", 900);
     let small = plain.len() + 24 < 4096;
+    let another = under_another_password().bytes();
+    let mut opened_by_the_last_information_tried =
+        vec![("EncryptionInfo", another.as_slice()); MOST_TRIED - 1];
+    opened_by_the_last_information_tried.extend([
+        ("EncryptionInfo", information.as_slice()),
+        ("EncryptedPackage", ciphered.as_slice()),
+    ]);
     let mut opened = vec![
+        (
+            "opened by the last information tried",
+            document(&opened_by_the_last_information_tried),
+        ),
         (
             "information elsewhere",
             document(&[
@@ -153,6 +164,11 @@ fn documents_not_opened(plain: &[u8]) -> Vec<Named> {
         ..Information::default()
     }
     .bytes();
+    let of_another_version = Information {
+        version: [3, 3],
+        ..Information::default()
+    }
+    .bytes();
     let another = under_another_password().bytes();
     let information = Information::default().bytes();
     let ciphered = package(plain);
@@ -180,6 +196,14 @@ fn documents_not_opened(plain: &[u8]) -> Vec<Named> {
                     "EncryptedPackage",
                     &package_under(&KEY_WITH_A_SALT_OF_100_BYTES, length, plain),
                 ),
+            ]),
+        ),
+        (
+            "another version",
+            document(&[
+                ("Before", &before),
+                ("EncryptionInfo", &of_another_version),
+                ("EncryptedPackage", &ciphered),
             ]),
         ),
         (

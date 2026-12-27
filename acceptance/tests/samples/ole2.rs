@@ -32,6 +32,7 @@ pub const FORMAT: Format = Format {
     },
 };
 
+pub const UNDER_THE_DEFAULT_PASSWORD: &str = "ole2-under-the-default-password";
 pub const LARGE_STREAM_BYTES: usize = 5_000;
 pub const OLE2_MAGIC_BYTES: usize = 8;
 const LARGEST_SHORT_STREAM_BYTES: usize = 4_095;
@@ -95,7 +96,7 @@ fn planted_default_password_document(marks: &Marks) -> Planted {
         ],
     );
     Planted {
-        name: "ole2-under-the-default-password".to_owned(),
+        name: UNDER_THE_DEFAULT_PASSWORD.to_owned(),
         markers: marks.len(),
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..INFORMATION_AT).collect(),
