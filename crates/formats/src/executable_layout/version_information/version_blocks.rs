@@ -154,16 +154,15 @@ impl<'r> VersionBlocks<'r> {
             if tables_finished.contains(table) {
                 return Ok(Some(length));
             }
-            let walked = strings.walk(
-                table.saturating_add(STRING_TABLE_STRINGS_AT),
-                table.saturating_add(length),
-                resources,
-            )?;
+            let first_string = table.saturating_add(STRING_TABLE_STRINGS_AT);
+            let walked = strings.walk(first_string, table.saturating_add(length), resources)?;
             if walked == Walked::Stopped {
                 return Ok(None);
             }
-            resources.pages.charge(ResourceWork::PlaceMarked)?;
-            resources.room.mark(tables_finished, table)?;
+            if !strings.runs.remember_from(first_string, resources)? {
+                resources.pages.charge(ResourceWork::PlaceMarked)?;
+                resources.room.mark(tables_finished, table)?;
+            }
             Ok(Some(length))
         })
     }
