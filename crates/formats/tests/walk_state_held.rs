@@ -8,10 +8,10 @@ use std::rc::Rc;
 use cap::Cap;
 use debar_formats::{
     BoundedMemory, ByteStore, ContentBeingScanned, ContextOfTheObject,
-    DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule, Limit, LinksInMail,
-    MAIL_MESSAGES, ModuleContext, ModuleOutput, NamesOfMailParts, OLE2_DOCUMENTS, Object,
-    PDF_DOCUMENTS, PDF_STREAM_DECODING_HELD_BYTES, PartBytes, PartRole, ProducedBytesHeld,
-    Production, Reached, Room, StoreError, StoreFault, ZIP_ARCHIVES,
+    DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule, Limit, MAIL_MESSAGES,
+    ModuleContext, ModuleOutput, NamesOfMailParts, OLE2_DOCUMENTS, Object, PDF_DOCUMENTS,
+    PDF_STREAM_DECODING_HELD_BYTES, PartBytes, PartRole, ProducedBytesHeld, Production, Reached,
+    Room, SoughtInAText, StoreError, StoreFault, TextsInMail, ZIP_ARCHIVES,
 };
 use debar_image::{Image, ImageBuilder, MagicTable, ObjectKind, TypeMagic};
 use debar_matching::WorkMeter;
@@ -100,7 +100,7 @@ struct Settings {
     work: WorkMeter,
     type_magic: Option<TypeMagic<'static>>,
     names_of_mail_parts: NamesOfMailParts,
-    links_in_mail: LinksInMail,
+    texts_in_mail: TextsInMail,
     content_being_scanned: ContentBeingScanned,
 }
 
@@ -114,7 +114,7 @@ impl Settings {
             work: WorkMeter::unlimited(),
             type_magic: None,
             names_of_mail_parts: NamesOfMailParts::Tested,
-            links_in_mail: LinksInMail::NotChecked,
+            texts_in_mail: TextsInMail::NotReadAsPages,
             content_being_scanned: ContentBeingScanned::Required,
         }
     }
@@ -153,7 +153,7 @@ impl Settings {
         .keeping_produced_bytes_in(&CountingOnly)
         .typing_by(self.type_magic)
         .testing_the_names_of_mail_parts(self.names_of_mail_parts)
-        .checking_links(self.links_in_mail)
+        .reading_texts_in_mail(self.texts_in_mail)
         .scanning(self.content_being_scanned)
     }
 }
@@ -165,7 +165,7 @@ struct Walked {
     parts: usize,
     kept_parts: usize,
     names: usize,
-    texts_with_links: usize,
+    texts_read_as_pages: usize,
     work_spent: u64,
     refusals: Vec<Reached>,
 }
@@ -201,7 +201,7 @@ fn walked(
     let mut parts_scanned = 0usize;
     let mut kept_parts = 0usize;
     let mut names = 0usize;
-    let mut texts_with_links = 0usize;
+    let mut texts_read_as_pages = 0usize;
     loop {
         let mut context = settings.context(&held);
         let output = parts.next(&mut context)?;
@@ -222,8 +222,8 @@ fn walked(
         if let ModuleOutput::Entry(entry) = &output {
             names = names.saturating_add(usize::from(entry.name.is_some()));
         }
-        if let ModuleOutput::TextWithLinks(_) = &output {
-            texts_with_links = texts_with_links.saturating_add(1);
+        if let ModuleOutput::TextReadAsAPage(_) = &output {
+            texts_read_as_pages = texts_read_as_pages.saturating_add(1);
         }
         if let ModuleOutput::Part(_) | ModuleOutput::Entry(_) = output {
             outputs = outputs.saturating_add(1);
@@ -239,7 +239,7 @@ fn walked(
         parts: parts_scanned,
         kept_parts,
         names,
-        texts_with_links,
+        texts_read_as_pages,
         work_spent: settings.work.spent().saturating_sub(work_before),
         refusals,
     })
@@ -1677,7 +1677,7 @@ fn names_give_way_whatever_the_room(file: &[u8], settings: impl Fn() -> Settings
             },
         )
     };
-    let parts_and_texts = |walked: &Walked| (walked.parts, walked.texts_with_links);
+    let parts_and_texts = |walked: &Walked| (walked.parts, walked.texts_read_as_pages);
     let every_name = within(None, NamesOfMailParts::Tested)?.names;
     let whole = within(None, NamesOfMailParts::NotTested)?;
     let mut only_the_names_were_left_out = false;
@@ -1745,7 +1745,7 @@ fn names_give_way_to_the_text_of_a_message() -> Outcome {
 fn names_give_way_to_the_texts_checked_for_links() -> Outcome {
     let part = "--b\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\nPGEgaHJlZj1odHRwOi8vYS5iPg==\n";
     names_give_way_whatever_the_room(&message_of_named_parts_before(200, part), || Settings {
-        links_in_mail: LinksInMail::Checked,
+        texts_in_mail: TextsInMail::ReadAsPagesFor(SoughtInAText::StyleImagesAndLinks),
         ..Settings::unbounded(ObjectKind::Mail)
     })
 }
