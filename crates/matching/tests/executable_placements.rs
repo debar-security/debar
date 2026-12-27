@@ -569,56 +569,73 @@ fn placing_signatures_at_version_information_keys_stops_within_the_work_budget()
     assert!(work.spent() <= 10_000);
 }
 
-#[test]
-fn version_information_candidates_are_charged_to_the_meter_a_scan_in_memory_is_given() {
+fn spent_placing_at_keys(pattern: Pattern, version_information: Vec<u64>) -> u64 {
     let image = image_with(&[(
         EXECUTABLES,
         in_executable(ExecutableAnchor::VersionInformation, 0),
-        exact(MARKER),
+        pattern,
     )]);
     let image = Image::open(&image).unwrap();
     let object = vec![0u8; 0x2000];
-    let positions: u64 = 1024;
-    let spent_with = |version_information: Vec<u64>| {
-        let request = PatternRequest {
-            selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
-            settings: PatternSettings {
-                bounds: &debar_matching::MatchingBounds::DEFAULT,
-                potentially_unwanted: false,
-                unwanted_categories: UnwantedCategories::Every,
-                every_match: true,
-                largest_object_for_regular_expressions: None,
-                most_files: None,
-                most_extra_files: None,
-                most_held_for_finds: None,
-            },
-            object_length: object.len() as u64,
-            context: ObjectContext::TOP_LEVEL,
-            image_fuzzy_hash: None,
-        };
-        let mut work = WorkMeter::unlimited();
-        scan_object_within(
-            &image,
-            request,
-            || {
-                Ok(Some(ExecutableLayout {
-                    version_information: version_information.into_iter().collect(),
-                    ..layout()
-                }))
-            },
-            &object,
-            &mut work,
-        )
-        .unwrap();
-        work.spent()
+    let request = PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
+        settings: PatternSettings {
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: true,
+            largest_object_for_regular_expressions: None,
+            most_files: None,
+            most_extra_files: None,
+            most_held_for_finds: None,
+        },
+        object_length: object.len() as u64,
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
     };
+    let mut work = WorkMeter::unlimited();
+    scan_object_within(
+        &image,
+        request,
+        || {
+            Ok(Some(ExecutableLayout {
+                version_information: version_information.into_iter().collect(),
+                ..layout()
+            }))
+        },
+        &object,
+        &mut work,
+    )
+    .unwrap();
+    work.spent()
+}
 
-    let without = spent_with(Vec::new());
-    let with_candidates = spent_with((0..positions).collect());
+#[test]
+fn version_information_candidates_are_charged_to_the_meter_a_scan_in_memory_is_given() {
+    let positions: u64 = 1024;
+    let without = spent_placing_at_keys(exact(MARKER), Vec::new());
+    let with_candidates = spent_placing_at_keys(exact(MARKER), (0..positions).collect());
 
     assert!(
         with_candidates >= without + positions * 16 / 256,
         "{with_candidates} work with {positions} version-information positions, {without} without"
+    );
+}
+
+#[test]
+fn keys_too_near_the_end_for_a_signature_are_charged_as_looked_at_and_not_as_candidates() {
+    let positions: u64 = 1024;
+    let longer_than_what_follows_a_key = || exact(&[b'k'; 0x1f00]);
+    let late_keys: Vec<u64> = (0..positions).map(|key| 0x1000 + key).collect();
+
+    let without = spent_placing_at_keys(longer_than_what_follows_a_key(), Vec::new());
+    let with_late_keys = spent_placing_at_keys(longer_than_what_follows_a_key(), late_keys);
+
+    let looked_at = positions * 16 / 256;
+    let spent = with_late_keys - without;
+    assert!(
+        (looked_at..=looked_at + 2).contains(&spent),
+        "{spent} units for {positions} keys too near the end"
     );
 }
 
@@ -746,6 +763,7 @@ fn detected_in_order(
     object: &[u8],
     keys: &[u64],
     chunk: usize,
+    most_held_for_finds: Option<u64>,
 ) -> Vec<String> {
     let bytes = image_with(signatures);
     let image = Image::open(&bytes).unwrap();
@@ -759,7 +777,7 @@ fn detected_in_order(
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
-            most_held_for_finds: None,
+            most_held_for_finds,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -871,7 +889,7 @@ fn what_is_placed_at_many_keys_is_found_as_if_each_key_had_a_signature_of_its_ow
             }
         }
         let mut expected: Vec<String> = Vec::new();
-        for found in detected_in_order(&at_each_key, &object, &[], object.len()) {
+        for found in detected_in_order(&at_each_key, &object, &[], object.len(), None) {
             let index: usize = found.strip_prefix("Test.").unwrap().parse().unwrap();
             if !expected.contains(&named[index]) {
                 expected.push(named[index].clone());
@@ -881,10 +899,56 @@ fn what_is_placed_at_many_keys_is_found_as_if_each_key_had_a_signature_of_its_ow
 
         for chunk in [object.len(), 1_000, 7] {
             assert_eq!(
-                detected_in_order(&at_the_keys, &object, &keys, chunk),
+                detected_in_order(&at_the_keys, &object, &keys, chunk, None),
                 expected,
                 "seed {seed}, {chunk} bytes at a time"
             );
         }
     }
+}
+
+#[test]
+fn signatures_placed_at_a_key_are_found_before_one_found_there_by_its_text() {
+    let mut object = vec![b'.'; 4096];
+    object[1024..1031].copy_from_slice(b"KEYTEXT");
+    let at_the_keys = in_executable(ExecutableAnchor::VersionInformation, 0);
+    let signatures = [
+        (EXECUTABLES, Placement::Anywhere, exact(b"KEYT")),
+        (EXECUTABLES, at_the_keys, exact(b"KEYT")),
+        (EXECUTABLES, at_the_keys, exact(b"KEYTEXT")),
+        (EXECUTABLES, at_the_keys, exact(b"KEYTEXT.")),
+    ];
+    let found_with = |placement: Placement, keys: &[u64], most_held: u64| {
+        let placed: Vec<_> = signatures
+            .iter()
+            .map(|(group, given, pattern)| {
+                let placement = if *given == at_the_keys {
+                    placement
+                } else {
+                    *given
+                };
+                (*group, placement, pattern.clone())
+            })
+            .collect();
+        detected_in_order(&placed, &object, keys, object.len(), Some(most_held))
+    };
+
+    let at_one_place = Placement::FromStart {
+        distance: 1024,
+        shift: 0,
+    };
+    let mut numbers_listed = Vec::new();
+    for most_held in (0..=2048).step_by(32) {
+        let expected = found_with(at_one_place, &[], most_held);
+        for keys in [&[1024][..], &[512, 1024, 2048]] {
+            assert_eq!(
+                found_with(at_the_keys, keys, most_held),
+                expected,
+                "{most_held} bytes, keys at {keys:?}"
+            );
+        }
+        numbers_listed.push(expected.len());
+    }
+    numbers_listed.dedup();
+    assert_eq!(numbers_listed, [0, 1, 2, 3, 4]);
 }
