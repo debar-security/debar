@@ -1649,6 +1649,18 @@ fn a_7z_folder_compressed_with_ppmd_or_split_into_four_streams_by_bcj2_has_its_f
     scanned(&separate, "a PPMd folder for each file")?;
     let (highest, _) = three_files(&[Folder::of(MODEL_OF_THE_HIGHEST_LEVEL)], true);
     scanned(&highest, "a folder with the model of 7-Zip's highest level")?;
+    let (highest_for_each, _) = three_files(
+        &[
+            Folder::of(MODEL_OF_THE_HIGHEST_LEVEL),
+            Folder::of(MODEL_OF_THE_HIGHEST_LEVEL),
+            Folder::of(MODEL_OF_THE_HIGHEST_LEVEL),
+        ],
+        false,
+    );
+    scanned(
+        &highest_for_each,
+        "a folder with that model for each file, each held once the one before is let go",
+    )?;
     let (encoded, _) = three_files(&[Folder::of(Method::Lzma2)], true);
     scanned(
         &encoded.clone().with_an_encoded_header(PPMD),

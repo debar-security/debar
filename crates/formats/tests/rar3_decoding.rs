@@ -884,6 +884,29 @@ fn the_ppmd_model_codes_mixed_content_to_the_same_bytes_at_low_and_high_orders()
 }
 
 #[test]
+fn a_smaller_model_after_a_larger_one_runs_out_of_its_own_memory() {
+    const EIGHT_MEGABYTES: u8 = 7;
+    const ONE_MEGABYTE: u8 = 0;
+    let mut encoder = PpmdEncoder::new();
+    let first = text(10, "a model of eight megabytes");
+    let second = mixed_ppmd_content();
+    let blocks = [(&first, EIGHT_MEGABYTES), (&second, ONE_MEGABYTE)].map(|(contents, memory)| {
+        let mut symbols = encoder.text(contents);
+        symbols.extend(encoder.end_of_file());
+        encoder.block(PpmdHeader::reset(64, memory), &symbols)
+    });
+    let walked = walked_within(
+        archive(&[
+            packed("a.txt", &first, blocks[0].clone()),
+            packed("b.txt", &second, blocks[1].clone()),
+        ]),
+        12 * 1024 * 1024,
+    );
+    assert!(walked.parts == [first, second], "the content differs");
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
 fn ppmd_data_that_ends_early_ends_its_file_there() {
     let contents = noise(20_000, 9);
     let mut encoder = PpmdEncoder::new();
