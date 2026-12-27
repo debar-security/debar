@@ -171,6 +171,19 @@ impl OwnBytesPass {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LayIn {
+    AnEncodedBlock,
+    #[default]
+    AnythingElse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BeingReadFor {
+    ItsEncodedBlocks,
+    AnythingElse,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct UuencodedDataShown {
     pub(crate) first_at: Option<u64>,
@@ -196,8 +209,8 @@ pub(crate) struct Layer<'o> {
     pub(crate) opened_at_a_mark_as: Vec<ObjectKind>,
     pub(crate) uuencoded_data_shown: Option<UuencodedDataShown>,
     pub(crate) blocks_handed_on: Option<Rc<BlocksHandedOn>>,
-    pub(crate) its_blocks_are_being_read: bool,
-    pub(crate) lay_in_a_block: bool,
+    pub(crate) being_read_for: BeingReadFor,
+    pub(crate) lay_in: LayIn,
     pub(crate) laid_out_as: Vec<ObjectKind>,
     pub(crate) tables_read: TablesRead,
     pub(crate) programs_waiting_at_its_hook_points: Vec<SignatureProgramId>,
@@ -267,7 +280,7 @@ pub(crate) struct Begins {
     pub(crate) reading_of_other_parts: Option<ReadingId>,
     pub(crate) text: Option<TextId>,
     pub(crate) uuencoded_data_shown: Option<UuencodedDataShown>,
-    pub(crate) lay_in_a_block: bool,
+    pub(crate) lay_in: LayIn,
 }
 
 impl Begins {
@@ -315,8 +328,8 @@ impl<'o> Layer<'o> {
             opened_at_a_mark_as: Vec::new(),
             uuencoded_data_shown: None,
             blocks_handed_on: None,
-            its_blocks_are_being_read: false,
-            lay_in_a_block: false,
+            being_read_for: BeingReadFor::AnythingElse,
+            lay_in: LayIn::AnythingElse,
             laid_out_as: Vec::new(),
             tables_read: TablesRead::default(),
             programs_waiting_at_its_hook_points: Vec::new(),

@@ -72,8 +72,9 @@ use crate::extra_work::ExtraWork;
 use crate::finds_kept::{ActedOn, FindsKept, room_for_finds_past_the_count};
 use crate::format_modules::FormatModules;
 use crate::layers::{
-    Arrival, Begins, BrokenUnlessOpenedAs, Embedding, FoundByItsBeginning, FoundChild, Layer,
-    Layers, LedTo, Naming, OwnBytesPass, PlaceInTheTree, ProgramExecutable, UuencodedDataShown,
+    Arrival, Begins, BeingReadFor, BrokenUnlessOpenedAs, Embedding, FoundByItsBeginning,
+    FoundChild, LayIn, Layer, Layers, LedTo, Naming, OwnBytesPass, PlaceInTheTree,
+    ProgramExecutable, UuencodedDataShown,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::names_held_back::{MetIn, Name, NamesHeldBack};
@@ -916,7 +917,7 @@ struct WaitingObject<'o> {
     read_from: Option<PlaceInAContainer>,
     text: Option<TextId>,
     uuencoded_data_shown: Option<UuencodedDataShown>,
-    lay_in_a_block: bool,
+    lay_in: LayIn,
 }
 
 const COUNTS_OF_ITS_SHARERS_BYTES: usize = 2 * size_of::<usize>();
@@ -1105,7 +1106,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             read_from,
             text,
             uuencoded_data_shown,
-            lay_in_a_block,
+            lay_in,
             ..
         } = waiting;
         if let (Arrival::ReadAgain, Some(kind)) = (arrival, kind) {
@@ -1130,7 +1131,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.layers
             .push_in_its_place(arrival, bytes, place, self.ledger.work());
         self.the_current_is(text);
-        self.current_mut().lay_in_a_block = lay_in_a_block;
+        self.current_mut().lay_in = lay_in;
         self.current_mut().tables_read = tables_read;
         let flow = self.object_steps(kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
@@ -1399,7 +1400,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.current_mut().reading_of_other_parts = begins.reading_of_other_parts;
         }
         self.the_current_is(begins.text);
-        self.current_mut().lay_in_a_block = begins.lay_in_a_block;
+        self.current_mut().lay_in = begins.lay_in;
         let flow = self.object_steps(given_kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
@@ -1719,7 +1720,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             read_from,
             text: begins.text,
             uuencoded_data_shown: begins.uuencoded_data_shown,
-            lay_in_a_block: begins.lay_in_a_block,
+            lay_in: begins.lay_in,
         });
         let memory = self.regenerated_reading.clone();
         self.current_mut()
@@ -3528,7 +3529,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let mut places = self.places_of(&part, its_own_windows.as_slice());
         places.begins.text = self.text_read_in(&part);
-        places.begins.lay_in_a_block = self.its_blocks_are_being_read();
+        places.begins.lay_in = self.what_a_part_of_it_lies_in();
         self.last_popped = LastPopped::NotScanned;
         let in_the_account = PartInTheAccount::taken_from(&mut part.bytes);
         self.last_part_scanned = None;
@@ -6324,20 +6325,26 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             ),
         );
         self.current_mut().blocks_handed_on = Some(Rc::new(blocks));
-        self.current_mut().its_blocks_are_being_read = true;
+        self.current_mut().being_read_for = BeingReadFor::ItsEncodedBlocks;
         let flow = self.run_those(self.modules.claiming(ObjectKind::Uuencoded));
-        self.current_mut().its_blocks_are_being_read = false;
+        self.current_mut().being_read_for = BeingReadFor::AnythingElse;
         flow
     }
 
-    fn its_blocks_are_being_read(&self) -> bool {
+    fn what_a_part_of_it_lies_in(&self) -> LayIn {
         let current = self.current();
-        current.its_blocks_are_being_read || current.kind == Some(ObjectKind::Uuencoded)
+        if current.being_read_for == BeingReadFor::ItsEncodedBlocks
+            || current.kind == Some(ObjectKind::Uuencoded)
+        {
+            LayIn::AnEncodedBlock
+        } else {
+            LayIn::AnythingElse
+        }
     }
 
     fn a_block_starts_in_what_lay_in_one(&mut self) -> Result<bool, ScanFailure> {
         let kind = self.current_kind();
-        let may_hold_one = self.current().lay_in_a_block
+        let may_hold_one = self.current().lay_in == LayIn::AnEncodedBlock
             && (KINDS_OF_PLAIN_TEXT.contains(&kind) || kind == ObjectKind::BinaryData)
             && self.asks_for_what_the_reference_passes_over()
             && !self.is_a_text_of_a_message()
