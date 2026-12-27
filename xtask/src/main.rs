@@ -41,7 +41,9 @@ use xtask::setting_defaults::SETTINGS_TABLE;
 use xtask::shard::Shard;
 use xtask::start;
 use xtask::task_outcome::{TaskError, TaskReport};
-use xtask::test_shares::{ListedTests, TEST_SECONDS, TestSeconds, TestShare};
+use xtask::test_shares::{
+    BUILT_WITH_ACCEPTANCE, ListedTests, TEST_SECONDS, TestSeconds, TestShare,
+};
 use xtask::unsafe_code::{
     UNSAFE_BLOCKS, crate_roots, roots_without_the_promise, unsafe_inventory_findings, unsafe_uses,
 };
@@ -129,6 +131,7 @@ const WITHOUT_TESTS: &str = "--without-tests";
 const MUST_AUDIT: &str = "--must-audit";
 const SHARD_OPTION: &str = "--shard";
 const BUILT_BEFORE: &str = "--built-before";
+const THE_OTHER_TESTS: &str = "--but-those-of-acceptance";
 const BUILT: &str = "target/built";
 const BUILT_TESTS: &str = "target/built/tests.tar.zst";
 const PROGRAMS: &str = "programs";
@@ -305,6 +308,9 @@ fn main() -> ExitCode {
         {
             run_tests_built_before(&root, Shard::parse(shard)?)
         }
+        [task, others] if task == "tests" && others == THE_OTHER_TESTS => {
+            run_the_other_tests(&root)
+        }
         [task] if task == "build-tests" => build_tests(&root),
         [task] if task == "build-programs" => build_programs(&root),
         [task] if task == "fuzz" => run_fuzz_targets(&root, FUZZ_SECONDS_PER_TARGET, None),
@@ -358,7 +364,7 @@ fn run_board_task(name: &str, task: BoardTask, arguments: &[String]) -> ExitCode
 fn usage() -> Failure {
     let checks: Vec<&str> = EVERY_CHANGE.iter().map(|check| check.name()).collect();
     Failure(format!(
-        "usage: cargo xtask <task>\n  workflow-advisories [--must-audit]  audit the workflows against GitHub's advisories; GitHub refusing over its limit is said and passes unless --must-audit is given\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT [{BUILT_BEFORE}]  run one share of the tests, each share taking as long by {TEST_SECONDS}; {BUILT_BEFORE} runs what the next two built, here or on another machine, and builds nothing\n  build-tests    build every test program into {BUILT_TESTS}\n  build-programs  build the release programs the tests start into {PACKED_PROGRAMS}\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS [{SHARD_OPTION} NUMBER/COUNT]]  run every fuzz target, or one share of them, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET}), as many at once as the machine has processors\n  {}\n                 search every format, or those named, for files whose scan costs more than twice what it is charged, or less than half of it when looking for cheap ones (default 60 seconds and three at once); fails when it finds one\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n  {RELEASE_ARCHIVE} [{JOBS_OPTION} COUNT]  build the programs from this commit and pack them as a release does, into {RELEASE_ARCHIVE_DIRECTORY}; the same commit gives the same bytes wherever it is built\n{BOARD_TASK_USAGE}",
+        "usage: cargo xtask <task>\n  workflow-advisories [--must-audit]  audit the workflows against GitHub's advisories; GitHub refusing over its limit is said and passes unless --must-audit is given\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT [{BUILT_BEFORE}]  run one share of the tests, each share taking as long by {TEST_SECONDS}; {BUILT_BEFORE} runs what the next two built, here or on another machine, and builds nothing\n  tests {THE_OTHER_TESTS}  build and run the tests build-tests leaves out\n  build-tests    build the test programs of acceptance, and of the crates that must be built with it, into {BUILT_TESTS}\n  build-programs  build the release programs the tests start into {PACKED_PROGRAMS}\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS [{SHARD_OPTION} NUMBER/COUNT]]  run every fuzz target, or one share of them, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET}), as many at once as the machine has processors\n  {}\n                 search every format, or those named, for files whose scan costs more than twice what it is charged, or less than half of it when looking for cheap ones (default 60 seconds and three at once); fails when it finds one\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n  {RELEASE_ARCHIVE} [{JOBS_OPTION} COUNT]  build the programs from this commit and pack them as a release does, into {RELEASE_ARCHIVE_DIRECTORY}; the same commit gives the same bytes wherever it is built\n{BOARD_TASK_USAGE}",
         checks.join("\n  "),
         cost_search::USAGE
     ))
@@ -388,19 +394,25 @@ fn screen_the_fuzz_manifest(root: &Path) -> Result<(), Failure> {
 
 fn build_tests(root: &Path) -> Result<(), Failure> {
     std::fs::create_dir_all(root.join(BUILT))?;
-    run_command_with_environment(
-        root,
-        "cargo",
+    let archive = [
         &[
             "nextest",
             "archive",
-            "--workspace",
             "--locked",
             "--archive-file",
             BUILT_TESTS,
         ],
-        &WITHOUT_WHAT_NO_TEST_READS,
-    )
+        packages("--package").as_slice(),
+    ]
+    .concat();
+    run_command_with_environment(root, "cargo", &archive, &WITHOUT_WHAT_NO_TEST_READS)
+}
+
+fn packages(option: &'static str) -> Vec<&'static str> {
+    BUILT_WITH_ACCEPTANCE
+        .iter()
+        .flat_map(|package| [option, package])
+        .collect()
 }
 
 fn build_programs(root: &Path) -> Result<(), Failure> {
@@ -453,6 +465,42 @@ fn run_tests(root: &Path, shard: Option<Shard>) -> Result<(), Failure> {
     )
 }
 
+fn run_the_other_tests(root: &Path) -> Result<(), Failure> {
+    let others = [
+        &["--workspace", "--locked"],
+        packages("--exclude").as_slice(),
+    ]
+    .concat();
+    let run = [&["nextest", "run"], others.as_slice()].concat();
+    let build = [run.as_slice(), &["--no-run"]].concat();
+    run_command_with_environment(root, "cargo", &build, &WITHOUT_WHAT_NO_TEST_READS)?;
+    list_the_tests(root, &others, &WITHOUT_WHAT_NO_TEST_READS)?;
+    run_command_with_environment(root, "cargo", &run, &WITHOUT_WHAT_NO_TEST_READS)
+        .map_err(|_| Failure("tests failed".to_owned()))?;
+    keep_what_the_share_ran(root)
+}
+
+fn list_the_tests(
+    root: &Path,
+    from: &[&str],
+    settings: &[(&str, &str)],
+) -> Result<String, Failure> {
+    let list = [&["nextest", "list", "--message-format", "json"], from].concat();
+    let listing = command_output_with_environment(root, "cargo", &list, settings)?;
+    let reported = root.join(TESTS_OF_THE_SHARE);
+    std::fs::create_dir_all(&reported)?;
+    std::fs::write(reported.join("listed.json"), &listing)?;
+    Ok(listing)
+}
+
+fn keep_what_the_share_ran(root: &Path) -> Result<(), Failure> {
+    std::fs::copy(
+        root.join(WHAT_NEXTEST_RAN),
+        root.join(TESTS_OF_THE_SHARE).join("junit.xml"),
+    )?;
+    Ok(())
+}
+
 fn run_tests_built_before(root: &Path, shard: Shard) -> Result<(), Failure> {
     let here = root
         .to_str()
@@ -487,11 +535,7 @@ fn run_tests_built_before(root: &Path, shard: Shard) -> Result<(), Failure> {
         ],
         BUILT_PROGRAMS,
     )?;
-    std::fs::copy(
-        root.join(WHAT_NEXTEST_RAN),
-        root.join(TESTS_OF_THE_SHARE).join("junit.xml"),
-    )?;
-    Ok(())
+    keep_what_the_share_ran(root)
 }
 
 fn run_built_tests(
@@ -501,15 +545,8 @@ fn run_built_tests(
     run_from: &[&str],
     programs: &str,
 ) -> Result<(), Failure> {
-    let list = [
-        &["nextest", "list", "--message-format", "json"],
-        listed_from,
-    ]
-    .concat();
-    let listing = command_output(root, "cargo", &list)?;
+    let listing = list_the_tests(root, listed_from, &[])?;
     let reported = root.join(TESTS_OF_THE_SHARE);
-    std::fs::create_dir_all(&reported)?;
-    std::fs::write(reported.join("listed.json"), &listing)?;
     let listed = ListedTests::parse(&listing)?;
     let updater_tests = listed
         .path_of(UPDATER)
@@ -1241,8 +1278,18 @@ fn run_command_with_environment(
 }
 
 fn command_output(root: &Path, program: &str, arguments: &[&str]) -> Result<String, Failure> {
+    command_output_with_environment(root, program, arguments, &[])
+}
+
+fn command_output_with_environment(
+    root: &Path,
+    program: &str,
+    arguments: &[&str],
+    environment: &[(&str, &str)],
+) -> Result<String, Failure> {
     let output = start::program(program)
         .args(arguments)
+        .envs(environment.iter().copied())
         .current_dir(root)
         .output()
         .map_err(|error| Failure(format!("cannot run {program}: {error}")))?;
