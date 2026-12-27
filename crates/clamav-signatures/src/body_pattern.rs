@@ -19,6 +19,7 @@ const ELEMENTS_A_PREFILTER_NEEDS: usize = 2;
 const SHORTEST_PART: usize = 2;
 const SHORTEST_FIXED_RUN: usize = 2;
 const LOW_NIBBLE: u8 = 0x0f;
+const LONGEST_RUN_SEARCHED_BY: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MalformedBody {
@@ -148,12 +149,19 @@ impl Token {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LettersMatch {
+    AsWritten,
+    InEitherCase,
+}
+
 pub fn read_body(text: &[u8], target: u32) -> Result<ReadBody, MalformedBody> {
     read_body_at_least(
         text,
         ByteWidth::Narrow,
         SHORTEST_PLAIN_EXTENDED_BODY,
         PREFILTERED_TARGETS.contains(&target),
+        LettersMatch::AsWritten,
     )
 }
 
@@ -161,12 +169,14 @@ pub fn read_subsignature_body(
     text: &[u8],
     width: ByteWidth,
     target: u32,
+    letters: LettersMatch,
 ) -> Result<ReadBody, MalformedBody> {
     read_body_at_least(
         text,
         width,
         SHORTEST_PLAIN_SUBSIGNATURE_BODY,
         PREFILTERED_TARGETS.contains(&target),
+        letters,
     )
 }
 
@@ -176,6 +186,7 @@ pub fn read_type_recognition_body(text: &[u8]) -> Result<ReadBody, MalformedBody
         ByteWidth::Narrow,
         SHORTEST_PLAIN_TYPE_RECOGNITION_BODY,
         false,
+        LettersMatch::AsWritten,
     )
 }
 
@@ -184,6 +195,7 @@ fn read_body_at_least(
     width: ByteWidth,
     shortest_plain_body: usize,
     prefiltered: bool,
+    letters: LettersMatch,
 ) -> Result<ReadBody, MalformedBody> {
     let mut reader = Reader::over(text);
     let mut tokens = Vec::new();
@@ -200,11 +212,12 @@ fn read_body_at_least(
     let longest_part = longest_part_as_the_reference_counts(&tokens, ByteWidth::Narrow);
     let mut elements = Vec::new();
     for part in split_into_parts(with_its_any_bytes_written_out(tokens))? {
-        let edges = PartWithItsEdges::of(part.tokens, width);
+        let mut edges = PartWithItsEdges::of(part.tokens, width);
         validate_part(&edges.inner)?;
         if prefiltered && !begins_with_prefilter_elements(&edges.inner) {
             return Err(MalformedBody::NoPrefilterInPart);
         }
+        ask_for_bytes_before_the_run(&mut edges.inner, letters);
         elements.extend(part.gap_before);
         elements.extend(edges.into_elements()?);
     }
@@ -377,6 +390,60 @@ fn validate_part(inner: &[Token]) -> Result<(), MalformedBody> {
         return Err(MalformedBody::NoFixedPairInPart);
     }
     Ok(())
+}
+
+fn ask_for_bytes_before_the_run(inner: &mut [Token], letters: LettersMatch) {
+    let run_at = start_of_the_run_searched_by(inner, letters);
+    for token in inner.iter_mut().take(run_at) {
+        if let Token::Choice(strings) = token {
+            strings.retain(|string| !string.is_empty());
+        }
+    }
+}
+
+fn start_of_the_run_searched_by(inner: &[Token], letters: LettersMatch) -> usize {
+    let zeros_begin_it = letters == LettersMatch::InEitherCase;
+    let fixed = |token: &Token| match token {
+        Token::Byte(byte) if byte.is_exact() => Some(byte.value),
+        _ => None,
+    };
+    let first: Vec<u8> = inner
+        .iter()
+        .take(LONGEST_RUN_SEARCHED_BY)
+        .map_while(fixed)
+        .collect();
+    if first.len() == LONGEST_RUN_SEARCHED_BY.min(inner.len())
+        && (zeros_begin_it || first.iter().any(|byte| *byte != 0))
+    {
+        return 0;
+    }
+    let mut longest = SHORTEST_FIXED_RUN;
+    let mut last_longest = (0, false);
+    let mut first_pair = None;
+    for start in 0..inner.len() {
+        let run: Vec<u8> = inner
+            .iter()
+            .skip(start)
+            .take(LONGEST_RUN_SEARCHED_BY)
+            .map_while(fixed)
+            .collect();
+        if run.len() < longest {
+            continue;
+        }
+        let begins_with_zeros = !zeros_begin_it && run.starts_with(&[0; SHORTEST_FIXED_RUN]);
+        if !begins_with_zeros {
+            if run.len() == LONGEST_RUN_SEARCHED_BY {
+                return start;
+            }
+            first_pair.get_or_insert(start);
+        }
+        longest = run.len();
+        last_longest = (start, begins_with_zeros);
+    }
+    match (last_longest, first_pair) {
+        ((_, true), Some(pair)) => pair,
+        ((start, _), _) => start,
+    }
 }
 
 struct PartWithItsEdges {
@@ -647,11 +714,7 @@ impl<'t> Reader<'t> {
             .flatten()
             .any(|branch| matches!(branch, Branch::Group(_)));
         let strings = expand(&branches, started)?;
-        let strings: Vec<Vec<MaskedByte>> = strings
-            .into_iter()
-            .filter(|string| !string.is_empty())
-            .collect();
-        if strings.is_empty() {
+        if matches!(strings.as_slice(), [only] if only.is_empty()) {
             return Err(MalformedBody::Empty);
         }
         if !negated {
@@ -807,10 +870,7 @@ fn expand(branches: &[Vec<Branch>], at: usize) -> Result<Vec<Vec<MaskedByte>>, M
                     }
                 }
                 Branch::Group(nested) => {
-                    let options: Vec<Vec<MaskedByte>> = expand(nested, at)?
-                        .into_iter()
-                        .filter(|option| !option.is_empty())
-                        .collect();
+                    let options = expand(nested, at)?;
                     let grown_count = partial.len().saturating_mul(options.len());
                     if grown_count > MOST_EXPANDED_ALTERNATIVES {
                         return Err(MalformedBody::TooManyAlternatives { at });
@@ -946,5 +1006,60 @@ mod tests {
             [(5, Some(7)), (6, Some(6))],
             "a plain number stays a gap after a range"
         );
+    }
+
+    fn may_hold_no_bytes(body: &str, letters: LettersMatch) -> Vec<bool> {
+        let read =
+            read_subsignature_body(body.as_bytes(), ByteWidth::Narrow, u32::MAX, letters).unwrap();
+        read.pattern
+            .elements
+            .iter()
+            .filter_map(|element| match element {
+                PatternElement::Choice(strings) => Some(strings.iter().any(Vec::is_empty)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn alternatives_may_hold_no_bytes_only_behind_the_run_a_part_is_found_by() {
+        let (kept, asked) = (true, false);
+        for (body, as_written, in_either_case) in [
+            ("616263(64|)65", vec![kept], vec![kept]),
+            ("6162(63|)646566", vec![asked], vec![asked]),
+            ("6162(63|)6465", vec![asked], vec![asked]),
+            ("6162(63|)64", vec![kept], vec![kept]),
+            ("6162(63|)6465(66|)67", vec![asked, kept], vec![asked, kept]),
+            ("6162??(63|)64(65|)6667", vec![asked; 2], vec![asked; 2]),
+            ("61(6263|)6465", vec![asked], vec![asked]),
+            (
+                "616263(64|)*6162(63|)646566",
+                vec![kept, asked],
+                vec![kept, asked],
+            ),
+            ("61[1-2]6263(64|)6566", vec![asked], vec![asked]),
+            ("000061(62|)63", vec![kept], vec![kept]),
+            ("000000(62|)6364", vec![kept], vec![kept]),
+            ("000000(62|)636465", vec![asked], vec![kept]),
+            ("6162(63|)000064", vec![kept], vec![asked]),
+            ("6162(63|)0000", vec![kept], vec![asked]),
+            ("0000(63|)6162(64|)65", vec![asked, kept], vec![asked, kept]),
+            (
+                "6162(63|)00000061(64|)",
+                vec![kept, kept],
+                vec![asked, kept],
+            ),
+        ] {
+            assert_eq!(
+                may_hold_no_bytes(body, LettersMatch::AsWritten),
+                as_written,
+                "{body}"
+            );
+            assert_eq!(
+                may_hold_no_bytes(body, LettersMatch::InEitherCase),
+                in_either_case,
+                "{body}::i"
+            );
+        }
     }
 }

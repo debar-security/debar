@@ -189,6 +189,11 @@ fn bodies_the_format_rejects_fail_the_compile() {
             MalformedBody::NegatedGenericAlternatives { at: 4 },
         ),
         (
+            "4142!(43|)",
+            MalformedBody::NegatedGenericAlternatives { at: 4 },
+        ),
+        ("414243()44", MalformedBody::Empty),
+        (
             "4142434445[0-33]46",
             MalformedBody::MisplacedLoneByteDistance { at: 10 },
         ),
@@ -214,6 +219,7 @@ Test.Negated:0:*:4142!(43|44)!(4546|4748)4950
 Test.Nested:0:*:4142(43(44|45)|46)4748
 Test.Classes:0:*:(B)414243(W)44(L)4546(B)
 Test.Negated.Edge:0:*:414243!(B)
+Test.BytesOrNone:0:*:41424344(4546|)(|47)(48(49|)(|)|)4a(4b|)
 ";
     assert!(
         outcomes(text)
