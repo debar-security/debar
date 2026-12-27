@@ -1,7 +1,6 @@
-use std::collections::VecDeque;
 use std::rc::Rc;
 
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, PartOutcome};
@@ -10,6 +9,12 @@ use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, PartBytes, PartSource};
 use crate::object::{Object, Regenerable};
 use crate::ole2::codepages::Decoding;
+use crate::ole2::deciphered_stream::{
+    DecipheredStream, GivenDeciphered, StreamsDeciphered, ends_the_references_walk, is_large,
+};
+use crate::ole2::default_password::{
+    KeysOfTheDefaultPassword, cipher_where_the_reference_reads_it,
+};
 use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::distributed_stream::starts_as_a_distributed_stream;
 use crate::ole2::findings::Findings;
@@ -17,6 +22,7 @@ use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
 use crate::ole2::hangul_document_information::ItemsNeverCompressed;
 use crate::ole2::hangul_documents::{HangulHeader, StreamsBeginning, number_of_a_binary_item};
 use crate::ole2::header::{Header, header_of};
+use crate::ole2::pending_outputs::PendingOutputs;
 use crate::ole2::powerpoint_storages::StoragesTheReferenceReads;
 use crate::ole2::project_text::ModuleSource;
 use crate::ole2::project_text_reading::{ModuleStreams, StreamsOfAModule};
@@ -24,8 +30,7 @@ use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::stream_decoding::{
     AsciiInTheText, Compressed, CompressedAs, InflatedUpTo, ListedFor, NotWhole, WorkbookListed,
-    child, file_of_the_package, found_by_debar_alone, inflated_stream, listing_and_pictures_of,
-    project_text_of,
+    child, file_of_the_package, inflated_stream, listing_and_pictures_of, project_text_of,
 };
 use crate::ole2::streams_left_out::{
     LeftOutStep, NotLookedFor, RawStreamsInflated, ReadByTheReference, StoragesHandedOver,
@@ -38,8 +43,9 @@ pub struct DocumentStreams<'o> {
     sectors: Option<Rc<Sectors<'o>>>,
     initial_scan_budget: u64,
     phase: Phase<'o>,
-    pending: VecDeque<ModuleOutput<'o>>,
+    pending: PendingOutputs<'o>,
     encryption_reported: bool,
+    keys: KeysOfTheDefaultPassword,
 }
 
 enum Phase<'o> {
@@ -58,6 +64,13 @@ struct Pass<'o> {
     scan_budget: u64,
     items_never_compressed: Option<ItemsNeverCompressed>,
     raw_streams: Option<RawStreamsInflated>,
+    deciphered: Option<StreamsDeciphered>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TheWalk {
+    GoesOn,
+    EndsHere,
 }
 
 struct FolderPass<'o> {
@@ -84,8 +97,9 @@ impl<'o> DocumentStreams<'o> {
             sectors: None,
             initial_scan_budget: context.scan_bytes_left().unwrap_or(u64::MAX),
             phase: Phase::Opening,
-            pending: VecDeque::new(),
+            pending: PendingOutputs::default(),
             encryption_reported: false,
+            keys: KeysOfTheDefaultPassword::default(),
         }
     }
 }
@@ -96,7 +110,7 @@ impl<'o> PartSource<'o> for DocumentStreams<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
-            if let Some(output) = self.pending.pop_front() {
+            if let Some(output) = self.next_pending(context)? {
                 return Ok(Some(output));
             }
             let stepped = self.step(context);
@@ -115,6 +129,21 @@ enum Stepped {
 }
 
 impl<'o> DocumentStreams<'o> {
+    fn next_pending(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        loop {
+            match (self.pending.next(context), &self.phase) {
+                (Err(error), Phase::LeftOut(_)) => {
+                    self.phase = Phase::Finished;
+                    context.left_out_for_want_of_work(error)?;
+                }
+                (output, _) => return output,
+            }
+        }
+    }
+
     fn step(&mut self, context: &mut ModuleContext) -> Result<Stepped, ModuleError> {
         match std::mem::replace(&mut self.phase, Phase::Finished) {
             Phase::Opening => self.phase = self.open(context)?,
@@ -125,6 +154,7 @@ impl<'o> DocumentStreams<'o> {
                     self.report_encryption(pass.findings, context);
                     let read = ReadByTheReference {
                         raw_streams: pass.raw_streams,
+                        deciphered: pass.deciphered,
                         ..ReadByTheReference::with(pass.findings, StreamsHandedOver::AsRead)
                     };
                     self.phase = self.streams_left_out(read, context)?;
@@ -164,11 +194,10 @@ impl<'o> DocumentStreams<'o> {
         let Some(mut beyond) = context.beyond_the_reference() else {
             return Ok(());
         };
-        let mut found = VecDeque::new();
+        let mut found = PendingOutputs::default();
         let stepped = left.step(&mut beyond, &mut found);
         context.name_what_was_left_out_of(beyond);
-        self.pending
-            .extend(found.into_iter().map(found_by_debar_alone));
+        self.pending.append_as_extra_content(found);
         match stepped {
             Ok(LeftOutStep::On) => self.phase = Phase::LeftOut(left),
             Ok(LeftOutStep::Ended) => {
@@ -187,7 +216,7 @@ impl<'o> DocumentStreams<'o> {
 
     fn streams_left_out(
         &mut self,
-        by_the_reference: ReadByTheReference,
+        mut by_the_reference: ReadByTheReference,
         context: &mut ModuleContext,
     ) -> Result<Phase<'o>, ModuleError> {
         let (Some(sectors), Some(mut beyond)) = (&self.sectors, context.beyond_the_reference())
@@ -201,6 +230,7 @@ impl<'o> DocumentStreams<'o> {
                 .is_some_and(HangulHeader::says_encrypted),
             ..Findings::default()
         };
+        by_the_reference.keys = std::mem::take(&mut self.keys);
         let left = StreamsLeftOut::of(
             sectors,
             by_the_reference,
@@ -244,6 +274,16 @@ impl<'o> DocumentStreams<'o> {
             return Ok(Phase::Finished);
         };
         first.look(context, &mut self.pending)?;
+        let mut deciphered = None;
+        if first.counted > 0 && !first.findings.streams_go_to_a_folder() {
+            deciphered = cipher_where_the_reference_reads_it(
+                &self.document,
+                sectors.geometry(),
+                &mut self.keys,
+                &context.work(),
+            )?
+            .map(|cipher| StreamsDeciphered::with(cipher, sectors.memory()));
+        }
         self.report_encryption(first.findings, context);
         if first.counted == 0 {
             let read = ReadByTheReference::with(first.findings, StreamsHandedOver::NotAtAll);
@@ -252,12 +292,13 @@ impl<'o> DocumentStreams<'o> {
         let findings = first.findings;
         drop(first);
         self.report_facts(findings, Findings::default(), context);
-        let Some(second) = Pass::new(sectors, findings, self.initial_scan_budget) else {
+        let Some(mut second) = Pass::new(sectors, findings, self.initial_scan_budget) else {
             return Ok(Phase::Finished);
         };
         if findings.streams_go_to_a_folder() {
             return second.into_folders(context, &mut self.pending);
         }
+        second.deciphered = deciphered;
         Ok(Phase::StreamsAsRead(second))
     }
 
@@ -294,12 +335,9 @@ impl<'o> DocumentStreams<'o> {
                 Fact::Unsupported(Unsupported::MacroSheetInABookStream),
             ),
         ];
-        self.pending.extend(
-            facts
-                .into_iter()
-                .filter(|(wanted, _)| *wanted)
-                .map(|(_, fact)| ModuleOutput::Fact(fact)),
-        );
+        for (_, fact) in facts.into_iter().filter(|(wanted, _)| *wanted) {
+            self.pending.push_back(ModuleOutput::Fact(fact));
+        }
     }
 
     fn report_encryption(&mut self, findings: Findings, context: &ModuleContext) {
@@ -325,13 +363,14 @@ impl<'o> Pass<'o> {
             scan_budget,
             items_never_compressed: None,
             raw_streams: None,
+            deciphered: None,
         })
     }
 
     fn look(
         &mut self,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
+        pending: &mut PendingOutputs<'o>,
     ) -> Result<(), InputError> {
         while let Some(visit) = self.next_visit(context)? {
             let entry = match visit {
@@ -354,7 +393,7 @@ impl<'o> Pass<'o> {
     fn into_folders(
         mut self,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
+        pending: &mut PendingOutputs<'o>,
     ) -> Result<Phase<'o>, ModuleError> {
         let mut folders = Folders::within(self.sectors.memory());
         while let Some(visit) = self.next_visit(context)? {
@@ -410,7 +449,7 @@ impl<'o> Pass<'o> {
     fn next_stream_as_read(
         &mut self,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
+        pending: &mut PendingOutputs<'o>,
     ) -> Result<bool, ModuleError> {
         while let Some(visit) = self.next_visit(context)? {
             let entry = match visit {
@@ -423,7 +462,9 @@ impl<'o> Pass<'o> {
             };
             match self.admission(&entry, context) {
                 Admission::Counted => {
-                    self.stream_as_read(&entry, context, pending)?;
+                    if self.stream_as_read(&entry, context, pending)? == TheWalk::EndsHere {
+                        return Ok(false);
+                    }
                     if !pending.is_empty() {
                         return Ok(true);
                     }
@@ -439,13 +480,23 @@ impl<'o> Pass<'o> {
         &mut self,
         entry: &DirectoryEntry,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
-    ) -> Result<(), ModuleError> {
+        pending: &mut PendingOutputs<'o>,
+    ) -> Result<TheWalk, ModuleError> {
         let sectors = Rc::clone(&self.sectors);
         let Some(stream) = ChainedStream::to_hand_on(sectors, entry.chain, context.accounts())?
         else {
-            return Ok(());
+            return Ok(TheWalk::GoesOn);
         };
+        if let Some(deciphered) = &mut self.deciphered
+            && is_large(entry.chain, self.sectors.geometry())
+        {
+            if ends_the_references_walk(&stream, entry.chain) {
+                deciphered.the_walk_ended_at(entry.index);
+                return Ok(TheWalk::EndsHere);
+            }
+            self.deciphered_as_read(entry, stream, context, pending)?;
+            return Ok(TheWalk::GoesOn);
+        }
         let method = self
             .findings
             .compressed_to_the_reference(entry.name.as_deref(), &stream)?;
@@ -480,10 +531,49 @@ impl<'o> Pass<'o> {
                     self.sectors.note_reading_refused();
                 }
             }
-            return Ok(());
+            return Ok(TheWalk::GoesOn);
         }
         pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
-        Ok(())
+        Ok(TheWalk::GoesOn)
+    }
+
+    fn deciphered_as_read(
+        &mut self,
+        entry: &DirectoryEntry,
+        stream: ChainedStream<'o>,
+        context: &mut ModuleContext,
+        pending: &mut PendingOutputs<'o>,
+    ) -> Result<(), ModuleError> {
+        let Some(deciphered) = &mut self.deciphered else {
+            return Ok(());
+        };
+        let reads_what_is_left = context.beyond_the_reference().is_some();
+        let cipher = deciphered.cipher();
+        let name = entry.name.as_deref();
+        let stream = DecipheredStream::of(stream, cipher, context.accounts(), context.work())?;
+        let method = self.findings.compressed_to_the_reference(name, &stream)?;
+        let given = match method {
+            None => GivenDeciphered::AsItIs {
+                length: stream.length(),
+            },
+            Some(_) => GivenDeciphered::Inflated,
+        };
+        if !deciphered.noted(entry.chain, given) {
+            self.sectors.note_reading_refused();
+        }
+        let Some(method) = method else {
+            pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
+            return Ok(());
+        };
+        let mut not_whole = |_: &mut ModuleContext| {
+            Ok(if reads_what_is_left {
+                NotWhole::NeverCompressed
+            } else {
+                NotWhole::Damaged
+            })
+        };
+        let compressed = Compressed::from_its_start(method, &mut not_whole);
+        inflated_stream(Box::new(stream), compressed, context, pending).map(drop)
     }
 
     fn is_never_compressed(
@@ -575,7 +665,7 @@ impl<'o> FolderPass<'o> {
     fn next_stream_in_a_folder(
         &mut self,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
+        pending: &mut PendingOutputs<'o>,
     ) -> Result<bool, ModuleError> {
         if context.last_part() == Some(PartOutcome::Refused(Limit::MostFiles)) {
             return Ok(false);
@@ -678,7 +768,7 @@ impl<'o> FolderPass<'o> {
     fn next_storage(
         &mut self,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
+        pending: &mut PendingOutputs<'o>,
     ) -> Result<bool, ModuleError> {
         while let Some((chain, storages)) = &mut self.storages {
             let Some(storage) = storages.next(context)? else {
@@ -701,7 +791,7 @@ fn most_storage_levels(context: &ModuleContext) -> u32 {
     context.deepest_level().saturating_add(1)
 }
 
-fn ended(end: WalkEnd, context: &mut ModuleContext, pending: &mut VecDeque<ModuleOutput<'_>>) {
+fn ended(end: WalkEnd, context: &mut ModuleContext, pending: &mut PendingOutputs<'_>) {
     match end {
         WalkEnd::TooDeep => context.reached(Limit::DeepestLevel),
         WalkEnd::ReadingRefused => context.reached_silently(Limit::RegeneratedReadingMemory),

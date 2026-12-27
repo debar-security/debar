@@ -53,6 +53,13 @@ pub(crate) enum Arrival {
     View(ViewOf),
     Embedded(Embedding),
     Retyped,
+    ReadAgain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FoundByItsBeginning {
+    AsNothingElse,
+    PerhapsAsAnotherKind,
 }
 
 impl Arrival {
@@ -65,6 +72,7 @@ impl Arrival {
             | Self::PartAnotherOpensAs(_)
             | Self::NormalisedPart
             | Self::Embedded(_)
+            | Self::ReadAgain
             | Self::Retyped => SetupWork::ObjectTakenUp,
         }
     }
@@ -76,7 +84,7 @@ impl Arrival {
             | Self::OwnBytesOnly
             | Self::NormalisedPart
             | Self::View(_) => true,
-            Self::TopLevel | Self::Embedded(_) | Self::Retyped => false,
+            Self::TopLevel | Self::Embedded(_) | Self::Retyped | Self::ReadAgain => false,
         }
     }
 
@@ -85,13 +93,20 @@ impl Arrival {
     }
 
     const fn is_held_by_the_layer_it_was_taken_from(self) -> bool {
-        !matches!(self, Self::View(ViewOf::TheObject) | Self::NormalisedPart)
+        !matches!(
+            self,
+            Self::View(ViewOf::TheObject) | Self::NormalisedPart | Self::ReadAgain
+        )
     }
 
     pub(crate) const fn brings_bytes_no_other_layer_searches(self) -> bool {
         match self {
             Self::TopLevel | Self::Part | Self::PartAnotherOpensAs(_) | Self::Retyped => true,
-            Self::Embedded(_) | Self::OwnBytesOnly | Self::View(_) | Self::NormalisedPart => false,
+            Self::Embedded(_)
+            | Self::OwnBytesOnly
+            | Self::View(_)
+            | Self::NormalisedPart
+            | Self::ReadAgain => false,
         }
     }
 
@@ -115,6 +130,7 @@ impl Arrival {
             | Self::NormalisedPart
             | Self::View(_)
             | Self::Embedded(_)
+            | Self::ReadAgain
             | Self::Retyped => None,
         }
     }
@@ -167,18 +183,20 @@ pub(crate) struct Layer<'o> {
     pub(crate) encoded_script_at: Option<u64>,
     pub(crate) bytes_its_parts_carry: BytesPartsCarry,
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
+    pub(crate) installers_its_search_answers_for: Vec<u64>,
     pub(crate) holds_the_mark_ending_archives: Option<bool>,
     pub(crate) windows_of_parts_waiting: BTreeMap<u64, u64>,
     pub(crate) members_left_out: Vec<(u64, LeftOutOfAFind)>,
     pub(crate) members_scanned_where_they_start: Vec<u64>,
     pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
+    pub(crate) found_by_its_beginning: FoundByItsBeginning,
     pub(crate) account: Option<AccountOfAnObject>,
     pub(crate) account_of_every_run: Option<Accounts>,
     pub(crate) naming: Naming,
     pub(crate) broken_unless_opened_as: Option<BrokenUnlessOpenedAs>,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
     pub(crate) within: Within,
-    pub(crate) places_once_decoded: PlacesOnceDecoded,
+    pub(crate) places_once_decoded: Option<PlacesOnceDecoded>,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
     pub(crate) blocks_programs_read: Option<Rc<BlocksRead>>,
@@ -246,7 +264,7 @@ impl<'o> Layer<'o> {
     fn new(id: LayerId, parent: Option<&Self>, arrival: Arrival, bytes: Object<'o>) -> Self {
         Self {
             id,
-            parent: parent.map(|parent| parent.id),
+            parent: parent.map(Self::object_its_children_lie_in),
             depth: parent.map_or(0, |parent| parent.depth.saturating_add(1)),
             arrival,
             kind: None,
@@ -269,11 +287,13 @@ impl<'o> Layer<'o> {
             encoded_script_at: None,
             bytes_its_parts_carry: BytesPartsCarry::default(),
             objects_its_search_found: Vec::new(),
+            installers_its_search_answers_for: Vec::new(),
             holds_the_mark_ending_archives: None,
             windows_of_parts_waiting: BTreeMap::new(),
             members_left_out: Vec::new(),
             members_scanned_where_they_start: Vec::new(),
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
+            found_by_its_beginning: FoundByItsBeginning::AsNothingElse,
             account: None,
             account_of_every_run: None,
             naming: Naming::NothingYet,
@@ -287,13 +307,20 @@ impl<'o> Layer<'o> {
                 | Arrival::PartAnotherOpensAs(_)
                 | Arrival::NormalisedPart
                 | Arrival::View(_)
+                | Arrival::ReadAgain
                 | Arrival::Embedded(_) => parent.within.of_a_part(),
             }),
-            places_once_decoded: PlacesOnceDecoded::default(),
+            places_once_decoded: None,
             place: None,
             program_executable: ProgramExecutable::NotRead,
             blocks_programs_read: None,
         }
+    }
+
+    fn object_its_children_lie_in(&self) -> LayerId {
+        self.parent
+            .filter(|_| matches!(self.arrival, Arrival::ReadAgain))
+            .unwrap_or(self.id)
     }
 
     pub(crate) fn verdict(&self) -> Verdict {
@@ -420,7 +447,11 @@ impl<'o> Layers<'o> {
         self.pushed = self.pushed.saturating_add(1);
         let mut child = Layer::new(LayerId(self.pushed), None, arrival, bytes);
         child.parent = Some(place.parent);
-        child.depth = place.parent_depth.saturating_add(1);
+        child.depth = if matches!(arrival, Arrival::ReadAgain) {
+            place.parent_depth
+        } else {
+            place.parent_depth.saturating_add(1)
+        };
         child.reading_of_other_parts = place.reading_of_other_parts;
         child.within = place.within;
         child.place = Some(place);
@@ -430,6 +461,12 @@ impl<'o> Layers<'o> {
     fn take_up(&mut self, child: Layer<'o>, work: &WorkMeter) {
         work.charge_setup(child.arrival.taken_up());
         self.nested.push(child);
+    }
+
+    pub(crate) fn push_read_again(&mut self, bytes: Object<'o>, work: &WorkMeter) {
+        let depth = self.current().depth;
+        self.push(Arrival::ReadAgain, bytes, work);
+        self.current_mut().depth = depth;
     }
 
     pub(crate) fn pop(&mut self) -> Option<Layer<'o>> {
@@ -473,7 +510,7 @@ impl<'o> Layers<'o> {
         let current = self.current();
         let chain = self.chain();
         PlaceInTheTree {
-            parent: current.id,
+            parent: current.object_its_children_lie_in(),
             parent_depth: current.depth,
             nearest_object: self.nearest_object(),
             kinds_above: chain.kinds_holding_each_other_up().collect(),
@@ -608,8 +645,9 @@ impl<'a, 'o> Chain<'a, 'o> {
     }
 
     fn objects_up(&self) -> impl Iterator<Item = &'a Layer<'o>> + use<'a, 'o> {
-        self.layers_up()
-            .filter(|layer| !layer.arrival.holds_text_made_from_a_layer())
+        self.layers_up().filter(|layer| {
+            !layer.arrival.holds_text_made_from_a_layer() && layer.arrival != Arrival::ReadAgain
+        })
     }
 
     fn layers_up(&self) -> impl Iterator<Item = &'a Layer<'o>> + use<'a, 'o> {

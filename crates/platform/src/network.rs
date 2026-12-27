@@ -22,7 +22,7 @@ pub use web_address::{Host, Scheme, WebAddress, WebAddressRefused};
 use crate::clock::time_since_the_epoch;
 use crate::stopwatch::Stopwatch;
 use crate::threads::ThreadsError;
-use body::{Taken, receive_body};
+use body::receive_body;
 use connection::{BoundReached, Connection};
 use retry_after::retry_after;
 use trusted_certificates::client_configuration;
@@ -52,6 +52,7 @@ pub struct WebClient {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wanted {
     Whole,
+    WholeOfAtMost(u64),
     FirstBytes(u64),
 }
 
@@ -84,6 +85,9 @@ pub enum NetworkError {
         receive_timeout: Duration,
     },
     TooLarge {
+        most_bytes: u64,
+    },
+    LongerThanTheFileMayBe {
         most_bytes: u64,
     },
     CannotResolve(ThreadsError),
@@ -202,11 +206,7 @@ impl WebClient {
             return Ok(Exchange::Redirected(location.to_owned()));
         }
         let answer = if (200..300).contains(&status) {
-            let taken = match wanted {
-                Wanted::Whole => Taken::Whole,
-                Wanted::FirstBytes(most) => Taken::FirstBytes(most),
-            };
-            WebAnswer::Found(receive_body(&mut connection, &head, &taken, budget)?)
+            WebAnswer::Found(receive_body(&mut connection, &head, wanted, budget)?)
         } else if NOT_FOUND_STATUSES.contains(&status) {
             WebAnswer::NotFound
         } else if RETRY_LATER_STATUSES.contains(&status) {
@@ -283,7 +283,7 @@ fn refuse_a_range_not_asked_for(
     wanted: Wanted,
 ) -> Result<(), NetworkError> {
     match wanted {
-        Wanted::Whole => Err(NetworkError::PartialContentNotAsked),
+        Wanted::Whole | Wanted::WholeOfAtMost(_) => Err(NetworkError::PartialContentNotAsked),
         Wanted::FirstBytes(_) => {
             let from_the_start = head
                 .header("content-range")
@@ -299,7 +299,7 @@ fn refuse_a_range_not_asked_for(
 
 fn request(address: &WebAddress, wanted: Wanted, user_agent: &str) -> String {
     let range = match wanted {
-        Wanted::Whole => String::new(),
+        Wanted::Whole | Wanted::WholeOfAtMost(_) => String::new(),
         Wanted::FirstBytes(most) => {
             format!("Range: bytes=0-{}\r\n", most.saturating_sub(1))
         }
@@ -400,6 +400,10 @@ impl fmt::Display for NetworkError {
             Self::TooLarge { most_bytes } => write!(
                 formatter,
                 "the download is larger than the {most_bytes} bytes allowed"
+            ),
+            Self::LongerThanTheFileMayBe { most_bytes } => write!(
+                formatter,
+                "the file is larger than the {most_bytes} bytes it may hold"
             ),
             Self::CannotResolve(reason) => {
                 write!(formatter, "cannot start resolving a host name: {reason}")

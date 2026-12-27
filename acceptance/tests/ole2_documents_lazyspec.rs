@@ -5,10 +5,16 @@
     clippy::arithmetic_side_effects
 )]
 
+mod default_password;
+
 use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 
+use acceptance::excel_workbook::{
+    BEGINNING_OF_FILE, BYTES_BEFORE_A_PNG_PICTURE, CONTINUED, DRAWING_GROUP, END_OF_FILE, SHEET,
+    beginning_of_file, biff_record, office_art, picture_record, sheet, workbook_with_pictures,
+};
 use acceptance::ole2_document::{
     LARGE_SECTOR_BYTES, Layout, Node, directory_entry_offset, ole2_document,
     ole2_document_in_sectors_of, ole2_document_with_layout, sector_offset,
@@ -1828,43 +1834,11 @@ fn a_comparison_report_is_written_for_a_scan_stopped_while_reading_a_project_tex
 
 const LISTING_HEADER: &[u8] = b"-- BIFF content extracted and disassembled from CL_TYPE_MSXL .xls file because a XLM macro was found in the document\n";
 const LISTING_BLOCK: usize = 4096;
-const BEGINNING_OF_FILE: u16 = 0x0809;
-const END_OF_FILE: u16 = 0x000a;
-const SHEET: u16 = 0x0085;
+
 const STRING_VALUE: u16 = 0x0207;
 const LISTING_MARKERS: &str = "\
 Test.ListingHeader:0:*:62656361757365206120584c4d206d6163726f2077617320666f756e64
 ";
-
-fn biff_record(opcode: u16, data: &[u8]) -> Vec<u8> {
-    let mut record = opcode.to_le_bytes().to_vec();
-    record.extend_from_slice(&u16::try_from(data.len()).unwrap().to_le_bytes());
-    record.extend_from_slice(data);
-    record
-}
-
-fn beginning_of_file() -> Vec<u8> {
-    [0x0600u16, 0x0005, 0x1f2a, 0x07cd]
-        .iter()
-        .flat_map(|field| field.to_le_bytes())
-        .chain([0u8; 8])
-        .collect()
-}
-
-fn sheet(name: &[u8], state: u8, kind: u8) -> Vec<u8> {
-    let mut data = vec![
-        0,
-        0,
-        0,
-        0,
-        state,
-        kind,
-        u8::try_from(name.len()).unwrap(),
-        0,
-    ];
-    data.extend_from_slice(name);
-    data
-}
 
 fn narrow_string(text: &[u8]) -> Vec<u8> {
     let mut data = u16::try_from(text.len()).unwrap().to_le_bytes().to_vec();
@@ -2234,40 +2208,11 @@ fn with_a_letter_behind_the_name(name: &str, document: &[u8]) -> Vec<u8> {
     document
 }
 
-const DRAWING_GROUP: u16 = 0x00eb;
-const CONTINUED: u16 = 0x003c;
-const LARGEST_RECORD_PIECE: usize = 8224;
-const BYTES_BEFORE_A_PNG_PICTURE: usize = 17;
 const PNG_PICTURE: &[u8] =
     b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0PNGMARKERXYZ";
 
-fn office_art(version: u16, instance: u16, kind: u16, body: &[u8]) -> Vec<u8> {
-    let mut record = (version | instance << 4).to_le_bytes().to_vec();
-    record.extend_from_slice(&kind.to_le_bytes());
-    record.extend_from_slice(&u32::try_from(body.len()).unwrap().to_le_bytes());
-    record.extend_from_slice(body);
-    record
-}
-
 fn png_record() -> Vec<u8> {
     picture_record(PNG_PICTURE)
-}
-
-fn picture_record(picture: &[u8]) -> Vec<u8> {
-    let body = [&[0x11; 16][..], &[0xff], picture].concat();
-    office_art(0, 0x6e0, 0xf01e, &body)
-}
-
-fn workbook_with_pictures(store: &[u8]) -> Vec<u8> {
-    let container = office_art(0xf, 0, 0xf000, &office_art(0xf, 1, 0xf001, store));
-    let mut workbook = biff_record(BEGINNING_OF_FILE, &beginning_of_file());
-    for (index, piece) in container.chunks(LARGEST_RECORD_PIECE).enumerate() {
-        let opcode = if index == 0 { DRAWING_GROUP } else { CONTINUED };
-        workbook.extend(biff_record(opcode, piece));
-    }
-    workbook.extend(biff_record(SHEET, &sheet(b"Sheet1", 0, 0)));
-    workbook.extend(biff_record(END_OF_FILE, &[]));
-    workbook
 }
 
 #[test]
@@ -2308,6 +2253,66 @@ fn the_pictures_in_an_excel_workbooks_drawing_group_are_scanned_as_objects_of_th
     assert_eq!(
         sorted_hashes(&children_of(&direct_found, &direct_found[0]["id"])),
         sorted(&[&png_and_trail]),
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn the_pictures_of_a_drawing_group_are_scanned_in_its_order_until_the_file_count_ends_them() {
+    const REQUIREMENT: &str =
+        "The Pictures In An Excel Workbook's Drawing Group Are Scanned As Objects Of Their Own";
+    const PICTURES: usize = 300;
+    let pictures: Vec<Vec<u8>> = (0..PICTURES)
+        .map(|index| text_holding(PNG_PICTURE, &format!("picture {index}"), 200))
+        .collect();
+    let store = pictures
+        .iter()
+        .map(|picture| picture_record(picture))
+        .chain([office_art(0, 0, 0xf00b, &[0; BYTES_BEFORE_A_PNG_PICTURE])])
+        .collect::<Vec<_>>()
+        .concat();
+    let (directory, compiled) = databases("ole2-xlm-pictures-in-order");
+    let document = ole2_document(&[
+        Node::stream("Workbook", &workbook_with_pictures(&store)),
+        Node::stream("Zlast", b"a stream after the workbook"),
+    ]);
+    let handed_on: Vec<String> = pictures
+        .iter()
+        .enumerate()
+        .map(|(index, picture)| {
+            let following: Vec<u8> = pictures.get(index + 1).map_or_else(
+                || office_art(0, 0, 0xf00b, &[0; BYTES_BEFORE_A_PNG_PICTURE]),
+                |next| picture_record(next),
+            );
+            sha256(&[picture, &following[..BYTES_BEFORE_A_PNG_PICTURE]].concat())
+        })
+        .collect();
+
+    let all = objects(&directory, &compiled.image, &document, &[]);
+    let cut = objects(
+        &directory,
+        &compiled.image,
+        &document,
+        &["--max-files", "100"],
+    );
+
+    let pictures_of = |found: &[Value]| -> Vec<String> {
+        children_of(found, &found[0]["id"])
+            .iter()
+            .map(|object| object["sha256"].as_str().unwrap().to_owned())
+            .filter(|hash| handed_on.contains(hash))
+            .collect()
+    };
+    assert_eq!(pictures_of(&all), handed_on, "{REQUIREMENT}");
+    let before_the_limit = pictures_of(&cut);
+    assert!(
+        !before_the_limit.is_empty() && before_the_limit.len() < 100,
+        "{REQUIREMENT}: {}",
+        before_the_limit.len()
+    );
+    assert_eq!(
+        before_the_limit,
+        handed_on[..before_the_limit.len()],
         "{REQUIREMENT}"
     );
 }
@@ -4732,4 +4737,38 @@ fn assert_a_code_page_debar_does_not_decode_is_named(
         result["verdict"], "clean",
         "{requirement}: a project of ASCII that names code page 0: {result}"
     );
+}
+
+#[test]
+fn an_office_document_protected_with_the_default_password_is_scanned_decrypted() {
+    const REQUIREMENT: &str =
+        "An Office Document Protected With The Default Password Is Scanned Decrypted";
+    default_password::assert_a_document_is_scanned_decrypted(REQUIREMENT);
+}
+
+#[test]
+fn a_document_s_encryption_information_is_also_read_where_the_reference_scanner_reads_it() {
+    const REQUIREMENT: &str =
+        "A Document's Encryption Information Is Also Read Where The Reference Scanner Reads It";
+    default_password::assert_the_reference_decrypts(REQUIREMENT);
+}
+
+#[test]
+fn every_package_the_directory_names_is_tried_with_the_default_password() {
+    const REQUIREMENT: &str =
+        "Every Package The Directory Names Is Tried With The Default Password";
+    default_password::assert_every_package_is_tried(REQUIREMENT);
+}
+
+#[test]
+fn nothing_is_lost_in_native_mode_where_a_stream_that_was_not_encrypted_is_decrypted() {
+    const REQUIREMENT: &str =
+        "Nothing Is Lost In Native Mode Where A Stream That Was Not Encrypted Is Decrypted";
+    default_password::assert_nothing_is_lost_beside_the_package(REQUIREMENT);
+}
+
+#[test]
+fn a_protected_document_is_named_whether_or_not_it_is_decrypted() {
+    const REQUIREMENT: &str = "A Protected Document Is Named Whether Or Not It Is Decrypted";
+    default_password::assert_a_protected_document_is_named(REQUIREMENT);
 }

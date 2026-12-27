@@ -84,10 +84,10 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
             )
     };
     let the_stop_comes_sooner_from_the_spill = |room: u64, stopped: &MatchedContent| {
-        let again = settings
-            .limits
-            .longest_scan
-            .map(|longest_scan| probed_within(Some(room), longest_scan));
+        let Some(longest_scan) = settings.limits.longest_scan else {
+            return false;
+        };
+        let again = probed_within(Some(room), longest_scan);
         let spent_more_in_all = || {
             work_spent_within_a_wider_scan_time(room).is_some_and(
                 |(_, held_work_spent, fewer_held_work_spent)| {
@@ -95,12 +95,10 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
                 },
             )
         };
-        again.is_some_and(|again| {
-            first_difference(stopped, &again.seen).is_none()
-                && (spent_more_on_the_bytes_it_read(&again, |longest_scan| {
-                    probed_within(None, longest_scan)
-                }) || spent_more_in_all())
-        })
+        first_difference(stopped, &again.seen).is_none()
+            && (spent_more_on_the_bytes_it_read(&again, longest_scan, |longest_scan| {
+                probed_within(None, longest_scan)
+            }) || spent_more_in_all())
     };
     let unbounded = scanned_holding(None);
     let given = settings
@@ -140,27 +138,19 @@ struct Probe {
 
 fn spent_more_on_the_bytes_it_read(
     stopped: &Probe,
+    longest_scan: ScanTime,
     holding_every_byte_within: impl Fn(ScanTime) -> Probe,
 ) -> bool {
     let reads_further = |longest_scan: ScanTime| {
         bytes_read(&holding_every_byte_within(longest_scan).seen) > bytes_read(&stopped.seen)
     };
-    let allowing_less = longest_scan_allowing_less_than(stopped.work_spent);
-    reads_further(allowing_less)
-        && first_difference(
-            &holding_every_byte_within(longest_scan_before(allowing_less, reads_further)).seen,
-            &stopped.seen,
-        )
-        .is_none()
-}
-
-fn longest_scan_allowing_less_than(work: u64) -> ScanTime {
-    let work_a_millisecond = ScanTime::from_milliseconds(1).work_allowed();
-    ScanTime::from_milliseconds(
-        work.saturating_sub(1)
-            .checked_div(work_a_millisecond)
-            .unwrap_or(0),
-    )
+    if !reads_further(longest_scan) {
+        return false;
+    }
+    let on_the_same_bytes =
+        holding_every_byte_within(longest_scan_before(longest_scan, reads_further));
+    first_difference(&on_the_same_bytes.seen, &stopped.seen).is_none()
+        && stopped.work_spent > on_the_same_bytes.work_spent
 }
 
 fn longest_scan_before(
@@ -405,6 +395,7 @@ fn noted(sighting: &Sighting) -> Noted {
         | Sight::Hashed(_)
         | Sight::TrustTested(_)
         | Sight::SectionHashed { .. }
+        | Sight::ImportsHashed { .. }
         | Sight::Fact(_)
         | Sight::Entry(_) => Noted::Other,
     }
@@ -465,6 +456,7 @@ fn as_sighted(sighting: &Sighting) -> Sighted {
             Sight::Matched { .. } => Seen::Matched,
             Sight::Hashed(_) | Sight::TrustTested(_) => Seen::Hashed,
             Sight::SectionHashed { .. } => Seen::SectionHashed,
+            Sight::ImportsHashed { .. } => Seen::ImportsHashed,
             Sight::Alert { .. } => Seen::Alert,
             Sight::Fact(Fact::Script(_)) => Seen::ScriptFact,
             Sight::Fact(_) => Seen::OtherFact,
@@ -491,6 +483,7 @@ fn report_differs_only_by(
             | Sight::Hashed(_)
             | Sight::TrustTested(_)
             | Sight::SectionHashed { .. }
+            | Sight::ImportsHashed { .. }
             | Sight::Entry(_)
             | Sight::Fact(_) => {}
         }
@@ -3159,7 +3152,17 @@ mod a_bounded_run_stopping_sooner {
     const A_TEXT_A_WIDER_SCAN_TIME_FINISHES: [u8; 15] = [
         0x55, 0x55, 0x05, 0x06, 0x55, 0x00, 0x00, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x55,
     ];
+    const A_TEXT_REFUSED_THE_SPILL_JUST_BEFORE_THE_SCAN_TIME: ([u8; 29], [u8; 91]) = (
+        [
+            0x55, 0x55, 0x05, 0x06, 0x54, 0x00, 0x6a, 0x6a, 0x6a, 0x30, 0x54, 0x48, 0x48, 0x4d,
+            0x54, 0x54, 0x63, 0x63, 0xd0, 0x67, 0x74, 0x55, 0x54, 0x54, 0x48, 0x48, 0x3e, 0x00,
+            0x68,
+        ],
+        [0x57; 91],
+    );
     const LONGEST_SCAN: ScanTime = ScanTime::from_milliseconds(55);
+    const LONGEST_SCAN_ENDING_BEFORE_THE_SPILL_IS_CHARGED: ScanTime =
+        ScanTime::from_milliseconds(42);
     const LARGEST_FILE: u64 = 32 * 1024 * 252;
     const LARGEST_SCAN: u64 = 128 * 1024 * 51;
     const MOST_FILES: u64 = 43;
@@ -3256,6 +3259,17 @@ mod a_bounded_run_stopping_sooner {
     fn having_spent_more_on_the_bytes_it_read_is_explained() -> Outcome {
         assert!(is_explained(
             &A_TEXT_NO_WIDER_SCAN_TIME_FINISHES,
+            |scan, settings, observer| scan(settings, observer)
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn having_been_refused_the_spill_just_before_the_scan_time_is_explained() -> Outcome {
+        let (text, repeated) = A_TEXT_REFUSED_THE_SPILL_JUST_BEFORE_THE_SCAN_TIME;
+        assert!(is_explained_within(
+            LONGEST_SCAN_ENDING_BEFORE_THE_SPILL_IS_CHARGED,
+            &[text.as_slice(), &repeated].concat(),
             |scan, settings, observer| scan(settings, observer)
         )?);
         Ok(())

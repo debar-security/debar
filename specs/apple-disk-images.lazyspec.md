@@ -11,7 +11,7 @@ What a scan finds inside an Apple disk image (DMG), as a user of the supported s
 ## A DMG's Property List And Partitions Are Scanned As Objects Of Their Own
 
 - A file whose last 512 bytes start with `koly` is a disk image. Its property list is an object one level below it, and so is the partition each block table of that list describes, in the list's order, after the list.
-- A partition holds what its blocks unpack to, one after another in the order of their first sectors: stored, zeros, or compressed with ADC, zlib or bzip2.
+- A partition holds what its blocks unpack to, one after another in the order of their first sectors: stored, zeros, or compressed with ADC, zlib or bzip2, its blocks marked as randomised among them.
 - A partition is an HFS+ partition when it starts as one, and a partition of any kind otherwise.
 - A detection in a partition is reported on the partition.
 - The disk image inside another file, such as a ZIP, is opened too.

@@ -1,4 +1,4 @@
-use crate::pdf::objects::{Filter, MOST_FILTERS, Mark, PdfObject};
+use crate::pdf::objects::{Filter, Mark, PdfObject};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameState {
@@ -215,10 +215,9 @@ pub fn name_read(
         return;
     };
     if *state == NameState::Filter
-        && object.filters.len() < MOST_FILTERS
         && let Some(filter) = action.marks.and_then(Filter::recorded_for)
     {
-        object.filters.push(filter);
+        object.filters.add_unless_full(filter);
     }
     if action.marks == Some(Mark::HasFilters) {
         object.filter_key_read();

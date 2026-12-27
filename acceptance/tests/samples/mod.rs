@@ -13,6 +13,7 @@ pub mod help_file;
 pub mod install_shield;
 pub mod iso_9660;
 pub mod lha;
+pub mod nullsoft_installer;
 pub mod ole2;
 pub mod onenote;
 pub mod rar;
@@ -49,6 +50,7 @@ pub const FORMATS: &[&Format] = &[
     &install_shield::FORMAT,
     &iso_9660::FORMAT,
     &lha::FORMAT,
+    &nullsoft_installer::FORMAT,
     &ole2::FORMAT,
     &onenote::FORMAT,
     &rar::FORMAT,
@@ -105,6 +107,13 @@ pub struct Planted {
     pub fields_at_every_value: Vec<Range<usize>>,
     pub where_bytes_come_and_go: Vec<Range<usize>>,
     pub resealed: fn(&mut [u8]),
+}
+
+pub fn named_in_a_sample_alone(sample: &str) -> &'static [&'static str] {
+    match sample {
+        ole2::UNDER_THE_DEFAULT_PASSWORD => &["encrypted-document"],
+        _ => &[],
+    }
 }
 
 pub fn text_starting_with(marker: &[u8], length: usize) -> Vec<u8> {

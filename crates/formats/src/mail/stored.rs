@@ -1,5 +1,6 @@
 use debar_platform::input::InputError;
 
+use crate::held_bytes::BoundedMemory;
 use crate::mail::header_text::field;
 use crate::mail::line_decoding::{Decoding, is_exactly_one_uuencoded_line, uudecoded_line};
 use crate::mail::lines::{LineReader, RawLine, Reading, up_to_the_first_nul, without_line_ends};
@@ -224,6 +225,13 @@ impl<'o> StoredLines<'o> {
             stretches_looked_at: 0,
             decoding: Decoding::AsWritten,
             given: LinesGiven::none_yet_from(span.from.position),
+        }
+    }
+
+    pub fn reading_ahead_within(self, memory: &BoundedMemory) -> Self {
+        Self {
+            reader: self.reader.reading_ahead_within(memory),
+            ..self
         }
     }
 

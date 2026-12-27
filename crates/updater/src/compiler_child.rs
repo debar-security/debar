@@ -11,6 +11,7 @@ use crate::update_error::UpdateError;
 const COMPILER_PROGRAM: &str = "debar-compiler";
 const COMPILER_LINE_PREFIX: &str = "debar-compiler: ";
 const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
+const INDICATORS_LINE_PREFIX: &str = "debar-compiler: indicators: ";
 const OUTPUTS_LEFT_LINE_PREFIX: &str =
     "debar-compiler: its unfinished outputs are left for whoever ran it to remove: ";
 const CONFINEMENT_REFUSED: i32 = 3;
@@ -21,6 +22,12 @@ const CONFINED: &str = "confined";
 pub enum CompileConfinement {
     Confined,
     Unconfined { reported: String },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CompilerReport {
+    pub(crate) confinement: CompileConfinement,
+    pub(crate) indicators_not_read: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -91,7 +98,7 @@ pub(crate) fn compile_in_a_child(
     image: &Path,
     account: &Path,
     settings: &UpdateSettings,
-) -> Result<CompileConfinement, UpdateError> {
+) -> Result<CompilerReport, UpdateError> {
     let mut arguments: Vec<OsString> = Vec::new();
     for folder in databases {
         arguments.push("--databases".into());
@@ -109,7 +116,7 @@ pub(crate) fn compile_in_a_child(
 fn run_compiler(
     mut arguments: Vec<OsString>,
     settings: &UpdateSettings,
-) -> Result<CompileConfinement, UpdateError> {
+) -> Result<CompilerReport, UpdateError> {
     let name = PlainFileName::new(COMPILER_PROGRAM).map_err(UpdateError::CompilerName)?;
     let program = Program::beside_this_program(&name).map_err(UpdateError::Process)?;
     arguments.extend([
@@ -146,7 +153,7 @@ fn judged(
     how: HowItEnded,
     error_output: String,
     settings: &UpdateSettings,
-) -> Result<CompileConfinement, UpdateError> {
+) -> Result<CompilerReport, UpdateError> {
     match how {
         HowItEnded::Exited(0) => match confinement_reported(&error_output) {
             CompileConfinement::Unconfined { .. } if settings.confinement_required => {
@@ -154,7 +161,10 @@ fn judged(
                     error_output,
                 }))
             }
-            confinement => Ok(confinement),
+            confinement => Ok(CompilerReport {
+                confinement,
+                indicators_not_read: indicators_not_read_reported(&error_output),
+            }),
         },
         HowItEnded::Exited(CONFINEMENT_REFUSED) if settings.confinement_required => {
             Err(UpdateError::Compile(CompileFailure::Unconfined {
@@ -172,6 +182,14 @@ fn judged(
             error_output,
         })),
     }
+}
+
+fn indicators_not_read_reported(error_output: &str) -> Vec<String> {
+    error_output
+        .lines()
+        .filter_map(|line| line.strip_prefix(INDICATORS_LINE_PREFIX))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn confinement_reported(error_output: &str) -> CompileConfinement {
@@ -278,16 +296,39 @@ mod tests {
             );
             assert!(matches!(
                 judged_with_no_requirement(&output),
-                Ok(CompileConfinement::Unconfined { .. })
+                Ok(CompilerReport {
+                    confinement: CompileConfinement::Unconfined { .. },
+                    ..
+                })
             ));
         }
         assert_eq!(
-            judged(HowItEnded::Exited(0), reporting(CONFINED), &settings(true)).unwrap(),
+            judged(HowItEnded::Exited(0), reporting(CONFINED), &settings(true))
+                .unwrap()
+                .confinement,
             CompileConfinement::Confined
         );
     }
 
-    fn judged_with_no_requirement(output: &str) -> Result<CompileConfinement, UpdateError> {
+    fn judged_with_no_requirement(output: &str) -> Result<CompilerReport, UpdateError> {
         judged(HowItEnded::Exited(0), output.to_owned(), &settings(false))
+    }
+
+    #[test]
+    fn what_the_compiler_says_of_indicators_it_did_not_read_is_passed_on_in_its_words() {
+        let said = format!(
+            "{}debar-compiler: own.txt is not read\ndebar-compiler: indicators: own.ioc line 4: a wrong end tag\ndebar-compiler: indicators: no hash of a file is read from b.ioc\n",
+            reporting(CONFINED)
+        );
+        assert_eq!(
+            judged(HowItEnded::Exited(0), said, &settings(true)).unwrap(),
+            CompilerReport {
+                confinement: CompileConfinement::Confined,
+                indicators_not_read: vec![
+                    "own.ioc line 4: a wrong end tag".to_owned(),
+                    "no hash of a file is read from b.ioc".to_owned(),
+                ],
+            }
+        );
     }
 }

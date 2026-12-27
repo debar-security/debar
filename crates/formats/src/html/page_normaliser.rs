@@ -10,6 +10,9 @@ use crate::html::entities::named_entity_value;
 use crate::html::links::{ClosedElement, LinkEvent, OpenedElement};
 use crate::html::output::Output;
 use crate::html::style_text::{StyleEnd, StyleText};
+use crate::html::tag_arguments::{
+    Argument, LANGUAGE, PAGE_DIRECTIVE, ScriptTagMemory, TagArguments,
+};
 use crate::html::view_work::ViewWork;
 
 const MOST_NAME_BYTES: usize = 1024;
@@ -28,14 +31,6 @@ const FIRST_REFERENCE_TOO_LARGE_FOR_A_HEXADECIMAL_DIGIT: i64 = i64::MAX / 16;
 const DATA_URI_START: &[u8] = b"data:";
 const QUOTED_DATA_URI_START: &[u8] = b"\"data:";
 const MOST_MEDIA_TYPE_BYTES: usize = 1024;
-const MOST_BYTES_OF_ARGUMENTS_CUT_OFF: usize = 256 * 1024;
-const ENCODED_SCRIPT_LANGUAGES: [(&[u8], &[u8]); 2] = [
-    (b"jscript.encode", b"javascript"),
-    (b"vbscript.encode", b"vbscript"),
-];
-const LANGUAGE: &[u8] = b"language";
-const PAGE_DIRECTIVE: &[u8] = b"%@";
-const ARGUMENTS_READ_AGAIN: [&[u8]; 5] = [b"href", b"src", b"dynsrc", b"title", b"action"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -177,13 +172,6 @@ impl HighByteGroup {
     }
 }
 
-fn decoded_language(language: &[u8]) -> Option<&'static [u8]> {
-    ENCODED_SCRIPT_LANGUAGES
-        .iter()
-        .find(|(encoded, _)| language.eq_ignore_ascii_case(encoded))
-        .map(|(_, decoded)| *decoded)
-}
-
 pub fn is_a_full_stop(group: &[u8]) -> bool {
     FULL_STOPS.iter().any(|stop| stop.as_slice() == group)
 }
@@ -193,91 +181,74 @@ pub fn makes_a_full_stop(after_its_lead: u8) -> bool {
 }
 
 #[derive(Clone)]
-struct Argument {
-    name: Vec<u8>,
-    value: Vec<u8>,
-    has_a_value: bool,
-}
-
-impl Argument {
-    const fn bytes_held(&self) -> usize {
-        self.name.capacity().saturating_add(self.value.capacity())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum LanguageOfAScript {
-    #[default]
-    NotRead,
-    Encoded,
-    Plain,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum CutOffByAScript {
-    #[default]
-    CannotBe,
-    MayBe,
-    MayBeWithArgumentsLeftOut,
-}
-
-#[derive(Clone, Default)]
 struct Tag {
     name: Vec<u8>,
-    arguments: Vec<Argument>,
-    argument_bytes: usize,
-    language: LanguageOfAScript,
+    arguments: TagArguments,
     argument_name: Vec<u8>,
     argument_name_ended: bool,
     value: Vec<u8>,
     quote: Option<u8>,
     quoting_ended: bool,
     skipping_whitespace_in_value: bool,
-    cut_off: CutOffByAScript,
-}
-
-#[derive(Clone, Default)]
-struct ArgumentsCutOff {
-    arguments: Vec<Argument>,
-    argument_bytes: usize,
-    some_were_left_out: bool,
-}
-
-impl ArgumentsCutOff {
-    const fn bytes_held(&self) -> usize {
-        self.arguments
-            .len()
-            .saturating_mul(size_of::<Argument>())
-            .saturating_add(self.argument_bytes)
-    }
-
-    fn keep_those_of(&mut self, tag: Tag) {
-        self.some_were_left_out |= tag.left_arguments_out();
-        for argument in tag.arguments {
-            if self.bytes_held() >= MOST_BYTES_OF_ARGUMENTS_CUT_OFF {
-                self.some_were_left_out = true;
-                return;
-            }
-            self.argument_bytes = self.argument_bytes.saturating_add(argument.bytes_held());
-            self.arguments.push(argument);
-        }
-    }
-
-    fn take(&mut self) -> Vec<Argument> {
-        self.argument_bytes = 0;
-        std::mem::take(&mut self.arguments)
-    }
+    may_be_cut_off: bool,
+    arguments_are_of_one_cut_off: bool,
 }
 
 impl Tag {
+    fn within(memory: &ScriptTagMemory) -> Self {
+        Self {
+            name: Vec::new(),
+            arguments: TagArguments::within(memory),
+            argument_name: Vec::new(),
+            argument_name_ended: false,
+            value: Vec::new(),
+            quote: None,
+            quoting_ended: false,
+            skipping_whitespace_in_value: false,
+            may_be_cut_off: false,
+            arguments_are_of_one_cut_off: false,
+        }
+    }
+
+    fn start_over(&mut self, may_be_cut_off: bool) {
+        if !self.arguments_are_of_one_cut_off {
+            self.arguments.forget_every_argument();
+        }
+        self.may_be_cut_off = may_be_cut_off;
+        self.name.clear();
+        self.argument_name.clear();
+        self.argument_name_ended = false;
+        self.value.clear();
+        self.quote = None;
+        self.quoting_ended = false;
+        self.skipping_whitespace_in_value = false;
+    }
+
+    const fn take_over_the_arguments_of_one_cut_off(&mut self) {
+        self.arguments_are_of_one_cut_off = false;
+    }
+
+    fn is_cut_off(&mut self) {
+        self.arguments_are_of_one_cut_off = true;
+        self.start_over(self.may_be_cut_off);
+    }
+
+    fn keep(&mut self, argument: Argument) {
+        if self.may_be_cut_off {
+            self.arguments.keep_for_any_tag(argument);
+        } else {
+            self.arguments.keep_for(&self.name, argument);
+        }
+    }
+
     fn store_argument_without_value(&mut self) {
         if !self.argument_name.is_empty() {
-            let name = std::mem::take(&mut self.argument_name);
-            self.keep_if_it_is_read_again(Argument {
-                name,
+            let argument = Argument {
+                name: std::mem::take(&mut self.argument_name),
                 value: Vec::new(),
                 has_a_value: false,
-            });
+            };
+            self.keep(argument);
         }
         self.argument_name_ended = false;
     }
@@ -291,73 +262,22 @@ impl Tag {
             value.remove(0);
             value.pop();
         }
-        let name = std::mem::take(&mut self.argument_name);
-        self.keep_if_it_is_read_again(Argument {
-            name,
+        let argument = Argument {
+            name: std::mem::take(&mut self.argument_name),
             value,
             has_a_value: true,
-        });
+        };
+        self.keep(argument);
         self.argument_name_ended = false;
         self.quote = None;
         self.quoting_ended = false;
         self.skipping_whitespace_in_value = false;
     }
 
-    fn keep_if_it_is_read_again(&mut self, argument: Argument) {
-        let kept = if self.cut_off != CutOffByAScript::CannotBe {
-            let has_room = self.argument_bytes_held() < MOST_BYTES_OF_ARGUMENTS_CUT_OFF;
-            if !has_room {
-                self.cut_off = CutOffByAScript::MayBeWithArgumentsLeftOut;
-            }
-            has_room
-        } else if self.name == b"script" {
-            self.may_be_written_again_after(&argument)
-        } else if self.name == PAGE_DIRECTIVE {
-            argument.name == LANGUAGE && self.argument(LANGUAGE).is_none()
-        } else {
-            ARGUMENTS_READ_AGAIN.contains(&argument.name.as_slice())
-                && self.argument(&argument.name).is_none()
-        };
-        if kept {
-            self.argument_bytes = self.argument_bytes.saturating_add(argument.bytes_held());
-            self.arguments.push(argument);
-        }
-    }
-
-    fn left_arguments_out(&self) -> bool {
-        self.cut_off == CutOffByAScript::MayBeWithArgumentsLeftOut
-    }
-
-    const fn argument_bytes_held(&self) -> usize {
-        self.arguments
-            .len()
-            .saturating_mul(size_of::<Argument>())
-            .saturating_add(self.argument_bytes)
-    }
-
-    fn may_be_written_again_after(&mut self, argument: &Argument) -> bool {
-        if self.language == LanguageOfAScript::NotRead && argument.name == LANGUAGE {
-            if decoded_language(&argument.value).is_some() {
-                self.language = LanguageOfAScript::Encoded;
-            } else {
-                self.language = LanguageOfAScript::Plain;
-                self.arguments = Vec::new();
-                self.argument_bytes = 0;
-            }
-        }
-        self.language != LanguageOfAScript::Plain
-    }
-
     const fn bytes_held(&self) -> usize {
         self.name
             .capacity()
-            .saturating_add(
-                self.arguments
-                    .capacity()
-                    .saturating_mul(size_of::<Argument>())
-                    .saturating_mul(2),
-            )
-            .saturating_add(self.argument_bytes)
+            .saturating_add(self.arguments.bytes_held())
             .saturating_add(self.argument_name.capacity())
             .saturating_add(self.value.capacity())
     }
@@ -365,18 +285,14 @@ impl Tag {
     const fn bytes_a_place_holds(&self) -> usize {
         self.name
             .len()
-            .saturating_add(self.arguments.len().saturating_mul(size_of::<Argument>()))
-            .saturating_add(self.argument_bytes)
+            .saturating_add(self.arguments.bytes_held())
             .saturating_add(self.argument_name.len())
             .saturating_add(self.value.len())
     }
 
-    fn argument(&self, name: &[u8]) -> Option<&Argument> {
-        self.arguments.iter().find(|argument| argument.name == name)
-    }
-
     fn value_of(&self, name: &[u8]) -> Option<&[u8]> {
-        self.argument(name)
+        self.arguments
+            .read_again(name)
             .filter(|argument| argument.has_a_value)
             .map(|argument| argument.value.as_slice())
     }
@@ -453,7 +369,6 @@ pub struct PageNormaliser {
     entity_name: Vec<u8>,
     entity_value: i64,
     entity_a_script_cut_off: Option<EntityEnteredFrom>,
-    arguments_a_script_cut_off: ArgumentsCutOff,
     encoded_scripts: EncodedScriptsOfAPage,
     script_text_awaited: bool,
     script_edges: ScriptEdges,
@@ -486,6 +401,7 @@ impl PageNormaliser {
     pub fn new(
         references: CharacterReferences,
         content: ContentBeingScanned,
+        memory: &ScriptTagMemory,
         work: &ViewWork,
     ) -> Self {
         Self {
@@ -496,11 +412,10 @@ impl PageNormaliser {
             space_written: false,
             text_group: HighByteGroup::default(),
             value_group: HighByteGroup::default(),
-            tag: Tag::default(),
+            tag: Tag::within(memory),
             entity_name: Vec::new(),
             entity_value: 0,
             entity_a_script_cut_off: None,
-            arguments_a_script_cut_off: ArgumentsCutOff::default(),
             encoded_scripts: EncodedScriptsOfAPage::default(),
             script_text_awaited: false,
             script_edges: ScriptEdges::default(),
@@ -516,6 +431,17 @@ impl PageNormaliser {
             work: work.clone(),
             link_events: None,
         }
+    }
+
+    pub const fn a_script_tag_was_cut_for_its_memory(&self) -> bool {
+        self.tag.arguments.a_script_tag_was_rewritten_in_part()
+    }
+
+    pub fn give_back_its_buffers(&mut self) {
+        self.without_comments.give_back_its_buffer();
+        self.without_tags.give_back_its_buffer();
+        self.data_uri_files.give_back_its_buffers();
+        self.style.give_back_its_buffer();
     }
 
     pub fn charged_to(&self, work: &ViewWork) -> Self {
@@ -540,7 +466,6 @@ impl PageNormaliser {
             .saturating_add(self.media_type.capacity())
             .saturating_add(self.data_uri_files.bytes_held())
             .saturating_add(self.style.bytes_held())
-            .saturating_add(self.arguments_a_script_cut_off.bytes_held())
     }
 
     pub const fn bytes_a_place_holds(&self) -> usize {
@@ -555,7 +480,6 @@ impl PageNormaliser {
             .saturating_add(self.media_type.len())
             .saturating_add(self.data_uri_files.bytes_a_place_holds())
             .saturating_add(self.style.bytes_a_place_holds())
-            .saturating_add(self.arguments_a_script_cut_off.bytes_held())
     }
 
     pub const fn made_before(&self, view: View) -> Option<u64> {
@@ -628,18 +552,11 @@ impl PageNormaliser {
     }
 
     fn leave_what_is_read_for(&mut self, state: State) {
-        let cut_off = std::mem::take(&mut self.tag);
-        self.work
-            .take(PageStep::PageByteStepped, cut_off.arguments.len());
-        self.arguments_a_script_cut_off.keep_those_of(cut_off);
+        self.tag.is_cut_off();
         if let State::NamedEntity(from) = self.state {
             self.entity_a_script_cut_off = Some(from);
         }
         self.state = state;
-    }
-
-    pub const fn left_out_arguments_for_their_memory(&self) -> bool {
-        self.arguments_a_script_cut_off.some_were_left_out
     }
 
     pub const fn reads_the_chunk_again(&self) -> bool {
@@ -884,14 +801,8 @@ impl PageNormaliser {
                 self.note(|_| Some(LinkEvent::MarkupOpens { at }));
                 self.without_comments.write(b'<');
                 self.separate_in_text_without_tags();
-                self.tag = Tag {
-                    cut_off: if self.encoded_scripts.may_cut_off_a_tag() {
-                        CutOffByAScript::MayBe
-                    } else {
-                        CutOffByAScript::CannotBe
-                    },
-                    ..Tag::default()
-                };
+                self.tag
+                    .start_over(self.encoded_scripts.may_cut_off_a_tag());
                 self.state = State::TagOpening;
             }
             b'&' => {
@@ -1005,9 +916,9 @@ impl PageNormaliser {
         if byte == b'>' {
             self.without_comments.write(b'>');
             self.state = State::TagEnded;
-            self.take_over_the_arguments_a_script_cut_off();
+            self.tag.take_over_the_arguments_of_one_cut_off();
         } else if is_whitespace(byte) {
-            self.take_over_the_arguments_a_script_cut_off();
+            self.tag.take_over_the_arguments_of_one_cut_off();
             self.state = if self.outside_elements() {
                 State::Arguments
             } else {
@@ -1021,14 +932,6 @@ impl PageNormaliser {
             }
         }
         Step::Consumed
-    }
-
-    fn take_over_the_arguments_a_script_cut_off(&mut self) {
-        let cut_off = self.arguments_a_script_cut_off.take();
-        self.work.take(PageStep::PageByteStepped, cut_off.len());
-        for argument in cut_off {
-            self.tag.keep_if_it_is_read_again(argument);
-        }
     }
 
     fn comment(&mut self, byte: u8) -> Step {
@@ -1261,9 +1164,7 @@ impl PageNormaliser {
         self.work.take(PageStep::TagActedOn, 1);
         self.note(|tag| tag.link_event(acted_at));
         let after_the_tag = self.act_on_the_tag_by_its_name(acted_at);
-        self.arguments_a_script_cut_off.some_were_left_out |=
-            self.tag.left_arguments_out() && after_the_tag == AfterTheTag::AnEncodedScript;
-        self.tag = Tag::default();
+        self.tag.start_over(false);
         after_the_tag
     }
 
@@ -1288,11 +1189,7 @@ impl PageNormaliser {
                 return self.rewrite_an_encoded_script_tag();
             }
             PAGE_DIRECTIVE => {
-                if self
-                    .tag
-                    .value_of(LANGUAGE)
-                    .is_some_and(|language| decoded_language(language).is_some())
-                {
+                if self.tag.arguments.are_of_an_encoded_script() {
                     self.encoded_scripts.search_from_here();
                 }
             }
@@ -1317,7 +1214,8 @@ impl PageNormaliser {
     fn write_link_without_tags(&mut self, argument: &[u8]) {
         let Some(link) = self
             .tag
-            .argument(argument)
+            .arguments
+            .read_again(argument)
             .map(|argument| argument.value.clone())
             .filter(|value| !value.is_empty())
         else {
@@ -1329,27 +1227,25 @@ impl PageNormaliser {
     }
 
     fn rewrite_an_encoded_script_tag(&mut self) -> AfterTheTag {
-        let Some(language) = self
-            .tag
-            .arguments
-            .iter_mut()
-            .find(|argument| argument.name == LANGUAGE)
-        else {
+        let Some(decoded) = self.tag.arguments.language_an_encoded_script_is_in() else {
             return AfterTheTag::Text;
         };
-        let Some(decoded) = decoded_language(&language.value) else {
-            return AfterTheTag::Text;
-        };
-        language.value = decoded.to_vec();
         self.without_comments.write(b'<');
         let name = self.tag.name.clone();
         self.without_comments.write_all(&name);
-        for argument in &self.tag.arguments {
+        let mut language_written = false;
+        for argument in self.tag.arguments.of_a_script() {
+            let value = if argument.name == LANGUAGE && !language_written {
+                language_written = true;
+                decoded
+            } else {
+                argument.value.as_slice()
+            };
             self.without_comments.write(b' ');
             self.without_comments.write_all(&argument.name);
-            if !argument.value.is_empty() {
+            if !value.is_empty() {
                 self.without_comments.write_all(b"=\"");
-                for &byte in &argument.value {
+                for &byte in value {
                     self.without_comments.write(byte.to_ascii_lowercase());
                 }
                 self.without_comments.write(b'"');

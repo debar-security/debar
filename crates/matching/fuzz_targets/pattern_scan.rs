@@ -2,9 +2,9 @@
 #![no_main]
 
 use debar_image::{
-    ByteSet, Category, ContextTest, ExecutableAnchor, Image, ImageBuilder, Indicator,
+    ByteBeside, ByteSet, Category, ContextTest, ExecutableAnchor, Image, ImageBuilder, Indicator,
     KindDescription, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, RecognitionRank, SignatureGroup,
+    PatternSignature, Placement, RecognitionRank, Side, SignatureGroup,
 };
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
@@ -35,6 +35,14 @@ fn mixed_elements() -> Vec<PatternElement> {
         value: 0x40,
         mask: 0xf0,
     }));
+    for side in [Side::Before, Side::After] {
+        mixed.push(PatternElement::ByteBeside(ByteBeside {
+            side,
+            byte: MaskedByte::exactly(b'a'),
+            nearest: 0,
+            farthest: 32,
+        }));
+    }
     mixed
 }
 

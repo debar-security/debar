@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::arithmetic_side_effects)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use debar_platform::threads::{ThreadCount, each_in_parallel};
+use debar_platform::threads::{ThreadCount, ThreadsError, done_on_a_stack_of, each_in_parallel};
 
 fn threads(count: usize) -> ThreadCount {
     ThreadCount::new(count).unwrap()
@@ -50,4 +50,17 @@ fn more_threads_than_items_and_no_items_at_all_both_work() {
 fn a_thread_count_is_never_zero() {
     assert_eq!(ThreadCount::new(0), None);
     assert_eq!(ThreadCount::ONE.get(), 1);
+}
+
+#[test]
+fn work_on_a_stack_of_a_given_size_returns_what_it_made() {
+    let borrowed = [1, 2, 3];
+    assert_eq!(
+        done_on_a_stack_of(64 * 1024, || borrowed.iter().sum::<i32>()).unwrap(),
+        6
+    );
+    assert!(matches!(
+        done_on_a_stack_of(64 * 1024, || panic!("the work fails")),
+        Err::<(), _>(ThreadsError::WorkerPanicked)
+    ));
 }

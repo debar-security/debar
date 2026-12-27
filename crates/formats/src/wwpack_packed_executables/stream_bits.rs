@@ -1,3 +1,7 @@
+use debar_matching::UnpackingStep;
+
+use crate::packed_executables::working_image::WorkingImage;
+
 const WORD_BITS: u32 = 32;
 const WORD_BYTES: usize = 4;
 
@@ -6,6 +10,7 @@ pub struct StreamBits<'s> {
     next: usize,
     word: u32,
     left: u32,
+    fields_uncharged: u64,
 }
 
 impl<'s> StreamBits<'s> {
@@ -15,6 +20,7 @@ impl<'s> StreamBits<'s> {
             next: 0,
             word: 0,
             left: 0,
+            fields_uncharged: 0,
         };
         bits.word = bits.next_word()?;
         bits.left = WORD_BITS;
@@ -26,6 +32,7 @@ impl<'s> StreamBits<'s> {
     }
 
     pub fn bits(&mut self, count: u32) -> Option<u32> {
+        self.fields_uncharged = self.fields_uncharged.saturating_add(1);
         let high = self.word.checked_shr(WORD_BITS.checked_sub(count)?)?;
         if count < self.left {
             self.word = self.word.checked_shl(count)?;
@@ -45,6 +52,11 @@ impl<'s> StreamBits<'s> {
         Some(high | low)
     }
 
+    pub fn charged_to(&mut self, image: &mut WorkingImage<'_, '_>) -> Option<()> {
+        let fields = std::mem::take(&mut self.fields_uncharged);
+        image.taken(UnpackingStep::BitFieldRead, fields)
+    }
+
     pub fn literal(&mut self) -> Option<u8> {
         let byte = *self.input.get(self.next)?;
         self.next = self.next.checked_add(1)?;
@@ -61,7 +73,28 @@ impl<'s> StreamBits<'s> {
 
 #[cfg(test)]
 mod tests {
+    use debar_matching::WorkMeter;
+
     use super::StreamBits;
+    use crate::object::Object;
+    use crate::packed_executables::working_image::WorkingImage;
+
+    const FIELDS_READ: u64 = 32_000;
+
+    #[test]
+    fn every_field_of_a_stream_read_is_charged() {
+        let object = Object::held(Vec::new(), WorkMeter::unlimited());
+        let mut image = WorkingImage::zeroed(0, &object);
+        let input = vec![0x55; usize::try_from(FIELDS_READ / 8 + 4).unwrap()];
+        let mut bits = StreamBits::new(&input).unwrap();
+        for _ in 0..FIELDS_READ {
+            bits.bit().unwrap();
+        }
+        bits.charged_to(&mut image).unwrap();
+        image.settled().unwrap();
+        let spent = object.work().spent();
+        assert!(spent >= FIELDS_READ, "{spent} units");
+    }
 
     #[test]
     fn words_are_read_most_significant_bit_first_with_literal_bytes_between() {

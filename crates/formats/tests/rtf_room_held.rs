@@ -6,9 +6,10 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 
 use debar_formats::{
-    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
-    FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
-    ProducedBytesHeld, Production, RTF_DOCUMENTS, Reached, Room, ScanRoom, StoreError, StoreFault,
+    BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+    DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
+    PartBytes, ProducedBytesHeld, Production, RTF_DOCUMENTS, Reached, Room, ScanRoom, StoreError,
+    StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -150,6 +151,7 @@ fn context<'s>(
     store: &'s BytesKept,
     deepest: u64,
     held: &ProducedBytesHeld,
+    reading: &BoundedMemory,
 ) -> ModuleContext<'s> {
     ModuleContext::new(
         ContextOfTheObject {
@@ -174,7 +176,7 @@ fn context<'s>(
         WorkMeter::unlimited(),
         held,
         &DecoderHistoryHeld::default(),
-        &debar_formats::BoundedMemory::default(),
+        reading,
     )
     .watching_the_room_of(room)
     .keeping_produced_bytes_in(store)
@@ -186,9 +188,19 @@ fn pulled(
     deepest: u64,
     each_child: &mut dyn FnMut(u64, &BytesKept, &WatchedRoom),
 ) -> Result<Pulled, ModuleError> {
+    pulled_within(&BoundedMemory::default(), rtf, room, deepest, each_child)
+}
+
+fn pulled_within(
+    reading: &BoundedMemory,
+    rtf: String,
+    room: &WatchedRoom,
+    deepest: u64,
+    each_child: &mut dyn FnMut(u64, &BytesKept, &WatchedRoom),
+) -> Result<Pulled, ModuleError> {
     let held = ProducedBytesHeld::default();
     let store = BytesKept::default();
-    let mut opening = context(room, &store, deepest, &held);
+    let mut opening = context(room, &store, deepest, &held, reading);
     let mut objects = RTF_DOCUMENTS.open(
         Object::held(rtf.into_bytes(), WorkMeter::unlimited()),
         &mut opening,
@@ -198,9 +210,9 @@ fn pulled(
         reached: opening.into_refusals(),
     };
     loop {
-        let mut reading = context(room, &store, deepest, &held);
-        let output = objects.next(&mut reading);
-        found.reached.extend(reading.into_refusals());
+        let mut pulling = context(room, &store, deepest, &held, reading);
+        let output = objects.next(&mut pulling);
+        found.reached.extend(pulling.into_refusals());
         match output? {
             None => return Ok(found),
             Some(ModuleOutput::Part(part)) => {
@@ -339,26 +351,25 @@ fn a_group_past_the_object_data_depth_names_the_depth_whatever_room_is_left()
 }
 
 #[test]
-fn group_records_refused_under_an_unbounded_scan_size_name_the_file_size() -> Result<(), ModuleError>
-{
+fn group_records_stop_at_the_memory_for_container_reading_and_let_go_of_it()
+-> Result<(), ModuleError> {
     let groups = 200_000;
     let rtf = format!(
         "{{\\rtf1{{\\object{{\\*\\objdata {}}}}}}}",
         "{\\objdata ".repeat(groups)
     );
-    let room = WatchedRoom {
-        largest_file: Some(0),
-        room_to_hold: None,
-        held: Cell::new(0),
-        kept_beyond: Cell::new(0),
-    };
+    let room = unbounded_room();
+    let reading = BoundedMemory::bounded_by(Some(1 << 20));
 
-    let found = pulled(rtf, &room, u64::MAX, &mut |_, _, _| {})?;
+    let found = pulled_within(&reading, rtf, &room, u64::MAX, &mut |_, _, _| {})?;
+
+    assert_eq!(reading.held(), 0);
+    assert_eq!(room.held.get(), 0);
 
     assert!(
         found
             .reached
-            .contains(&Reached::Silently(Limit::LargestFile)),
+            .contains(&Reached::Silently(Limit::RegeneratedReadingMemory)),
         "{:?}",
         found.reached
     );
@@ -369,6 +380,166 @@ fn group_records_refused_under_an_unbounded_scan_size_name_the_file_size() -> Re
             .any(|reached| matches!(reached, Reached::Silently(Limit::LargestScan))),
         "{:?}",
         found.reached
+    );
+    Ok(())
+}
+
+fn prose_then_a_child(prose_bytes: usize) -> String {
+    let child = hex(&ole1_object(
+        b"Word\0",
+        &[0xd0, 0xcf, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    ));
+    format!(
+        "{{\\rtf1 {}{{\\object{{\\*\\objdata {child}}}}}}}",
+        "p".repeat(prose_bytes)
+    )
+}
+
+#[test]
+fn an_object_is_found_wherever_it_lies_within_a_block_the_reference_reads()
+-> Result<(), ModuleError> {
+    let mut not_found = Vec::new();
+    for prose_bytes in 0..8_000 {
+        let found = pulled(
+            prose_then_a_child(prose_bytes),
+            &unbounded_room(),
+            DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+            &mut |_, _, _| {},
+        )?;
+        if found.children != [12] || !found.reached.is_empty() {
+            not_found.push(prose_bytes);
+        }
+    }
+    assert_eq!(not_found, Vec::<usize>::new());
+    Ok(())
+}
+
+#[test]
+fn a_document_whose_text_does_not_fit_the_memory_for_container_reading_names_it()
+-> Result<(), ModuleError> {
+    let reading = BoundedMemory::bounded_by(Some(4096));
+    let found = pulled_within(
+        &reading,
+        prose_then_a_child(8_000),
+        &unbounded_room(),
+        DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+        &mut |_, _, _| {},
+    )?;
+    assert_eq!(found.children, Vec::<u64>::new());
+    assert_eq!(
+        found.reached,
+        [Reached::Silently(Limit::RegeneratedReadingMemory)]
+    );
+    assert_eq!(reading.held(), 0);
+    Ok(())
+}
+
+#[test]
+fn an_object_there_is_no_room_to_keep_is_named() -> Result<(), ModuleError> {
+    for most in (0..16_384).step_by(8) {
+        let found = pulled_within(
+            &BoundedMemory::bounded_by(Some(most)),
+            prose_then_a_child(0),
+            &unbounded_room(),
+            DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+            &mut |_, _, _| {},
+        )?;
+        assert!(
+            found.children == [12]
+                || found
+                    .reached
+                    .contains(&Reached::Silently(Limit::RegeneratedReadingMemory)),
+            "within {most}: {:?}",
+            found.reached
+        );
+    }
+    Ok(())
+}
+
+fn an_object_interrupted_by_others(times: usize, bytes_between: usize) -> String {
+    let mut compound = vec![0xd0, 0xcf];
+    compound.resize(times * bytes_between, 0x41);
+    let mut header = ole1_object(b"Word\0", &compound);
+    header.truncate(header.len() - compound.len());
+    let other = hex(&ole1_object(b"Word\0", &[0xd0, 0xcf, 1, 2, 3]));
+    let mut data = hex(&header);
+    for between in compound.chunks(bytes_between) {
+        write!(data, "{}{{\\objdata {other}}}", hex(between)).unwrap();
+    }
+    format!("{{\\rtf1{{\\object{{\\*\\objdata {data}}}}}}}")
+}
+
+#[test]
+fn each_piece_an_interrupted_object_is_kept_in_is_charged_beside_its_place_in_the_list()
+-> Result<(), ModuleError> {
+    const PIECES: usize = 1_000;
+    const HELD_BY_A_STORE_FOR_A_PIECE: u64 = 128;
+    let reading = BoundedMemory::default();
+    let mut held_while_the_object_is_out = None;
+
+    pulled_within(
+        &reading,
+        an_object_interrupted_by_others(PIECES, 4),
+        &unbounded_room(),
+        DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+        &mut |length, _, _| {
+            if length == as_length(PIECES * 4) {
+                held_while_the_object_is_out = Some(reading.held());
+            }
+        },
+    )?;
+
+    let held = held_while_the_object_is_out.unwrap();
+    assert!(
+        held >= as_length(PIECES) * HELD_BY_A_STORE_FOR_A_PIECE,
+        "{held}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_text_read_at_once_and_what_it_decodes_to_are_both_held_while_a_child_is_out()
+-> Result<(), ModuleError> {
+    const TEXT_READ_AT_ONCE: u64 = 8192;
+    const MOST_IT_DECODES_TO: u64 = TEXT_READ_AT_ONCE / 2;
+    let reading = BoundedMemory::default();
+    let mut held = None;
+    pulled_within(
+        &reading,
+        prose_then_a_child(20_000),
+        &unbounded_room(),
+        DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+        &mut |_, _, _| held = Some(reading.held()),
+    )?;
+    assert!(
+        held >= Some(TEXT_READ_AT_ONCE + MOST_IT_DECODES_TO),
+        "{held:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_object_cut_short_where_a_limit_ended_the_reading_names_that_limit_alone()
+-> Result<(), ModuleError> {
+    let mut object = ole1_object(b"Word\0", &[&[0xd0, 0xcf][..], &[0x41; 200]].concat());
+    object.truncate(object.len() - 100);
+    let rtf = format!(
+        "{{\\rtf1{{\\object{{\\*\\objdata {}{}",
+        "{\\objdata ".repeat(4),
+        hex(&object)
+    );
+    let cut_by_the_end_of_the_file = pulled(rtf.clone(), &unbounded_room(), 4, &mut |_, _, _| {})?;
+    let cut_by_the_limit = pulled(rtf + "{x}", &unbounded_room(), 4, &mut |_, _, _| {})?;
+
+    assert_eq!(cut_by_the_end_of_the_file.children, [102]);
+    assert_eq!(
+        cut_by_the_end_of_the_file.reached,
+        [Reached::Silently(Limit::DamagedStructure)]
+    );
+    assert_eq!(cut_by_the_limit.children, [102]);
+    assert_eq!(
+        cut_by_the_limit.reached,
+        [Reached::Silently(Limit::RtfObjectDataDepth)]
     );
     Ok(())
 }

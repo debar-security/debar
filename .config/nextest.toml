@@ -31,3 +31,8 @@ success-output = "immediate"
 [[profile.default.overrides]]
 filter = "package(acceptance) & binary(scan_speed_lazyspec) & (test(=debar_never_scans_slower_than_its_best_measured_speed) | test(=debar_scans_at_least_twice_as_fast_as_the_reference_scanner))"
 test-group = "one-measured-scan-speed"
+
+[profile.default.junit]
+path = "junit.xml"
+store-success-output = false
+store-failure-output = false

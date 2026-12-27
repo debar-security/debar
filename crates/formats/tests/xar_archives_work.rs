@@ -6,6 +6,7 @@ mod bzip2_files;
 #[path = "../../../acceptance/src/hostile_xar_archives.rs"]
 mod hostile_xar_archives;
 #[path = "modules/module_opened_alone.rs"]
+#[allow(dead_code)]
 mod module_opened_alone;
 #[path = "../../../acceptance/src/prefix_code_lengths.rs"]
 #[allow(dead_code)]

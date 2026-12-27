@@ -35,6 +35,10 @@ impl TextInChunks {
         self.raw.capacity()
     }
 
+    pub fn give_back_its_buffer(&mut self) {
+        self.raw = Vec::new();
+    }
+
     pub fn read_the_next_into(
         &mut self,
         chunk: &mut Vec<u8>,

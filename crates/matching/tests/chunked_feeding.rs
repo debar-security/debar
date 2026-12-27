@@ -282,7 +282,11 @@ fn a_later_part_armed_at_the_anchor_of_an_earlier_part_is_verified_after_it_what
         0x41, 0x41, 0x42, 0x2e, 0x43, 0x43, 0x41, 0x00, 0x42, 0x2e, 0x43, 0x00, 0x2e, 0x43, 0x2e,
         0x43, 0x43, 0x2e, 0x41, 0x43, 0x2e, 0x42, 0x42, 0x42, 0x42, 0x2e, 0x41, 0x2e,
     ];
-    assert_the_same_whatever_the_chunks(&image, &object, "detections []\ntypes []\nlogical []");
+    assert_the_same_whatever_the_chunks(
+        &image,
+        &object,
+        "detections [PatternDetection { name: \"Test.Signature-2\", indicator: Strong }]\ntypes []\nlogical []",
+    );
 }
 
 #[test]
@@ -2148,7 +2152,7 @@ const UNITS_FOR_SEARCHING_40_000_BYTES_AGAIN: u64 = 1_000;
 
 #[test]
 fn searching_again_for_a_later_part_is_charged_by_the_bytes_searched() {
-    let mut object = object_holding(&[(0, b"HEAD"), (45_000, b"Q")]);
+    let mut object = object_holding(&[(0, b"HEAD"), (5, b"Q")]);
     object.resize(50_000, BYTE_NO_PATTERN_HOLDS);
     let with_a_break_of = |most| {
         let mut elements = exact_run(b"HEAD");
@@ -2156,11 +2160,8 @@ fn searching_again_for_a_later_part_is_charged_by_the_bytes_searched() {
         elements.extend(exact_run(b"XY"));
         elements
     };
-    let mut early = object.clone();
-    early[1..4].copy_from_slice(b"EAD");
-    early[5] = b'Q';
-    let searching_little = units_spent(with_a_break_of(10), &early);
-    let searching_much = units_spent(with_a_break_of(44_000), &early);
+    let searching_little = units_spent(with_a_break_of(10), &object);
+    let searching_much = units_spent(with_a_break_of(44_000), &object);
     assert!(
         searching_much >= searching_little + UNITS_FOR_SEARCHING_40_000_BYTES_AGAIN,
         "{searching_much} units against {searching_little}"

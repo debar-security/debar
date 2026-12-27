@@ -1,7 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{Accounts, DecodingEnd, WhereItLies};
-use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression, Folder};
+use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression};
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
 use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
@@ -74,15 +74,18 @@ fn folders_accounted_for(
     accounts.work().charge_within_the_budget(files)?;
     catalogue
         .files
+        .as_mut_slice()
         .sort_unstable_by_key(|file| (file.folder, file.offset));
     for files in catalogue
         .files
+        .as_slice()
         .chunk_by(|file, next| file.folder == next.folder)
     {
         let Some(folder) = files
             .first()
-            .and_then(|file| catalogue.folders.get(usize::from(file.folder)))
-            .filter(|folder| is_read(folder))
+            .filter(|file| file.folder > 0 || !catalogue.first_folder_continued_from_before)
+            .and_then(|file| catalogue.folders.as_slice().get(usize::from(file.folder)))
+            .filter(|folder| folder.compression() != Compression::Unreadable)
         else {
             continue;
         };
@@ -90,14 +93,10 @@ fn folders_accounted_for(
             progress.of(usize::from(file.folder))
         });
         let layout = folder.layout(catalogue.data_reserve);
-        let stored = folder.compression == Compression::Stored;
+        let stored = folder.compression() == Compression::Stored;
         folder_accounted_for(&cabinet, layout, stored, files, progress, context)?;
     }
     Ok(())
-}
-
-const fn is_read(folder: &Folder) -> bool {
-    !folder.continued_from_before && !matches!(folder.compression, Compression::Unreadable)
 }
 
 pub struct FoldersAsTheCabinetStatesThem {
@@ -113,8 +112,8 @@ pub fn folders_as_the_cabinet_states_them(
         end_at: catalogue.tables_end,
         contradict_themselves: !catalogue.files_are_where_the_header_says,
     };
-    for folder in &catalogue.folders {
-        let stored = folder.compression == Compression::Stored;
+    for folder in catalogue.folders.as_slice() {
+        let stored = folder.compression() == Compression::Stored;
         let layout = folder.layout(catalogue.data_reserve);
         let extent = DataBlocks::each_block_whatever_it_decodes_to(cabinet, layout, |block| {
             stated.contradict_themselves |= stored && block.packed.length != block.decodes_to;

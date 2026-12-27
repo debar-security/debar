@@ -2,6 +2,7 @@ use debar_platform::input::ObjectBytes;
 
 use crate::context::ModuleContext;
 use crate::executable_layout::{PackingLayout, PackingSection};
+use crate::fsg_packed_executables::list_entries::ListEntries;
 use crate::fsg_packed_executables::section_addresses::SectionAddresses;
 use crate::little_endian::read_within;
 use crate::module::ModuleError;
@@ -332,9 +333,11 @@ impl Checks<'_, '_> {
     ) -> Result<Option<SectionAddresses>, ModuleError> {
         let bound = support_bytes.wrapping_sub(4);
         let mut addresses = SectionAddresses::starting_at(destination);
+        let mut entries = ListEntries::of(self.object);
         let mut at = SUPPORT_FIRST_ENTRY_AT;
         while at < bound {
-            let Some(entry) = self.file_word(u64::from(support).checked_add(u64::from(at)))? else {
+            let entry_at = u64::from(support).saturating_add(u64::from(at));
+            let Some(entry) = entries.entry_at(entry_at)?.map(u32::from_le_bytes) else {
                 return Ok(None);
             };
             if entry == LIST_END {
@@ -361,17 +364,13 @@ impl Checks<'_, '_> {
     ) -> Result<Option<SectionAddresses>, ModuleError> {
         let bound = support_bytes.wrapping_sub(2);
         let mut addresses = SectionAddresses::starting_at(destination);
+        let mut words = ListEntries::of(self.object);
         let mut at = 0u32;
         while at < bound {
-            let Some(bytes) = read_within(
-                self.object,
-                u64::from(support).saturating_add(u64::from(at)),
-                2,
-            )?
-            else {
+            let word_at = u64::from(support).saturating_add(u64::from(at));
+            let Some([low, high]) = words.entry_at(word_at)? else {
                 return Ok(None);
             };
-            let [low, high] = <[u8; 2]>::try_from(bytes).unwrap_or_default();
             let word = signed_char_word(low, high);
             if WORD_LIST_ENDS.contains(&word) {
                 break;

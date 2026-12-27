@@ -7,6 +7,8 @@ use std::process::{Command, ExitStatus};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::shard::Shard;
+
 const SEEDS_DIRECTORY: &str = "seeds";
 pub const SLOWED_MOST_BESIDE_OTHERS: [&str; 3] = [
     "apple_disk_images",
@@ -55,6 +57,19 @@ impl FuzzRun<'_> {
     #[must_use]
     pub fn failures<'t>(&self, targets: &[&'t str], at_once: NonZeroUsize) -> Vec<&'t str> {
         failures_side_by_side(targets, at_once, |target| self.passes(target))
+    }
+
+    #[must_use]
+    pub fn part_of<'t>(&self, targets: &[&'t str], shard: Shard) -> Vec<&'t str> {
+        let timed = targets
+            .iter()
+            .map(|target| (f64::from(self.seconds_for(target)), *target))
+            .collect();
+        shard
+            .takes(timed)
+            .into_iter()
+            .map(|(_, target)| target)
+            .collect()
     }
 
     fn seconds_for(&self, target: &str) -> u32 {
