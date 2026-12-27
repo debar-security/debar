@@ -36,7 +36,7 @@ impl ScanTime {
 
     #[must_use]
     pub(crate) const fn share_for_macros(self) -> Self {
-        Self::from_milliseconds(self.milliseconds / SCAN_TIMES_ONE_FOR_MACROS)
+        Self::of_work(self.work / SCAN_TIMES_ONE_FOR_MACROS)
     }
 
     #[must_use]

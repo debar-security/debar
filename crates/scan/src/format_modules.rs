@@ -136,13 +136,8 @@ impl<'r> FormatModules<'r> {
     pub(crate) fn end_with_an_archive_found_beyond_the_reference(
         self,
         object: &Object<'_>,
-    ) -> Result<bool, ModuleError> {
-        for module in self.modules {
-            if module.ends_with_an_archive_found_beyond_the_reference(object)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    ) -> Result<bool, ScanFailure> {
+        one_ends_with_an_archive(self.modules.iter().copied(), object)
     }
 
     pub(crate) fn may_find_by_its_beginning(self, first_bytes: &[u8]) -> bool {
@@ -172,24 +167,7 @@ impl<'r> FormatModules<'r> {
         kind: ObjectKind,
         object: &Object<'_>,
     ) -> Result<bool, ScanFailure> {
-        for module in self.claiming(kind) {
-            match module.ends_with_an_archive_found_beyond_the_reference(object) {
-                Ok(true) => return Ok(true),
-                Ok(false) => {}
-                Err(ModuleError::Input(InputError::WorkSpent)) => {
-                    return Err(ScanFailure::Input(InputError::WorkSpent));
-                }
-                Err(
-                    ModuleError::Damaged { .. }
-                    | ModuleError::Input(_)
-                    | ModuleError::Store(StoreError::Refused(_)),
-                ) => return Ok(false),
-                Err(ModuleError::Store(StoreError::Fault(fault))) => {
-                    return Err(ScanFailure::Store(fault));
-                }
-            }
-        }
-        Ok(false)
+        one_ends_with_an_archive(self.claiming(kind), object)
     }
 
     pub(crate) fn refined_kind(
@@ -222,4 +200,28 @@ impl<'r> FormatModules<'r> {
             .copied()
             .filter(move |module| module.claims(kind))
     }
+}
+
+fn one_ends_with_an_archive<'r>(
+    modules: impl Iterator<Item = &'r dyn FormatModule>,
+    object: &Object<'_>,
+) -> Result<bool, ScanFailure> {
+    for module in modules {
+        match module.ends_with_an_archive_found_beyond_the_reference(object) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(ModuleError::Input(InputError::WorkSpent)) => {
+                return Err(ScanFailure::Input(InputError::WorkSpent));
+            }
+            Err(
+                ModuleError::Damaged { .. }
+                | ModuleError::Input(_)
+                | ModuleError::Store(StoreError::Refused(_)),
+            ) => return Ok(false),
+            Err(ModuleError::Store(StoreError::Fault(fault))) => {
+                return Err(ScanFailure::Store(fault));
+            }
+        }
+    }
+    Ok(false)
 }

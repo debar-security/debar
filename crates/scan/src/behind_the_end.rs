@@ -112,7 +112,8 @@ impl Recognised<'_, '_, '_, '_> {
         object: &Object<'_>,
         opened: &OpenedInOrder,
     ) -> Result<Vec<ObjectWindow>, ScanFailure> {
-        let object = &object.clone().metered_by(self.work.clone());
+        let read_apart = object.clone().metered_by(self.work.clone());
+        let mut object = object;
         let mut ends = BTreeSet::from_iter(ends_of_the_first(object, self.memory)?);
         let mut asked = BTreeSet::new();
         let mut known = BTreeMap::new();
@@ -124,6 +125,7 @@ impl Recognised<'_, '_, '_, '_> {
             let Some(blanks) = behind_the_blanks(object, end)? else {
                 break;
             };
+            object = &read_apart;
             blanks_passed_up_to = blanks.first_other_byte_at;
             asked.insert(kind);
             for window in starts_among_the_blanks(object, end, blanks)? {

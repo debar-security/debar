@@ -373,6 +373,10 @@ impl ResultsHeld {
         }
     }
 
+    pub(crate) fn lists_a_limit_telling_the_same_as(&self, reached: LimitEvent) -> bool {
+        self.limits.holds_one_telling_the_same_as(reached)
+    }
+
     pub(crate) fn list_a_limit(&mut self, reached: LimitEvent) {
         if self.limits.holds(reached) {
             return;

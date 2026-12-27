@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 
 use debar_image::{FoundBy, ObjectKind};
-use debar_matching::ChargedObjectBytes as _;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{AccountsForItself, DecodingEnd, ReadFrom, WhereItLies};
@@ -554,16 +553,12 @@ impl<'o> Carried<'o> {
     }
 
     fn places_not_read(&mut self) -> Result<BTreeSet<u64>, InputError> {
-        let object = self
-            .object
-            .clone()
-            .metered_by(self.read_apart.meter_each_read_charges().clone());
-        let mut places: BTreeSet<u64> = places_an_install_shield_setup_is_looked_for(&object)?
+        let mut places: BTreeSet<u64> = places_an_install_shield_setup_is_looked_for(&self.object)?
             .into_iter()
             .collect();
         let files_were_read_from_the_records = self.evidence.is_enough();
         for at in places.iter().copied().chain(self.records_start_at) {
-            if form_marked_at(&object, at)?.is_some() {
+            if form_marked_at(&self.object, at)?.is_some() {
                 self.evidence.a_mark_was_seen();
             }
         }

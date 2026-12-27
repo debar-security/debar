@@ -723,6 +723,7 @@ fn nothing_waits_for_the_parts_of(kind: ObjectKind, opened: OpenedStretches) -> 
 
 const FOUND_AS_ONE_MEMBER: ObjectKind = ObjectKind::Zip;
 const SHORTEST_MARK: u64 = 4;
+const UNITS_A_LOOK_IS_NEVER_REFUSED: u64 = 64;
 const NO_COMPARISON_PROVES_AN_ARCHIVE_ENDING: [ObjectKind; 1] = [ObjectKind::AnyPartition];
 
 const fn ends_the_scan(content: Content, limit: Limit) -> bool {
@@ -980,7 +981,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }),
             Err(failure) => Err(failure),
         };
-        self.name_the_spent_work_of_extra_content();
+        self.name_the_work_refused_to_extra_content();
         let flow = flow.and_then(|flow| self.trust_resolved_before_the_verdict().map(|()| flow));
         let not_kept = self
             .kept
@@ -1297,14 +1298,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn name_the_spent_work_of_extra_content(&mut self) {
-        let is_named = self
-            .limits
-            .iter()
-            .any(|event| event.limit == Limit::AddedScanTime && !event.declined_trust_only);
-        if self.extra_work.ran_out() && !is_named {
-            let scanned_file = self.layers.top_level().id;
-            self.omission_recorded_at(Limit::AddedScanTime, scanned_file, OmittedContent::Extra);
+    fn name_the_work_refused_to_extra_content(&mut self) {
+        if !self.extra_work.refused_some_work() {
+            return;
+        }
+        let spent = LimitEvent {
+            limit: Limit::AddedScanTime,
+            layer: self.layers.top_level().id,
+            declined_trust_only: false,
+            omitted: OmittedContent::Extra,
+        };
+        if !self.results.lists_a_limit_telling_the_same_as(spent) {
+            self.omission_recorded_at(spent.limit, spent.layer, spent.omitted);
         }
     }
 
@@ -2029,8 +2034,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             let parent = current.id;
             let bytes = current.bytes.clone();
-            let read_apart = bytes.clone().metered_by(self.work_beyond_the_reference());
-            let kind = match kind_shown_in(&read_apart) {
+            let kind = match kind_shown_in(&bytes) {
                 Ok(Some(kind)) => kind,
                 Ok(None) => continue,
                 Err(failure) => {
@@ -5328,19 +5332,24 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn starts_as(&mut self, scanned_as: ObjectKind) -> Result<bool, ScanFailure> {
-        let read_apart = self
-            .current()
-            .bytes
-            .clone()
-            .read_again_and_metered_by(self.work_beyond_the_reference());
-        let starts = self.modules.starts_as(scanned_as, &read_apart);
-        self.shown_unless_the_work_is_spent(starts)
+        let modules = self.modules;
+        self.shown_at_a_look(|object| modules.starts_as(scanned_as, object))
     }
 
-    fn shown_unless_the_work_is_spent(
+    fn shown_at_a_look(
         &mut self,
-        shown: Result<bool, ScanFailure>,
+        look: impl Fn(&Object<'o>) -> Result<bool, ScanFailure>,
     ) -> Result<bool, ScanFailure> {
+        let work = self.work_beyond_the_reference();
+        let bytes = self.current().bytes.clone();
+        let of_the_look = WorkMeter::allowing(UNITS_A_LOOK_IS_NEVER_REFUSED);
+        let shown = look(&bytes.clone().read_again_and_metered_by(of_the_look.clone()));
+        work.charge(of_the_look.spent());
+        let shown = if of_the_look.ran_out() {
+            look(&bytes.read_again_and_metered_by(work))
+        } else {
+            shown
+        };
         match shown {
             Err(failure) if failure.is_work_spent() => {
                 let limit = self.extra_content_left_out_by(failure)?;
@@ -5363,28 +5372,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn sought_where_types_are_not_searched(&mut self) -> Result<TypesSought, ScanFailure> {
-        let read_apart = self
-            .current()
-            .bytes
-            .clone()
-            .read_again_and_metered_by(self.work_beyond_the_reference());
-        let ends = match self
-            .modules
-            .end_with_an_archive_found_beyond_the_reference(&read_apart)
-        {
-            Ok(ends) => ends,
-            Err(ModuleError::Input(InputError::WorkSpent)) => {
-                self.shown_unless_the_work_is_spent(Err(ScanFailure::Input(InputError::WorkSpent)))?
-            }
-            Err(
-                ModuleError::Damaged { .. }
-                | ModuleError::Input(_)
-                | ModuleError::Store(StoreError::Refused(_)),
-            ) => false,
-            Err(ModuleError::Store(StoreError::Fault(fault))) => {
-                return Err(ScanFailure::Store(fault));
-            }
-        };
+        let modules = self.modules;
+        let ends = self.shown_at_a_look(|object| {
+            modules.end_with_an_archive_found_beyond_the_reference(object)
+        })?;
         Ok(if ends {
             TypesSought::BeyondTheReferenceEndingTheObject
         } else {

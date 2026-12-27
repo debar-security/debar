@@ -16,6 +16,18 @@ use debar_scan::{
 
 const STEPS_OF_A_SEED: u64 = 24;
 const UNITS_BETWEEN_VALUES_FOR_A_MAIL: usize = 59;
+const FORMATS_WHOSE_SEEDS_HOLD_NO_EXTRA_CONTENT: [&str; 10] = [
+    "bzip2",
+    "cabinet",
+    "cpio",
+    "gzip",
+    "ooxml",
+    "plain_text",
+    "rar",
+    "rtf",
+    "tar",
+    "xz",
+];
 const HEADERS: &str =
     "From: a@example.org\nTo: b@example.org\nSubject: a file\nMIME-Version: 1.0\n";
 const SEVERAL_PARTS: &str = "Content-Type: multipart/mixed; boundary=\"part\"\n\n";
@@ -268,6 +280,32 @@ fn work_done_for_extra_content_alone_is_never_named_while_it_has_work_left() {
                 assert!(
                     !scanned.names_the_work_of_extra_content(),
                     "{name} at {work} of {required}: {:?}",
+                    scanned.report.limits
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_file_with_no_extra_content_never_names_its_work_however_little_it_has() {
+    let image = image();
+    let image = Image::open(&image).unwrap();
+    for format in FORMATS_WHOSE_SEEDS_HOLD_NO_EXTRA_CONTENT {
+        let seeds: Vec<_> = seeds()
+            .into_iter()
+            .filter(|(path, _)| Path::new(path).starts_with(format))
+            .collect();
+        assert!(!seeds.is_empty(), "{format}");
+        for (name, file) in seeds {
+            let limits = Limits::default();
+            let whole = Scanned::within(&image, &file, &limits);
+            for work in steps_up_to(whole.report.work_spent_on_extra_content) {
+                let scanned =
+                    Scanned::within(&image, &file, &with_extra_content_work(&limits, work));
+                assert!(
+                    !scanned.names_the_work_of_extra_content(),
+                    "{name} at {work}: {:?}",
                     scanned.report.limits
                 );
             }

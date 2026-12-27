@@ -16,7 +16,7 @@ mod hfs_plus_volume;
 mod one_format_scans;
 
 use debar_formats::HFS_PLUS_VOLUMES;
-use debar_scan::{ExtraContentLimits, Limit, Limits, ScanTime};
+use debar_scan::{ExtraContentLimits, Limits, ScanTime};
 use hfs_plus_records::{COUNT_OF_BLOCKS_AT, put, put_half, put_word};
 use hfs_plus_volume::{
     BLOCK, File, HEADER_AT, HfsPlusVolume, NODE, Packed, Value, hfs_plus_volume,
@@ -167,20 +167,7 @@ fn content_left_for_want_of_added_scan_time_is_named() {
         ..Limits::default()
     };
     let seen = VOLUMES.scanned_within(&volume, &limits);
-    let named_at: Vec<_> = seen
-        .report
-        .limits
-        .iter()
-        .map(|event| (event.limit, event.layer))
-        .collect();
-    let [volume, file] = named_at[..] else {
-        panic!("{named_at:?}");
-    };
-    assert_eq!(
-        (volume.0, file.0),
-        (Limit::AddedScanTime, Limit::AddedScanTime)
-    );
-    assert_ne!(volume.1, file.1);
+    assert_eq!(seen.named(), ["AddedScanTime"]);
     assert_eq!(seen.times_holding(&text("one", 50)), 1);
 }
 

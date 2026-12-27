@@ -28,6 +28,10 @@ impl ExtraWork {
         self.meter.get().is_some_and(WorkMeter::ran_out)
     }
 
+    pub(crate) fn refused_some_work(&self) -> bool {
+        self.meter.get().is_some_and(WorkMeter::refused_some_work)
+    }
+
     pub(crate) fn stopped_for(&self) -> Option<StopReason> {
         self.meter.get().and_then(WorkMeter::stopped_for)
     }
