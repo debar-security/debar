@@ -6,6 +6,12 @@ use serde_json::Value;
 use crate::shard::Shard;
 
 pub const TEST_SECONDS: &str = "xtask/test-seconds.json";
+pub const BUILT_WITH_ACCEPTANCE: [&str; 4] = [
+    "acceptance",
+    "cost-search",
+    "debar-platform",
+    "debar-updater",
+];
 const THE_LIST: &str = "nextest's list of the tests";
 const SECONDS_OF_A_TEST_NOT_LISTED: f64 = 0.1;
 const SECONDS_OF_A_TEST_IN_A_PROGRAM_NEVER_MEASURED: f64 = 10.0;
