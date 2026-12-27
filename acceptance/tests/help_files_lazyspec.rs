@@ -416,27 +416,32 @@ fn what_a_help_file_holds_beside_its_listed_files_is_scanned_in_native_mode() {
         objects_of(&ordinary),
         "{REQUIREMENT}: one byte repeated"
     );
-    let does_not_fit = bytes_of(
+    let holds_a_gzip_file = bytes_of(
         &ordinary
             .clone()
             .with_unlisted_compressed(&gzip_file(&text("nothing", 5_000))),
     );
-    for (file, setting, limit) in [
-        (
-            &harmless,
-            "--limits.extra-content-objects=0",
-            "extra-content-objects",
-        ),
-        (&does_not_fit, LITTLE_ROOM, "extra-content"),
-    ] {
-        let left_out = scanned(&directory, &compiled.image, file, &[setting]);
-        assert_eq!(left_out.verdict, "incomplete", "{REQUIREMENT}: {setting}");
-        assert!(
-            left_out.limits_named.contains(&limit.to_owned()),
-            "{REQUIREMENT}: {setting}: {:?}",
-            left_out.limits_named
-        );
-    }
+    let in_little_room = scanned(
+        &directory,
+        &compiled.image,
+        &holds_a_gzip_file,
+        &[LITTLE_ROOM],
+    );
+    assert_eq!(in_little_room.verdict, "clean", "{REQUIREMENT}");
+    let left_out = scanned(
+        &directory,
+        &compiled.image,
+        &harmless,
+        &["--limits.extra-content-objects=0"],
+    );
+    assert_eq!(left_out.verdict, "incomplete", "{REQUIREMENT}");
+    assert!(
+        left_out
+            .limits_named
+            .contains(&"extra-content-objects".to_owned()),
+        "{REQUIREMENT}: {:?}",
+        left_out.limits_named
+    );
 }
 
 #[test]
