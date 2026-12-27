@@ -42,16 +42,14 @@ This holds wherever Debar runs, not only in a function. In a container that maps
 
 ## How large the function must be
 
-**The defaults fit a function with 4 GiB of memory and the default 512 MiB `/tmp`.** Both sizing settings default to `auto`, resolved from what the function has when `debar scan` starts:
+**1 GiB of memory and a 512 MiB `/tmp` run the defaults as they are**, where `/tmp` is a disk. No limit needs lowering.
+
+Both sizing settings default to `auto`, resolved from what the function has when `debar scan` starts:
 
 - `memory.budget` takes 7/8 of the memory the function may use, after 64 MiB for the ready process. The eighth left over is for the image pages a scan touches. At 1 GiB that is 880,803,840 bytes, above one scan's peak at the defaults, 841,633,296 bytes. At 4 GiB it is 3,699,376,128 and at 10 GiB 9,336,520,704, more than one scan ever takes.
 - `spill.space` takes one scan's worst case, 4,092,788,736 bytes, at most 7/8 of the free space in `spill.directory` for each scan at once, in whole 16,842,752-byte steps. The default 512 MiB `/tmp` gives 27 steps, 454,754,304 bytes; 4 GiB gives 223 steps; 10 GiB gives the whole worst case. Content a scan produces past those steps and `memory.produced-bytes` is not scanned, `spill-space` is named among the limits reached, and a file with nothing detected is then `incomplete`, never clean.
 
 `debar settings` prints both resolved values and where they came from. A result's settings digest covers `spill.space`, the one of the two that can change a result, so a verdict is reproduced elsewhere by setting those bytes explicitly.
-
-## How large the function must be
-
-**1 GiB of memory and a 512 MiB `/tmp` run the defaults as they are**, where `/tmp` is a disk. No limit needs lowering.
 
 A 512 MiB `/tmp` keeps 27 spill steps and `memory.produced-bytes`, 448 MiB of produced content at once. A scan writes to `/tmp` only what it keeps beyond 16 MiB, and the default `limits.scan-size` ends a scan once the objects it decoded and their views add up to 400 MiB, so few files need more: a 7z archive whose files are compressed together and decode to 285 MiB is scanned whole. What can need more is content a format keeps beside what is scanned, in archives nested in each other, or a `limits.scan-size` you raise. What does not fit is named `spill-space`, never silent. The worst case at the default limits, 4,092,788,736 bytes, is what every kind of content could need at once; a larger `/tmp` comes closer to it, and one of 4.7 GB holds it. A `/tmp` also holds the object when it is too large to stream, so a 100 MiB object leaves that much less.
 
