@@ -5,6 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::io::Write as _;
 use std::path::Path;
 
 use acceptance::uuencoded_text::{each_line_after, in_base64, lines_without_an_end, uuencoded};
@@ -13,6 +14,8 @@ use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
     native_scan, scratch_directory, write_file,
 };
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -401,6 +404,12 @@ fn texts_whose_data_is_partly_out_of_every_block() -> Vec<(&'static str, String)
     ]
 }
 
+fn gzipped(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
+}
+
 fn full_line_of(block: &str) -> &str {
     block.split_inclusive('\n').nth(1).unwrap()
 }
@@ -417,8 +426,28 @@ fn encoded_data_that_no_block_holds_is_named() {
         );
     }
     let whole = String::from_utf8(uuencoded("a", &words(40))).unwrap();
+    let packed = gzipped(&words(40));
+    for (case, behind) in [
+        ("a gzip file", packed.as_slice()),
+        ("a page", b"<html><body>words</body></html>\n"),
+        ("a document", b"{\\rtf1 words}\n"),
+        (
+            "bytes behind a long line",
+            &[&b"w ".repeat(3_000), &packed[..]].concat(),
+        ),
+    ] {
+        let file = [whole.as_bytes(), b"and other words\n", behind].concat();
+        let record = scanned(&made, &file, &[]);
+        assert_eq!(
+            named_in(&record),
+            ["uuencoded-file"],
+            "{REQUIREMENT}: {case} behind words behind a block: {record}"
+        );
+    }
     for behind in [
         "and other words\n",
+        "\0\0\0\0\0\0\u{1a}",
+        "\u{c}<a@b.test> wrote: d\u{e9}j\u{e0} vu\n",
         "Regards, A. READER\n-- \n",
         "------------------------------\n    return the_value\nend\n",
         "\nbegin with this\nand end\n",

@@ -31,7 +31,8 @@ What a scan finds in files written out as text by `uuencode`, as a user of the s
 
 - In a file that shows uuencoded data, a line of encoded data that belongs to no block names `uuencoded-file`: one behind an inner `end`, one that bare carriage returns hide in the first line, and one of a block that Debar does not read because of its mode, its quotes or its short lines.
 - So does a block in base64 that goes on after its padding, or whose lines break its groups of four characters, since decoders read it in more than one way. One reading of it is scanned.
-- Words, rules of dashes and other lines that hold no encoded data name nothing.
+- So does a line that belongs to no block and holds bytes no text holds, as a packed file does, or starts an RTF, PDF or XML document, a web page or a script.
+- Words in any language, rules of dashes, padding and other lines that hold no encoded data name nothing.
 
 ## A Block In A Mail Message's Text Is Scanned Once
 

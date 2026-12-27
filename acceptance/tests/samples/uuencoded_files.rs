@@ -41,11 +41,6 @@ pub const FORMAT: Format = Format {
                 second: "uuencoded_files",
                 unread: None,
             },
-            Pair {
-                first: "uuencoded_files",
-                second: "udf",
-                unread: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
-            },
         ],
     },
 };

@@ -145,7 +145,11 @@ fn compiled_image() -> &'static [u8] {
 
 fn starting_as_chosen(choice: u8, contents: &[u8]) -> Vec<u8> {
     let start = STARTS
-        .get(usize::from(choice) % (STARTS.len() + 1))
+        .get(
+            usize::from(choice)
+                .checked_rem(STARTS.len().saturating_add(1))
+                .unwrap_or_default(),
+        )
         .copied()
         .unwrap_or_default();
     [start, contents].concat()

@@ -24,6 +24,9 @@ use crate::object::Object;
 use crate::uuencoded_files::data_a_line_shows::shows_encoded_data;
 use crate::uuencoded_files::first_block::ReadAlready;
 use crate::uuencoded_files::one_byte_a_character::OneByteACharacter;
+use crate::uuencoded_files::other_content_a_line_holds::{
+    holds_bytes_no_text_holds, starts_a_document,
+};
 use crate::uuencoded_files::prefixed_blocks::{EndedBehindAPrefix, PrefixedBlocks};
 use crate::uuencoded_files::what_was_left::WhatWasLeft;
 
@@ -246,6 +249,9 @@ impl<'o> EveryBlock<'o> {
         if let Some(prefixed) = &mut self.prefixed {
             prefixed.goes_on(line);
         }
+        self.left.data_was_not_decoded |= !self.search.a_block_took_the_line()
+            && self.read_by_another_walk.is_none()
+            && holds_bytes_no_text_holds(&line.text);
         if !self.line_before.is_all_quotes {
             return Ok(());
         }
@@ -294,10 +300,11 @@ impl<'o> EveryBlock<'o> {
             return Ok(());
         }
         self.left.a_block_is_damaged |= line.leaves_bytes_out() && self.search.any_block_is_open();
-        self.left.data_was_not_decoded |= !was_read
-            && !read_with_the_first_block
-            && shows_encoded_data(&line.text)
-            && !starts_a_block(&line.text);
+        let holds_other_content = self.read_by_another_walk.is_none()
+            && (holds_bytes_no_text_holds(&line.text) || starts_a_document(&line.text));
+        let shows_data = shows_encoded_data(&line.text) && !starts_a_block(&line.text);
+        self.left.data_was_not_decoded |=
+            !was_read && !read_with_the_first_block && (shows_data || holds_other_content);
         Ok(())
     }
 
