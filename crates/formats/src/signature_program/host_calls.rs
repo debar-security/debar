@@ -1,3 +1,4 @@
+mod pipe_decoders;
 mod pipes;
 mod sets_and_maps;
 
@@ -20,6 +21,7 @@ use super::{
     stopped_by_the_store,
 };
 
+pub use pipe_decoders::Streams;
 pub use pipes::Pipes;
 pub use sets_and_maps::SetsAndMaps;
 
@@ -48,17 +50,7 @@ enum PointerCheck {
 
 pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Result<u64, RunStop> {
     word_result(match call {
-        HostCall::ReadObject => {
-            let size = integer(run, arguments, 1)?;
-            let buffer = checked_pointer(
-                run,
-                arguments,
-                0,
-                size,
-                PointerCheck::LengthUnlessFrameVariable,
-            )?;
-            read_object(run, buffer, size)
-        }
+        HostCall::ReadObject => read_object(run, arguments),
         HostCall::SeekObject => {
             let offset = integer(run, arguments, 0)?.cast_signed();
             let whence = integer(run, arguments, 1)?;
@@ -146,6 +138,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         HostCall::SwitchInput => switch_input(run, arguments),
         HostCall::OnSetsAndMaps(call) => return sets_and_maps::answered(run, call, arguments),
         HostCall::OnPipes(call) => return pipes::answered(run, call, arguments),
+        HostCall::OnStreams(call) => return pipe_decoders::answered(run, call, arguments),
     })
 }
 
@@ -218,7 +211,15 @@ fn checked_pointer(
     Ok(pointer)
 }
 
-fn read_object(run: &mut Run<'_>, buffer: Pointer, size: u32) -> Result<u32, RunStop> {
+fn read_object(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let size = integer(run, arguments, 1)?;
+    let buffer = checked_pointer(
+        run,
+        arguments,
+        0,
+        size,
+        PointerCheck::LengthUnlessFrameVariable,
+    )?;
     let Some(remaining) = run.input_length.checked_sub(run.position) else {
         return Ok(if size == 0 { 0 } else { FAILED });
     };

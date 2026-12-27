@@ -2,9 +2,9 @@ use debar_formats::{
     Accounts, AccountsForItself, Admitted, AfterTheEntry, AfterTheWindow, AlreadyRead,
     AuxiliaryContentKept, BoundedMemory, ByteStore, CharacterReferences, ChargedList, ChargedRoom,
     ContainerEntry, ContentBeingScanned, ContentSwitches, ContextOfTheObject, Decoded,
-    DecoderHistoryHeld, EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact,
-    FileSystemVolume, FormatModule, GrowingRoom, HandedBack, HeaderCheck, HookPoints,
-    ImportsDigested, ImportsWanted, ItsMember, JudgedBytesInNoMember, LeftByASwitch,
+    DecoderHistoryHeld, DecoderMemory, EncodedDataInAText, EncodedText, ExecutableFacts,
+    ExtentFound, Fact, FileSystemVolume, FormatModule, GrowingRoom, HandedBack, HeaderCheck,
+    HookPoints, ImportsDigested, ImportsWanted, ItsMember, JudgedBytesInNoMember, LeftByASwitch,
     LeftOutOfAFind, Limit, LinesRead, LinksInMail, ListedMember, LzwStreams, MembersReadInside,
     MessagesOpened, ModuleContext, ModuleError, ModuleOutput, NormalisedText, Object, ObjectOrigin,
     ObjectWindow, ObjectWindows, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
@@ -4865,6 +4865,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let origin = self.current().origin;
         let settings = self.settings.in_force();
         let buffers = self.kept;
+        let decoder_memory = DecoderMemory::within(
+            self.decoder_history_held.clone(),
+            self.settings.limits.largest_decoder_history,
+        );
         let blocks_read = Rc::clone(
             self.current_mut()
                 .blocks_programs_read
@@ -4897,6 +4901,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     settings: &settings,
                     buffers,
                     content: &mut content,
+                    decoder_memory,
                 },
             )
         };

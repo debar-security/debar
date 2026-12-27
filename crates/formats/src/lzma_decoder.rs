@@ -1,3 +1,5 @@
+mod in_passes;
+
 use debar_matching::{Codec, Decoded, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
@@ -5,6 +7,8 @@ use crate::decoder_history::DecoderMemory;
 use crate::decoding_tally::DecodingTally;
 use crate::lzma_history::History;
 use crate::lzma_range_coder::{BitCoder, LEARNS, LOOKS};
+
+pub use in_passes::{LzmaAnswer, LzmaInPasses};
 
 const PROBABILITY_START: u16 = 1024;
 const STATES: usize = 12;
@@ -677,15 +681,17 @@ impl LzmaDecoder {
     }
 
     fn symbol_fits(&mut self, unread: &[u8]) -> bool {
+        self.symbol_that_fits(unread).is_some()
+    }
+
+    fn symbol_that_fits(&mut self, unread: &[u8]) -> Option<Symbol> {
         let mut coder = BitCoder::<LOOKS>::new(self.range, self.code, unread);
-        if self.read_symbol(&mut coder).is_none() {
-            return false;
-        }
+        let symbol = self.read_symbol(&mut coder)?;
         let behind_the_symbol = coder.unread();
         let fits = coder.normalised_after_the_symbol();
         let read = behind_the_symbol.saturating_sub(coder.unread());
         self.bytes_read_behind_the_symbol_looked_at = u64::try_from(read).unwrap_or(0);
-        fits
+        fits.then_some(symbol)
     }
 
     #[inline]

@@ -43,6 +43,7 @@ mod encoded_scripts;
 mod encoded_text;
 mod executable_layout;
 mod facts;
+mod fed_by_pieces;
 mod file_system_volume;
 mod filter_chain;
 mod filtered_history;

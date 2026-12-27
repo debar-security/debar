@@ -2,6 +2,8 @@
 
 #[path = "program_cost/loops_over_pipes.rs"]
 mod loops_over_pipes;
+#[path = "program_cost/loops_over_streams.rs"]
+mod loops_over_streams;
 #[path = "program_cost/loops_over_tables.rs"]
 mod loops_over_tables;
 #[path = "../tests/modules/x86_instruction_form.rs"]
@@ -10,8 +12,9 @@ mod x86_instruction_form;
 use std::process::ExitCode;
 
 use debar_formats::{
-    ContentCollected, ObjectOrigin, ProgramBounds, ProgramBuffersInMemory, ProgramHost, ProgramRun,
-    RunFailure, SUBSIGNATURE_FACTS, ScanTimeCharge, TriggerFacts, run_program, run_program_charged,
+    ContentCollected, DecoderMemory, ObjectOrigin, ProgramBounds, ProgramBuffersInMemory,
+    ProgramHost, ProgramRun, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanTimeCharge, TriggerFacts,
+    run_program, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs, Fact,
@@ -48,7 +51,7 @@ fn main() -> ExitCode {
         .collect();
     let [kind, work] = given.as_slice() else {
         say_if_anyone_listens(
-            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, loads (through a\n  pointer), loads-beneath-frames (the same with 9,900 frames active), object-bytes, search,\n  instruction-decoding, input-switching, content-kinds, written-bytes, one of the\n  loops over sets and maps (examples/program_cost/loops_over_tables.rs names them), one of the loops over\n  pipes (examples/program_cost/loops_over_pipes.rs names them), or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
+            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, loads (through a\n  pointer), loads-beneath-frames (the same with 9,900 frames active), object-bytes, search,\n  instruction-decoding, input-switching, content-kinds, written-bytes, one of the\n  loops over sets and maps (examples/program_cost/loops_over_tables.rs names them), one of the loops over\n  pipes or streams on them (examples/program_cost/loops_over_pipes.rs and\n  loops_over_streams.rs name them), or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
         );
         return ExitCode::from(2);
     };
@@ -68,7 +71,7 @@ fn main() -> ExitCode {
 }
 
 fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
-    let mut over_pipes = loops_over_pipes::named(kind);
+    let mut over_pipes = loops_over_pipes::named(kind).or_else(|| loops_over_streams::named(kind));
     let program = match kind {
         "instructions" => instruction_loop(),
         "calls" => call_loop(),
@@ -129,6 +132,9 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
         } else {
             run_program(index.rules(), code, &object.as_slice(), facts, bounds)?
         };
+        if let RunEnd::Fault(fault) = run.end {
+            return Err(format!("the program of {kind} ends with {fault:?}").into());
+        }
         if run.work == 0 {
             break;
         }
@@ -163,6 +169,7 @@ fn run_in_bounded_buffers(
             settings: &[],
             buffers: &buffers,
             content: &mut content,
+            decoder_memory: DecoderMemory::of_its_own(u64::MAX),
         },
     )
 }

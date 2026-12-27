@@ -139,7 +139,7 @@ pub use signature_programs::{
     Operand, OriginAnswers, PipeCall, PointerNumbering, PrefixClass, ProgramBody, ProgramCode,
     ProgramFunction, ProgramGlobals, ProgramIndex, ProgramKind, ProgramProofBounds, ProgramRecord,
     ProgramRules, ProgramsMalformed, ProgramsNotBuilt, SectionRecord, SettingBits, SettingInForce,
-    SettingsAnswer, Shift, SignatureProgram, SignaturePrograms, TableCall, Width,
+    SettingsAnswer, Shift, SignatureProgram, SignaturePrograms, StreamCall, TableCall, Width,
     build as build_program_section,
 };
 pub use signatures_left_out::{LeftOutBecause, SignaturesLeftOut, first_and_how_many_more};

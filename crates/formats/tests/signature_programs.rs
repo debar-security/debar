@@ -7,9 +7,9 @@ mod x86_instruction_form;
 use std::cell::Cell;
 
 use debar_formats::{
-    ContentCollected, ExecutableFacts, ObjectOrigin, ProgramBounds, ProgramBuffer, ProgramBuffers,
-    ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd,
-    RunFailure, ScanTimeCharge, StoreError, TriggerFacts, run_program, run_program_charged,
+    ContentCollected, DecoderMemory, ExecutableFacts, ObjectOrigin, ProgramBounds, ProgramBuffer,
+    ProgramBuffers, ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun,
+    RunEnd, RunFailure, ScanTimeCharge, StoreError, TriggerFacts, run_program, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan,
@@ -180,6 +180,7 @@ impl Program {
                 settings: &[],
                 buffers,
                 content: &mut ContentCollected::default(),
+                decoder_memory: DecoderMemory::of_its_own(u64::MAX),
             },
         )
     }
@@ -1988,6 +1989,7 @@ fn asking_about_icons_named_at(
                 settings: &[],
                 buffers: &ProgramBuffersInMemory::bounded_by(None),
                 content: &mut ContentCollected::default(),
+                decoder_memory: DecoderMemory::of_its_own(u64::MAX),
             },
         )
         .unwrap()
@@ -2092,6 +2094,7 @@ fn answer_hosted_by(
                 settings,
                 buffers: &ProgramBuffersInMemory::bounded_by(None),
                 content: &mut ContentCollected::default(),
+                decoder_memory: DecoderMemory::of_its_own(u64::MAX),
             },
         )
         .unwrap()

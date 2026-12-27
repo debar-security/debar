@@ -173,6 +173,7 @@ pub enum HostCall {
     SwitchInput,
     OnSetsAndMaps(TableCall),
     OnPipes(PipeCall),
+    OnStreams(StreamCall),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +205,13 @@ pub enum PipeCall {
     PointToRoom,
     BytesWereWritten,
     FinishPipe,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamCall {
+    OpenLzma,
+    DecodeLzma,
+    CloseLzma,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -698,7 +706,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 51] = [
+const HOST_CALLS: [HostCall; 54] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -750,6 +758,9 @@ const HOST_CALLS: [HostCall; 51] = [
     HostCall::OnPipes(PipeCall::PointToRoom),
     HostCall::OnPipes(PipeCall::BytesWereWritten),
     HostCall::OnPipes(PipeCall::FinishPipe),
+    HostCall::OnStreams(StreamCall::OpenLzma),
+    HostCall::OnStreams(StreamCall::DecodeLzma),
+    HostCall::OnStreams(StreamCall::CloseLzma),
 ];
 const SETTINGS_IN_FORCE: [SettingInForce; 8] = [
     SettingInForce::EveryMatch,

@@ -5,7 +5,8 @@ use debar_image::{
     GlobalSpan, HandBackAnswers, HookRules, HostAnswers, HostCall, MOST_OPERAND_OFFSET,
     NumbersRecognised, Operand, OriginAnswers, PipeCall, PointerNumbering, ProgramBody,
     ProgramFunction, ProgramGlobals, ProgramInstruction as Lowered, ProgramKind, ProgramRules,
-    SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift, TableCall, Width,
+    SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift, StreamCall, TableCall,
+    Width,
 };
 
 use crate::disassembled_instructions::disassembled_instruction_record;
@@ -364,7 +365,7 @@ enum CallMapping {
     AnswerInTheModeDebarRuns(u32),
 }
 
-const HOST_CALLS: [(&str, CallMapping); 72] = [
+const HOST_CALLS: [(&str, CallMapping); 75] = [
     ("read", CallMapping::Host(HostCall::ReadObject)),
     ("seek", CallMapping::Host(HostCall::SeekObject)),
     ("file_find", CallMapping::Host(HostCall::FindInObject)),
@@ -583,6 +584,18 @@ const HOST_CALLS: [(&str, CallMapping); 72] = [
     (
         "buffer_pipe_done",
         CallMapping::Host(HostCall::OnPipes(PipeCall::FinishPipe)),
+    ),
+    (
+        "lzma_init",
+        CallMapping::Host(HostCall::OnStreams(StreamCall::OpenLzma)),
+    ),
+    (
+        "lzma_process",
+        CallMapping::Host(HostCall::OnStreams(StreamCall::DecodeLzma)),
+    ),
+    (
+        "lzma_done",
+        CallMapping::Host(HostCall::OnStreams(StreamCall::CloseLzma)),
     ),
 ];
 
@@ -1735,7 +1748,7 @@ mod tests {
     use debar_image::{
         ContentScannedAs, HostCall, Indicator, NumbersRecognised, ObjectKind, Operand,
         OriginAnswers, PipeCall, ProgramBody, ProgramInstruction as Lowered, ProgramKind,
-        SettingInForce, SettingsAnswer, TableCall, Width,
+        SettingInForce, SettingsAnswer, StreamCall, TableCall, Width,
     };
 
     const I8: u16 = 8;
@@ -2362,6 +2375,25 @@ mod tests {
                     lowered,
                     Lowered::Host { call, width: given, .. }
                         if call == HostCall::OnPipes(asked) && given == width
+                ),
+                "{name}: {lowered:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_program_decoding_from_one_pipe_into_another_is_runnable() {
+        for (name, asked) in [
+            ("lzma_init", StreamCall::OpenLzma),
+            ("lzma_process", StreamCall::DecodeLzma),
+            ("lzma_done", StreamCall::CloseLzma),
+        ] {
+            let lowered = first_instruction(name);
+            assert!(
+                matches!(
+                    lowered,
+                    Lowered::Host { call, width: Width::Word, .. }
+                        if call == HostCall::OnStreams(asked)
                 ),
                 "{name}: {lowered:?}"
             );

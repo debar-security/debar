@@ -12,13 +12,14 @@ const CONSTANTS_AT: u32 = 32;
 pub const PROGRAM_BUFFER_BYTES: u64 = 16 << 20;
 
 #[derive(Clone, Copy)]
-enum Given {
+pub enum Given {
     Word(u32),
     TurnPlus(u32),
+    Pointer,
 }
 
 #[derive(Clone)]
-enum Step {
+pub enum Step {
     Asks(HostCall, Vec<Given>, u32),
     LoadsFromThePointer,
     StoresThroughThePointer,
@@ -29,7 +30,7 @@ pub struct LoopOverPipes {
     pub object: Vec<u8>,
 }
 
-fn pipe(call: PipeCall, given: &[Given]) -> Step {
+pub fn pipe(call: PipeCall, given: &[Given]) -> Step {
     let into = if matches!(call, PipeCall::PointToUnread | PipeCall::PointToRoom) {
         POINTER_AT
     } else {
@@ -135,6 +136,7 @@ impl Loop {
                 for given in given {
                     let value = match given {
                         Given::Word(word) => self.constant(*word),
+                        Given::Pointer => address,
                         Given::TurnPlus(0) => Operand::Frame(TURN_AT),
                         Given::TurnPlus(more) => {
                             let more = self.constant(*more);
@@ -142,7 +144,11 @@ impl Loop {
                             Operand::Frame(LOADED_AT)
                         }
                     };
-                    self.arguments.push(super::word_argument(value, 0));
+                    let mut argument = super::word_argument(value, 0);
+                    if matches!(given, Given::Pointer) {
+                        argument.width = Width::Double;
+                    }
+                    self.arguments.push(argument);
                 }
                 self.instructions.push(Instruction::Host {
                     call: *call,
@@ -165,7 +171,7 @@ impl Loop {
     }
 }
 
-fn looped(before: &[Step], repeated: &[Step]) -> SignatureProgram {
+pub fn looped(before: &[Step], repeated: &[Step]) -> SignatureProgram {
     let mut made = Loop {
         constants: Vec::new(),
         arguments: Vec::new(),

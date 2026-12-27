@@ -114,7 +114,8 @@ pub struct DecoderMemory {
 }
 
 impl DecoderMemory {
-    pub(crate) const fn within(held: DecoderHistoryHeld, largest: u64) -> Self {
+    #[must_use]
+    pub const fn within(held: DecoderHistoryHeld, largest: u64) -> Self {
         Self { held, largest }
     }
 

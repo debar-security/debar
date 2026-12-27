@@ -106,9 +106,12 @@ impl<'r> WorkOfARun<'r> {
         Ok(())
     }
 
+    pub const fn left(&self) -> u64 {
+        self.left.saturating_add(self.beyond_the_segment)
+    }
+
     pub fn done(&self) -> u64 {
-        self.most
-            .saturating_sub(self.left.saturating_add(self.beyond_the_segment))
+        self.most.saturating_sub(self.left())
     }
 
     pub fn charge_what_is_left(&mut self) -> Result<(), InputError> {

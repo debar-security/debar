@@ -21,7 +21,7 @@ const INTEGER_HOST_RESULT_BYTES: u32 = 4;
 const POINTER_BYTES: u32 = 8;
 const HIGHEST_INTEGER_TYPE: u16 = 64;
 
-const PURE_OBSERVATIONS: [&str; 69] = [
+const PURE_OBSERVATIONS: [&str; 72] = [
     "read",
     "seek",
     "file_find",
@@ -91,6 +91,9 @@ const PURE_OBSERVATIONS: [&str; 69] = [
     "buffer_pipe_write_get",
     "buffer_pipe_write_stopped",
     "buffer_pipe_done",
+    "lzma_init",
+    "lzma_process",
+    "lzma_done",
 ];
 
 pub struct DatabaseProofSteps {

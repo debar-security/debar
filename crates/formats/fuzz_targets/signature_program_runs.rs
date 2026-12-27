@@ -5,7 +5,7 @@
 mod x86_instruction_form;
 
 use debar_formats::{
-    ContentCollected, ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ObjectOrigin,
+    ContentCollected, DecoderMemory, ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ObjectOrigin,
     ProgramBounds, ProgramBuffers, ProgramBuffersInMemory, ProgramHost, ScanTimeCharge,
     TriggerFacts, run_program_charged,
 };
@@ -694,6 +694,7 @@ fn run_on(program: &SignatureProgram, object: &[u8]) {
             settings: &[SettingInForce::EveryMatch, SettingInForce::UnsignedPrograms],
             buffers: &buffers,
             content: &mut content,
+            decoder_memory: DecoderMemory::of_its_own(u64::MAX),
         },
     ) {
         assert!(run.work <= MOST_WORK);

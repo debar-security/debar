@@ -296,7 +296,6 @@ impl Run<'_> {
         Ok(self.read_input(u64::from(at), into)?)
     }
 
-    #[expect(dead_code, reason = "the decoders that write to pipes come next")]
     pub fn write_to_pipe(
         &mut self,
         pipe: PipeNumber,

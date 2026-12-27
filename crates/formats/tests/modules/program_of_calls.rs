@@ -1,9 +1,9 @@
 use debar_formats::{
-    ContentCollected, ObjectOrigin, ProgramBounds, ProgramBuffers, ProgramHost, ProgramRun,
-    ScanTimeCharge, TriggerFacts, run_program_charged,
+    ContentCollected, DecoderMemory, ObjectOrigin, ProgramBounds, ProgramBuffers, ProgramHost,
+    ProgramRun, ScanTimeCharge, TriggerFacts, run_program_charged,
 };
 use debar_image::{
-    Argument, ArgumentRange, GlobalSpan, HookRules, HostCall, NameClasses, Operand,
+    Argument, ArgumentRange, GlobalSpan, HookRules, HostCall, NameClasses, Operand, PipeCall,
     PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction as I,
     ProgramKind, ProgramRules, SectionRecord, SignatureProgram, SignatureProgramId,
     SignaturePrograms, Width, build_program_section,
@@ -18,6 +18,7 @@ pub const FIRST_BUFFER: u64 = 8;
 #[derive(Debug, Clone)]
 pub enum Given {
     Word(u32),
+    #[allow(dead_code)]
     Bytes(Vec<u8>),
     Answer(usize),
 }
@@ -26,7 +27,22 @@ pub enum Given {
 pub enum Step {
     Asks(HostCall, Vec<Given>),
     Shows(usize, u32, u32),
+    #[allow(dead_code)]
     Pokes(usize, u32, u8),
+}
+
+pub const FAILED: u32 = u32::MAX;
+
+pub fn words(answers: &[u64]) -> Vec<u32> {
+    answers
+        .iter()
+        .map(|answer| u32::try_from(answer & u64::from(u32::MAX)).unwrap())
+        .collect()
+}
+
+pub fn on_pipes(call: PipeCall, words: &[u32]) -> Step {
+    let words = words.iter().map(|word| Given::Word(*word)).collect();
+    Step::Asks(HostCall::OnPipes(call), words)
 }
 
 pub struct Ran {
@@ -143,10 +159,19 @@ impl Script {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Held<'h> {
+    pub buffers: &'h dyn ProgramBuffers,
+    pub decoder_memory: &'h DecoderMemory,
+}
+
 pub fn ran(
     steps: &[Step],
     object: &[u8],
-    buffers: &dyn ProgramBuffers,
+    Held {
+        buffers,
+        decoder_memory,
+    }: Held<'_>,
     bounds: ProgramBounds,
 ) -> Ran {
     let mut script = Script {
@@ -216,6 +241,7 @@ pub fn ran(
             settings: &[],
             buffers,
             content: &mut content,
+            decoder_memory: decoder_memory.clone(),
         },
     )
     .unwrap();

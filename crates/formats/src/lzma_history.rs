@@ -149,6 +149,21 @@ impl History {
         self.handed_from = self.next;
     }
 
+    pub const fn count_as_handed_over(&mut self) {
+        self.handed_from = self.next;
+    }
+
+    pub fn made_at(&self, position: u64, most: u64) -> &[u8] {
+        let size = u64::try_from(self.size).unwrap_or(u64::MAX);
+        let at = position.checked_rem(size).unwrap_or(0);
+        let end = at.saturating_add(most).min(size);
+        usize::try_from(at)
+            .ok()
+            .zip(usize::try_from(end).ok())
+            .and_then(|(at, end)| self.bytes.get(at..end))
+            .unwrap_or_default()
+    }
+
     #[inline]
     pub fn push(&mut self, byte: u8, output: &mut Vec<u8>) -> Result<(), HistoryNotGrown> {
         if let Some(slot) = self.bytes.get_mut(self.next) {
@@ -298,23 +313,50 @@ impl History {
         self.grow(end)
     }
 
+    pub fn bytes_to_grow_by(&self, ahead: usize) -> u64 {
+        let end = self.next.saturating_add(ahead).min(self.size);
+        if end <= self.bytes.len() {
+            return 0;
+        }
+        let more = self
+            .capacity_grown_to(end)
+            .saturating_sub(self.bytes.capacity());
+        u64::try_from(more).unwrap_or(u64::MAX)
+    }
+
+    pub fn grow_ahead(&mut self, ahead: usize) -> Result<(), HistoryNotGrown> {
+        self.make_room(self.next.saturating_add(ahead).min(self.size))
+    }
+
+    fn length_grown_to(&self, end: usize) -> usize {
+        end.max(self.bytes.len().saturating_add(SMALLEST_GROWTH))
+            .min(self.size)
+    }
+
+    fn capacity_grown_to(&self, end: usize) -> usize {
+        let held = self.bytes.capacity();
+        let length = self.length_grown_to(end);
+        if length <= held {
+            return held;
+        }
+        let room = usize::try_from(self.memory.room_left()).unwrap_or(usize::MAX);
+        length
+            .max(held.saturating_mul(2))
+            .min(self.size)
+            .min(held.saturating_add(room))
+            .max(end)
+    }
+
     #[cold]
     #[inline(never)]
     fn grow(&mut self, end: usize) -> Result<(), HistoryNotGrown> {
         if end > self.size {
             return Err(HistoryNotGrown);
         }
-        let length = end
-            .max(self.bytes.len().saturating_add(SMALLEST_GROWTH))
-            .min(self.size);
+        let length = self.length_grown_to(end);
         if length > self.bytes.capacity() {
             let held = self.bytes.capacity();
-            let room = usize::try_from(self.memory.room_left()).unwrap_or(usize::MAX);
-            let capacity = length
-                .max(held.saturating_mul(2))
-                .min(self.size)
-                .min(held.saturating_add(room))
-                .max(end);
+            let capacity = self.capacity_grown_to(end);
             let more = u64::try_from(capacity.saturating_sub(held)).unwrap_or(u64::MAX);
             self.memory
                 .charged_more(&mut self.charged, more)

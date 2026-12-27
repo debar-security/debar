@@ -577,14 +577,28 @@ impl<'b> Memory<'b> {
     }
 
     pub fn take_room(&mut self, length: u32) -> Result<RoomTaken, RunStop> {
+        let (taken, was_used_before) = self.room_in_the_store_or_done(length)?;
+        if was_used_before {
+            self.zero(taken, length)?;
+        }
+        Ok(taken)
+    }
+
+    pub fn take_room_written_to_by_no_one(&mut self, length: u32) -> Result<RoomTaken, RunStop> {
+        self.room_in_the_store_or_done(length)
+            .map(|(taken, _)| taken)
+    }
+
+    fn room_in_the_store_or_done(&mut self, length: u32) -> Result<(RoomTaken, bool), RunStop> {
         match self.store.allocate(length) {
             Ok(buffer) => {
                 self.first_taken = self.first_taken.or(Some(buffer));
                 let room = u32::try_from(bytes_in_whole_pages(length)).unwrap_or(length);
-                Ok(RoomTaken { buffer, room })
+                Ok((RoomTaken { buffer, room }, false))
             }
             Err(StoreError::Refused(limit)) if limit != Limit::ScanTime => self
-                .take_a_done_buffer(length)?
+                .take_a_done_buffer(length)
+                .map(|taken| (taken, true))
                 .ok_or_else(|| stopped_by_the_store(StoreError::Refused(limit))),
             Err(error) => Err(stopped_by_the_store(error)),
         }
@@ -600,14 +614,16 @@ impl<'b> Memory<'b> {
         Ok(())
     }
 
-    fn take_a_done_buffer(&mut self, length: u32) -> Result<Option<RoomTaken>, RunStop> {
-        let Some((taken, loan)) = self.done.as_mut().and_then(|done| done.take(length)) else {
-            return Ok(None);
-        };
+    fn take_a_done_buffer(&mut self, length: u32) -> Option<RoomTaken> {
+        let (taken, loan) = self.done.as_mut()?.take(length)?;
         self.let_go(DoneBuffers::STATE_BYTES);
         if let Some(loan) = loan {
             self.withdraw(loan);
         }
+        Some(taken)
+    }
+
+    fn zero(&self, taken: RoomTaken, length: u32) -> Result<(), RunStop> {
         let zeros = [0u8; BOUNCE_BYTES];
         for (at, piece) in Pieces::of(length).forwards() {
             self.owe_for_bytes(ByteWork::TableWrite, piece);
@@ -616,7 +632,7 @@ impl<'b> Memory<'b> {
                 .write(taken.buffer, at.cast_unsigned(), zeros)
                 .map_err(stopped_by_the_store)?;
         }
-        Ok(Some(taken))
+        Ok(())
     }
 
     fn owe(&self, units: u64) {

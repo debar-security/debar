@@ -12,12 +12,11 @@ mod program_of_calls;
 mod x86_instruction_form;
 
 use debar_formats::{
-    Limit, ProgramBounds, ProgramBuffersInMemory, ProgramFault, ProgramLimit, RunEnd,
+    DecoderMemory, Limit, ProgramBounds, ProgramBuffersInMemory, ProgramFault, ProgramLimit, RunEnd,
 };
 use debar_image::{HostCall, PipeCall};
-use program_of_calls::{FIRST_BUFFER, Given, Ran, Step, ran};
+use program_of_calls::{FAILED, FIRST_BUFFER, Given, Held, Ran, Step, on_pipes, ran, words};
 
-const FAILED: u32 = u32::MAX;
 const MOST_OFFERED: u32 = 8_192;
 const PAGE: u64 = 4_096;
 const BOUNDS: ProgramBounds = ProgramBounds {
@@ -25,45 +24,40 @@ const BOUNDS: ProgramBounds = ProgramBounds {
     state_bytes: 32 << 20,
 };
 
-fn asks(call: PipeCall, words: &[u32]) -> Step {
-    let words = words.iter().map(|word| Given::Word(*word)).collect();
-    Step::Asks(HostCall::OnPipes(call), words)
-}
-
 fn new_pipe(length: u32) -> Step {
-    asks(PipeCall::MakePipe, &[length])
+    on_pipes(PipeCall::MakePipe, &[length])
 }
 
 fn over_the_input(at: u32) -> Step {
-    asks(PipeCall::MakePipeOverInput, &[at])
+    on_pipes(PipeCall::MakePipeOverInput, &[at])
 }
 
 fn unread(pipe: u32) -> Step {
-    asks(PipeCall::UnreadBytes, &[pipe])
+    on_pipes(PipeCall::UnreadBytes, &[pipe])
 }
 
 fn room(pipe: u32) -> Step {
-    asks(PipeCall::RoomToWrite, &[pipe])
+    on_pipes(PipeCall::RoomToWrite, &[pipe])
 }
 
 fn point_to_unread(pipe: u32, length: u32) -> Step {
-    asks(PipeCall::PointToUnread, &[pipe, length])
+    on_pipes(PipeCall::PointToUnread, &[pipe, length])
 }
 
 fn point_to_room(pipe: u32, length: u32) -> Step {
-    asks(PipeCall::PointToRoom, &[pipe, length])
+    on_pipes(PipeCall::PointToRoom, &[pipe, length])
 }
 
 fn was_read(pipe: u32, bytes: u32) -> Step {
-    asks(PipeCall::BytesWereRead, &[pipe, bytes])
+    on_pipes(PipeCall::BytesWereRead, &[pipe, bytes])
 }
 
 fn was_written(pipe: u32, bytes: u32) -> Step {
-    asks(PipeCall::BytesWereWritten, &[pipe, bytes])
+    on_pipes(PipeCall::BytesWereWritten, &[pipe, bytes])
 }
 
 fn finish(pipe: u32) -> Step {
-    asks(PipeCall::FinishPipe, &[pipe])
+    on_pipes(PipeCall::FinishPipe, &[pipe])
 }
 
 fn buffer(length: u32) -> Step {
@@ -85,8 +79,21 @@ fn reads_what_it_wrote(is_turned: bool) -> Step {
     )
 }
 
+fn ran_with(
+    steps: &[Step],
+    object: &[u8],
+    buffers: &ProgramBuffersInMemory,
+    bounds: ProgramBounds,
+) -> Ran {
+    let held = Held {
+        buffers,
+        decoder_memory: &DecoderMemory::of_its_own(0),
+    };
+    ran(steps, object, held, bounds)
+}
+
 fn ran_over(object: &[u8], steps: &[Step]) -> Ran {
-    ran(
+    ran_with(
         steps,
         object,
         &ProgramBuffersInMemory::bounded_by(None),
@@ -104,13 +111,6 @@ fn finished_over(object: &[u8], steps: &[Step]) -> Ran {
     ran
 }
 
-fn words(answers: &[u64]) -> Vec<u32> {
-    answers
-        .iter()
-        .map(|answer| u32::try_from(answer & u64::from(u32::MAX)).unwrap())
-        .collect()
-}
-
 fn answers_over(object: &[u8], asked: &[(Step, u32)]) {
     let steps: Vec<Step> = asked.iter().map(|(step, _)| step.clone()).collect();
     let expected: Vec<u32> = asked.iter().map(|(_, answer)| *answer).collect();
@@ -123,7 +123,7 @@ fn end_within(most_buffer_bytes: u64, state_bytes: u64, object: &[u8], steps: &[
         state_bytes,
         ..BOUNDS
     };
-    ran(steps, object, &buffers, bounds).run.end
+    ran_with(steps, object, &buffers, bounds).run.end
 }
 
 fn is_finished(end: &RunEnd) -> bool {
@@ -314,7 +314,7 @@ fn walking_the_input_by_pointers_holds_no_copy_of_it() {
         ]);
     }
     let buffers = ProgramBuffersInMemory::bounded_by(Some(4 * PAGE));
-    let walked = ran(&steps, &object, &buffers, BOUNDS);
+    let walked = ran_with(&steps, &object, &buffers, BOUNDS);
     assert!(is_finished(&walked.run.end), "{:?}", walked.run.end);
     assert_eq!(walked.shown, object);
 }
@@ -354,7 +354,7 @@ fn pointers_into_what_the_program_reads_back_share_one_copy_until_one_is_written
     }
     walked.extend(&written);
     let buffers = ProgramBuffersInMemory::bounded_by(Some(8 * PAGE));
-    let run = ran(&steps, b"", &buffers, BOUNDS);
+    let run = ran_with(&steps, b"", &buffers, BOUNDS);
     assert!(is_finished(&run.run.end), "{:?}", run.run.end);
     assert_eq!(run.shown, walked);
 
@@ -414,7 +414,7 @@ fn a_pointer_into_a_finished_pipe_reads_its_bytes_until_they_are_used_again() {
     let within_three_pages = |more: &[Step]| {
         let steps = [&finished[..], more].concat();
         let buffers = ProgramBuffersInMemory::bounded_by(Some(3 * PAGE));
-        ran(&steps, b"", &buffers, BOUNDS)
+        ran_with(&steps, b"", &buffers, BOUNDS)
     };
     for uses_them_again in [new_pipe(6_000), buffer(6_000)] {
         let used_again = within_three_pages(std::slice::from_ref(&uses_them_again));
@@ -457,7 +457,7 @@ fn bytes_used_again_are_zero_and_the_shortest_finished_pipe_that_is_long_enough_
         run,
         answers,
         shown,
-    } = ran(&steps, b"", &buffers, BOUNDS);
+    } = ran_with(&steps, b"", &buffers, BOUNDS);
     assert!(is_finished(&run.end), "{:?}", run.end);
     assert_eq!(shown, b"l\0");
     assert_eq!(words(&[answers[14], answers[16]]), [4_096, 3 * 4_096]);
@@ -598,8 +598,10 @@ fn pipes_moved_at_random_answer_as_their_places_say() {
                 _ => near,
             };
             let step = match call {
-                PipeCall::BytesWereRead | PipeCall::BytesWereWritten => asks(call, &[pipe, bytes]),
-                _ => asks(call, &[pipe]),
+                PipeCall::BytesWereRead | PipeCall::BytesWereWritten => {
+                    on_pipes(call, &[pipe, bytes])
+                }
+                _ => on_pipes(call, &[pipe]),
             };
             let expected = pipes[usize::try_from(pipe).unwrap()].answer(call, bytes, 9_000);
             asked.push((step, expected));

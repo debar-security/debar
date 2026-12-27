@@ -100,7 +100,7 @@ impl DecodingTally {
         self.charge()
     }
 
-    fn settle(&mut self) {
+    pub fn settle(&mut self) {
         self.held_back = 0;
         self.work.charge_decoding(DecodingWork::Decoded {
             by: self.by,
