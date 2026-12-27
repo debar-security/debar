@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T07:35:35Z",
+ "generatedAt": "2026-12-27T07:40:08Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -2895,7 +2895,7 @@
    "label": "goal: Updates and live swap",
    "state": "active",
    "counts": {
-    "open": 3,
+    "open": 4,
     "closed14d": 4,
     "active": 2,
     "waiting": 1
@@ -2943,6 +2943,16 @@
        "harness": "none"
       }
      }
+    },
+    {
+     "number": 1170,
+     "title": "A mirror's retry-later answer taken while the clock ran ahead stops updates until that far date",
+     "url": "https://github.com/debar-security/debar/issues/1170",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 381,
