@@ -11,7 +11,7 @@ use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::account_of_an_object::AccountOfAnObject;
-use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
+use crate::carried_bytes::{ArchivesSought, BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
 use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::opened_stretches::OpenedInPlace;
@@ -40,6 +40,17 @@ impl Embedding {
             | Self::ObjectOfItsOwn => true,
             Self::TheObjectAsAnotherFormat | Self::WhatStandsBehindAnEnd => false,
         }
+    }
+
+    pub(crate) const fn stands_behind_an_end(self) -> bool {
+        matches!(self, Self::WhatStandsBehindAnEnd)
+    }
+
+    const fn goes_on_to_the_end_of_what_it_was_found_in(self) -> bool {
+        matches!(
+            self,
+            Self::TheObjectAsAnotherFormat | Self::WhatStandsBehindAnEnd
+        )
     }
 }
 
@@ -82,6 +93,26 @@ impl Arrival {
 
     const fn holds_text_made_from_a_layer(self) -> bool {
         matches!(self, Self::View | Self::NormalisedPart)
+    }
+
+    const fn shares_a_search(self, search: OwnBytesSearch) -> bool {
+        match (self, search.archives) {
+            (_, None)
+            | (
+                Self::TopLevel
+                | Self::Part
+                | Self::OwnBytesOnly
+                | Self::PartAnotherOpensAs(_)
+                | Self::NormalisedPart
+                | Self::View,
+                _,
+            ) => false,
+            (Self::Embedded(_) | Self::Retyped, Some(ArchivesSought::AtEveryOffset))
+            | (Self::Retyped, Some(ArchivesSought::EndingTheObject { .. })) => true,
+            (Self::Embedded(embedding), Some(ArchivesSought::EndingTheObject { .. })) => {
+                embedding.goes_on_to_the_end_of_what_it_was_found_in()
+            }
+        }
     }
 
     pub(crate) const fn brings_bytes_no_other_layer_searches(self) -> bool {
@@ -150,6 +181,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) section_bytes_hashed: u64,
     pub(crate) picture_fingerprint: Option<u64>,
     pub(crate) own_bytes_search: Option<OwnBytesSearch>,
+    pub(crate) searches_around_it: Vec<OwnBytesSearch>,
     pub(crate) bytes_its_parts_carry: BytesPartsCarry,
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
     pub(crate) holds_the_mark_ending_archives: Option<bool>,
@@ -180,6 +212,7 @@ pub(crate) struct PlaceInTheTree {
     pub(crate) parent_depth: u32,
     nearest_object: LayerId,
     kinds_above: Vec<ObjectKind>,
+    searches_of_the_parent: Vec<OwnBytesSearch>,
     reading_of_other_parts: Option<ReadingId>,
     within: Within,
 }
@@ -251,6 +284,7 @@ impl<'o> Layer<'o> {
             section_bytes_hashed: 0,
             picture_fingerprint: None,
             own_bytes_search: None,
+            searches_around_it: Vec::new(),
             bytes_its_parts_carry: BytesPartsCarry::default(),
             objects_its_search_found: Vec::new(),
             holds_the_mark_ending_archives: None,
@@ -296,6 +330,13 @@ impl<'o> Layer<'o> {
                     .joined_with(digests_of(&self.bytes, missing, self.bytes.work())?);
         }
         Ok(self.digests)
+    }
+
+    fn searches_of_its_bytes(&self) -> impl Iterator<Item = OwnBytesSearch> {
+        let own = self
+            .own_bytes_search
+            .filter(|own| !self.searches_around_it.contains(own));
+        self.searches_around_it.iter().copied().chain(own)
     }
 
     pub(crate) fn a_part_waits_in(&mut self, windows: &[ObjectWindow]) {
@@ -390,7 +431,12 @@ impl<'o> Layers<'o> {
 
     pub(crate) fn push(&mut self, arrival: Arrival, bytes: Object<'o>, work: &WorkMeter) {
         self.pushed = self.pushed.saturating_add(1);
-        let child = Layer::new(LayerId(self.pushed), Some(self.current()), arrival, bytes);
+        let parent = self.current();
+        let mut child = Layer::new(LayerId(self.pushed), Some(parent), arrival, bytes);
+        child.searches_around_it = parent
+            .searches_of_its_bytes()
+            .filter(|search| arrival.shares_a_search(*search))
+            .collect();
         self.take_up(child, work);
     }
 
@@ -407,6 +453,12 @@ impl<'o> Layers<'o> {
         child.depth = place.parent_depth.saturating_add(1);
         child.reading_of_other_parts = place.reading_of_other_parts;
         child.within = place.within;
+        child.searches_around_it = place
+            .searches_of_the_parent
+            .iter()
+            .copied()
+            .filter(|search| arrival.shares_a_search(*search))
+            .collect();
         child.place = Some(place);
         self.take_up(child, work);
     }
@@ -461,6 +513,7 @@ impl<'o> Layers<'o> {
             parent_depth: current.depth,
             nearest_object: self.nearest_object(),
             kinds_above: chain.object_kinds_up().collect(),
+            searches_of_the_parent: current.searches_of_its_bytes().collect(),
             reading_of_other_parts: current.reading_of_other_parts,
             within: current.within.of_a_part(),
         }

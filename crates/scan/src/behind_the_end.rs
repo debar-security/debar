@@ -4,9 +4,9 @@ use debar_formats::{
     BehindTheBlanks, BoundedMemory, EndsOfAnObject, Object, ObjectWindow, WhereAVolumeIsSought,
     behind_the_blanks, disk_layouts_of, ends_told_by_the_format_of,
     formats_marked_away_from_the_first_byte, is_followed_behind_another,
-    starts_a_compiled_autoit_script, what_stands_behind,
+    no_end_is_told_by_the_format_of, starts_a_compiled_autoit_script, what_stands_behind,
 };
-use debar_image::{Image, ObjectKind};
+use debar_image::{Image, ObjectKind, OffsetAction};
 use debar_matching::{MatchingBounds, WorkMeter};
 use debar_platform::input::ObjectBytes as _;
 
@@ -26,6 +26,26 @@ pub(crate) struct Recognised<'a, 'i, 'm, 'r> {
     pub(crate) matching: &'a MatchingBounds,
     pub(crate) memory: &'a BoundedMemory,
     pub(crate) work: &'a WorkMeter,
+}
+
+pub(crate) fn formats_sought_wherever_they_stand_in(
+    image: &Image<'_>,
+    host: ObjectKind,
+) -> Result<BTreeSet<ObjectKind>, TypingError> {
+    let kinds = image.object_kinds()?.ok_or(TypingError::NoKinds)?;
+    let mut sought = BTreeSet::new();
+    for found in ObjectKind::ALL {
+        if found.is_found_at_a_fixed_place_of_an_object() {
+            continue;
+        }
+        if let Some(description) = kinds.describe(found).map_err(TypingError::Kinds)?
+            && let Some(OffsetAction::Embedded(embedded)) = description.offset_action
+            && description.acts_in(host)
+        {
+            sought.insert(embedded.scanned_as);
+        }
+    }
+    Ok(sought)
 }
 
 fn places_behind(
@@ -146,6 +166,9 @@ impl Recognised<'_, '_, '_, '_> {
                 Some((*place, opened_until))
             });
             if let Some((place, opened_until)) = opened_there {
+                if self.holds_what_no_search_opens(kind, object, place)? {
+                    known.insert(place.offset, place);
+                }
                 ends.append(&mut self.ends_of_one_opened(
                     object,
                     place,
@@ -164,6 +187,21 @@ impl Recognised<'_, '_, '_, '_> {
             }
         }
         Ok(known.into_values().collect())
+    }
+
+    fn holds_what_no_search_opens(
+        &self,
+        around: ObjectKind,
+        object: &Object<'_>,
+        opened_at: ObjectWindow,
+    ) -> Result<bool, ScanFailure> {
+        let Some(rest) = object.window(opened_at.offset, opened_at.length) else {
+            return Ok(false);
+        };
+        let opened = self.kind_of(&rest)?.0;
+        Ok(no_end_is_told_by_the_format_of(opened)
+            && !formats_sought_wherever_they_stand_in(self.image, opened)?
+                .is_subset(&formats_sought_wherever_they_stand_in(self.image, around)?))
     }
 
     fn ends_of_one_opened(
