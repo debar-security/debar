@@ -119,6 +119,8 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
         };
         assert!(
             a_known_defect_explains(&unbounded, &fewer_held)
+                || (room == NONE_HELD
+                    && damage_named_once_more_on_the_holder_explains(&unbounded, &fewer_held))
                 || (the_scan_work_limit_reached_sooner_explains(&unbounded, &fewer_held)
                     && (the_stop_comes_from_producing_again(room, &fewer_held)
                         || (fewer_held.pages_opened_from_the_spill
@@ -253,6 +255,44 @@ fn a_known_defect_explains(held: &MatchedContent, none_held: &MatchedContent) ->
         .filter_map(|index| held.seen.get(*index))
         .collect();
     report_differs_only_by(held, none_held, &lost, losses.objects_adding_the_limit)
+}
+
+fn damage_named_once_more_on_the_holder_explains(
+    held: &MatchedContent,
+    none_held: &MatchedContent,
+) -> bool {
+    let damage_is_named =
+        |sighting: &Sighting| matches!(sighting.sight, Sight::Limit(Limit::DamagedStructure));
+    let Some(at) = none_held
+        .seen
+        .iter()
+        .enumerate()
+        .position(|(index, there)| {
+            held.seen
+                .get(index)
+                .is_none_or(|here| !here.seen_alike(there))
+        })
+    else {
+        return false;
+    };
+    let mut without_it = none_held.clone();
+    let once_more = without_it.seen.remove(at);
+    let a_part_names_it_already = none_held
+        .seen
+        .iter()
+        .take(at)
+        .any(|sighting| damage_is_named(sighting) && sighting.parent == Some(once_more.object));
+    let Some(in_the_report) = without_it
+        .limits
+        .iter()
+        .rposition(|limit| *limit == Limit::DamagedStructure)
+    else {
+        return false;
+    };
+    without_it.limits.remove(in_the_report);
+    damage_is_named(&once_more)
+        && a_part_names_it_already
+        && first_difference(held, &without_it).is_none()
 }
 
 fn the_scan_work_limit_reached_sooner_explains(
@@ -618,7 +658,8 @@ mod tests {
 
     use super::{
         a_known_defect_explains, both_stopped_by_the_scan_time_the_bounded_sooner,
-        first_difference, producing_again_crossed_the_scan_time, report_differs_only_by,
+        damage_named_once_more_on_the_holder_explains, first_difference,
+        producing_again_crossed_the_scan_time, report_differs_only_by,
         the_scan_work_limit_reached_sooner_explains,
     };
 
@@ -1395,6 +1436,148 @@ mod tests {
             &complete(vec![vba_project_text(&document), matched(&document, 7)]),
             &complete(vec![matched(&document, 7)]),
         ));
+    }
+
+    fn damage_named(object: &Object) -> Sighting {
+        sighted(
+            object,
+            object.depth,
+            object.kind,
+            Sight::Limit(Limit::DamagedStructure),
+        )
+    }
+
+    fn damaged(seen: Vec<Sighting>) -> MatchedContent {
+        let limits = seen
+            .iter()
+            .filter(|sighting| matches!(sighting.sight, Sight::Limit(_)))
+            .map(|_| Limit::DamagedStructure)
+            .collect();
+        MatchedContent {
+            verdict: Verdict::NotWhollyScanned,
+            limits,
+            ..scanned(seen, ScanEnding::LimitReached)
+        }
+    }
+
+    fn a_universal_binary_and_its_slice() -> (Object, Object) {
+        let binary = top_level(0, ObjectKind::MachOUniversal);
+        let slice = part_of(&binary, 1, BINARY);
+        (binary, slice)
+    }
+
+    fn a_damaged_slice(binary: &Object, slice: &Object) -> Vec<Sighting> {
+        vec![matched(slice, 29), damage_named(slice), matched(binary, 57)]
+    }
+
+    #[test]
+    fn damage_of_a_part_named_once_more_on_its_holder_is_explained() {
+        let (binary, slice) = a_universal_binary_and_its_slice();
+        let held = a_damaged_slice(&binary, &slice);
+        let once_more = [held.clone(), vec![damage_named(&binary)]].concat();
+
+        assert!(damage_named_once_more_on_the_holder_explains(
+            &damaged(held.clone()),
+            &damaged(once_more.clone()),
+        ));
+        assert!(!damage_named_once_more_on_the_holder_explains(
+            &damaged(once_more),
+            &damaged(held),
+        ));
+    }
+
+    #[test]
+    fn damage_named_twice_more_is_not_explained() {
+        let (binary, slice) = a_universal_binary_and_its_slice();
+        let held = a_damaged_slice(&binary, &slice);
+        let twice_more = [
+            held.clone(),
+            vec![damage_named(&binary), damage_named(&binary)],
+        ]
+        .concat();
+
+        assert!(!damage_named_once_more_on_the_holder_explains(
+            &damaged(held),
+            &damaged(twice_more),
+        ));
+    }
+
+    #[test]
+    fn damage_named_on_an_object_whose_parts_name_none_is_not_explained() {
+        let (binary, slice) = a_universal_binary_and_its_slice();
+        let sibling = part_of(&binary, 2, BINARY);
+        let whole = vec![matched(&slice, 29), matched(&binary, 57)];
+        let held = a_damaged_slice(&binary, &slice);
+
+        for (held, on) in [(whole, &binary), (held.clone(), &sibling), (held, &slice)] {
+            let once_more = [held.clone(), vec![damage_named(on)]].concat();
+            assert!(!damage_named_once_more_on_the_holder_explains(
+                &damaged(held),
+                &damaged(once_more),
+            ));
+        }
+    }
+
+    #[test]
+    fn another_limit_named_once_more_on_the_holder_is_not_explained() {
+        let (binary, slice) = a_universal_binary_and_its_slice();
+        let held = a_damaged_slice(&binary, &slice);
+        let once_more = [held.clone(), vec![scan_time_named(&binary)]].concat();
+
+        assert!(!damage_named_once_more_on_the_holder_explains(
+            &damaged(held),
+            &damaged(once_more),
+        ));
+    }
+
+    #[test]
+    fn damage_named_once_more_beside_any_other_difference_is_not_explained() {
+        let (binary, slice) = a_universal_binary_and_its_slice();
+        let found = alert(&binary, "Eicar", AlertClass::Strong);
+        let held = [a_damaged_slice(&binary, &slice), vec![found]].concat();
+        let detected = |seen: Vec<Sighting>| MatchedContent {
+            verdict: Verdict::StrongIndicator,
+            reported: vec!["Eicar".to_owned()],
+            ..damaged(seen)
+        };
+        let once_more = detected([held.clone(), vec![damage_named(&binary)]].concat());
+        let held = detected(held);
+        let without_the_alert = MatchedContent {
+            seen: once_more
+                .seen
+                .iter()
+                .filter(|sighting| !matches!(sighting.sight, Sight::Alert { .. }))
+                .cloned()
+                .collect(),
+            ..once_more.clone()
+        };
+
+        assert!(damage_named_once_more_on_the_holder_explains(
+            &held, &once_more
+        ));
+        for changed in [
+            without_the_alert,
+            MatchedContent {
+                verdict: Verdict::NotWhollyScanned,
+                ..once_more.clone()
+            },
+            MatchedContent {
+                reported: Vec::new(),
+                ..once_more.clone()
+            },
+            MatchedContent {
+                ending: ScanEnding::Complete,
+                ..once_more.clone()
+            },
+            MatchedContent {
+                limits: held.limits.clone(),
+                ..once_more
+            },
+        ] {
+            assert!(!damage_named_once_more_on_the_holder_explains(
+                &held, &changed
+            ));
+        }
     }
 
     fn the_pdf_left_out_not_wholly_scanned(limits: Vec<Limit>) -> (MatchedContent, MatchedContent) {
