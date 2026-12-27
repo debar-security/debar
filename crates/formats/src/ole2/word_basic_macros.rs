@@ -132,7 +132,7 @@ impl<'o> WordBasicMacros<'o> {
         Ok(is_older_than_word_97(&mut fields)?
             && match macro_table_in(&mut fields, context.regenerated_reading())? {
                 MacroTable::IsAbsent => false,
-                MacroTable::Lists(macros) => macros.len() > 0,
+                MacroTable::Lists(macros) => !macros.is_empty(),
                 MacroTable::Unreadable | MacroTable::WithoutMemory => true,
             })
     }

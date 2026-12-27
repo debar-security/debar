@@ -71,6 +71,7 @@ fn compiled_and_matched(name: &str, database: &[u8], object: &[u8]) {
         largest_object_for_regular_expressions: None,
         most_files: None,
         most_extra_files: None,
+        most_held_for_finds: None,
     };
     let layout = ExecutableLayout {
         entry_point: 9,
@@ -84,7 +85,7 @@ fn compiled_and_matched(name: &str, database: &[u8], object: &[u8]) {
                 length: 40,
             },
         ],
-        version_information: vec![3],
+        version_information: [3].into_iter().collect(),
     };
     for kind in [
         ObjectKind::Untyped,

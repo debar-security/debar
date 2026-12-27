@@ -175,8 +175,8 @@ pub use disk_layouts::{DiskLayouts, WhereAVolumeIsSought, disk_layouts_of};
 pub use encoded_text::{EncodedDataInAText, EncodedText};
 pub use executable_layout::{
     DEFAULT_MOST_EXECUTABLE_IMPORTS, ExecutableIcons, ExecutableImports, ImportsDigested,
-    ImportsWanted, executable_icons, executable_imports, executable_layout,
-    program_executable_facts,
+    ImportsWanted, RoomForVersionInformation, executable_icons, executable_imports,
+    executable_layout, program_executable_facts,
 };
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, LeftByASwitch, MacroLanguage, PartitionTable,

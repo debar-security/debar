@@ -68,7 +68,7 @@ impl<'o> OfficeMacros<'o> {
         ) else {
             return MacrosLookedFor::WithoutMemory;
         };
-        if projects.len() == 0 && word_documents.len() == 0 {
+        if projects.is_empty() && word_documents.is_empty() {
             return MacrosLookedFor::NoneThere;
         }
         let memory = context.regenerated_reading();

@@ -355,6 +355,17 @@ pub fn project_text_of<'o>(
         (Some(production), None) => released_unfinished(production),
         (None, _) => {}
     }
+    name_a_code_page_not_decoded(losses, decoding, beside_them, context, pending);
+    Ok(ascii)
+}
+
+fn name_a_code_page_not_decoded(
+    losses: Losses,
+    decoding: Decoding,
+    beside_them: &mut dyn ModuleStreams,
+    context: &ModuleContext,
+    pending: &mut PendingOutputs<'_>,
+) {
     if losses.codepage_is_not_decoded
         && decoding == Decoding::AsTheReference
         && (context.records_wanted() || context.facts_wanted())
@@ -364,7 +375,6 @@ pub fn project_text_of<'o>(
         )));
         beside_them.are_named_unread();
     }
-    Ok(ascii)
 }
 
 fn every_source_noted(

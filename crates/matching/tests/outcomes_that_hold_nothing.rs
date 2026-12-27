@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
-use debar_image::{Indicator, ObjectKind};
+use debar_image::{Indicator, NameId, ObjectKind};
 use debar_matching::{
-    BacktrackingBound, LogicalEvent, LogicalFindings, PatternDetection, PatternOutcomes, Recording,
-    TypeFindsHeld, TypeFound,
+    BacktrackingBound, DetectionsLeftUnlisted, LogicalEvent, LogicalFindings, PatternDetection,
+    PatternOutcomes, Recording, TypeFindsHeld, TypeFound,
 };
 
 fn holds_something(changed: impl FnOnce(&mut PatternOutcomes)) -> bool {
@@ -17,7 +17,7 @@ fn an_outcome_that_leads_to_anything_does_not_hold_nothing() {
     assert!(PatternOutcomes::default().hold_nothing());
     assert!(holds_something(|outcomes| {
         outcomes.detections.push(PatternDetection {
-            name: "Test".to_owned(),
+            name: NameId(0),
             indicator: Indicator::Weak,
         });
     }));
@@ -32,7 +32,7 @@ fn an_outcome_that_leads_to_anything_does_not_hold_nothing() {
     assert!(holds_something(|outcomes| {
         outcomes.logical = LogicalFindings {
             events: vec![LogicalEvent::Rescan(ObjectKind::Zip)],
-            do_not_cache: false,
+            ..LogicalFindings::default()
         };
     }));
     assert!(holds_something(|outcomes| {
@@ -43,6 +43,31 @@ fn an_outcome_that_leads_to_anything_does_not_hold_nothing() {
     }));
     assert!(holds_something(|outcomes| {
         outcomes.waiting_candidates_given_up = true;
+    }));
+    for unlisted in [
+        DetectionsLeftUnlisted {
+            strong: true,
+            ..DetectionsLeftUnlisted::default()
+        },
+        DetectionsLeftUnlisted {
+            potentially_unwanted: true,
+            ..DetectionsLeftUnlisted::default()
+        },
+        DetectionsLeftUnlisted {
+            weak: true,
+            ..DetectionsLeftUnlisted::default()
+        },
+    ] {
+        assert!(holds_something(|outcomes| outcomes.unlisted = unlisted));
+        assert!(holds_something(
+            |outcomes| outcomes.logical.unlisted = unlisted
+        ));
+    }
+    assert!(holds_something(|outcomes| {
+        outcomes.logical.asked_for_past_the_room = true;
+    }));
+    assert!(holds_something(|outcomes| {
+        outcomes.logical.repeated_rescans_left_out = true;
     }));
     for type_finds in [
         TypeFindsHeld {
