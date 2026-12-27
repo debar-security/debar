@@ -9,7 +9,6 @@ const OPCODES_START_BEFORE: usize = 194;
 const STATE_SAVED_AT: usize = 1;
 const STATE_SAVED: [u8; 2] = [0x9c, 0x60];
 const DECRYPTOR_FOLLOWS_AT: usize = 3;
-const FARTHEST_CALL: u32 = 0xff;
 const STACK_REGISTER: u8 = 4;
 const ARITHMETIC_ON_A_REGISTER: u8 = 0x81;
 const CALL: u8 = 0xe8;
@@ -55,11 +54,7 @@ impl<'c> Decryptor<'c> {
         let over = self.operand();
         self.take(CALL)?;
         self.skip(4);
-        self.skip(
-            usize::try_from(over)
-                .ok()
-                .filter(|_| over < FARTHEST_CALL)?,
-        );
+        self.skip(usize::try_from(over).ok()?);
 
         let pointer = register_of(self.opcode()?, POP).filter(|it| *it != STACK_REGISTER)?;
         self.skip(1);

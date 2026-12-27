@@ -65,11 +65,10 @@ pub fn marks(suspect: &Suspect<'_, '_>) -> Result<bool, InputError> {
             u64::from(length.div_ceil(BYTES_SEARCHED_IN_AN_INSTRUCTION)),
         )?;
         let first_address = code.virtual_address.wrapping_add(at);
-        if targets.a_branch_leads_to_the_body(&piece, first_address)? {
-            return Ok(true);
-        }
-        if targets.seen.len() >= MOST_TARGETS {
-            return Ok(false);
+        match targets.led_to_by(&piece, first_address)? {
+            Search::Found => return Ok(true),
+            Search::Ends => return Ok(false),
+            Search::GoesOn => {}
         }
         at = at.saturating_add(starting);
     }
@@ -111,6 +110,12 @@ fn addresses_of(suspect: &Suspect<'_, '_>) -> AddressIndex {
     )
 }
 
+enum Search {
+    Found,
+    Ends,
+    GoesOn,
+}
+
 struct Targets<'t, 's, 'o> {
     suspect: &'t Suspect<'s, 'o>,
     body: &'t ExecutableSectionFacts,
@@ -119,11 +124,7 @@ struct Targets<'t, 's, 'o> {
 }
 
 impl Targets<'_, '_, '_> {
-    fn a_branch_leads_to_the_body(
-        &mut self,
-        piece: &[u8],
-        first_address: u32,
-    ) -> Result<bool, InputError> {
+    fn led_to_by(&mut self, piece: &[u8], first_address: u32) -> Result<Search, InputError> {
         let fields = Fields::of(piece);
         let last_operand = piece.len().saturating_sub(4);
         for at in memchr2_iter(CALL, JUMP, piece.get(..last_operand).unwrap_or_default()) {
@@ -141,9 +142,6 @@ impl Targets<'_, '_, '_> {
             else {
                 continue;
             };
-            if self.seen.len() >= MOST_TARGETS {
-                return Ok(false);
-            }
             charge_instructions(work, INSTRUCTIONS_FOR_EACH_BRANCH_TO_THE_BODY)?;
             let Err(place) = self.seen.binary_search(&target) else {
                 continue;
@@ -151,10 +149,13 @@ impl Targets<'_, '_, '_> {
             charge_instructions(work, INSTRUCTIONS_FOR_EACH_TARGET)?;
             self.seen.insert(place, target);
             if self.a_prologue_stands_at(target)? {
-                return Ok(true);
+                return Ok(Search::Found);
+            }
+            if self.seen.len() >= MOST_TARGETS {
+                return Ok(Search::Ends);
             }
         }
-        Ok(false)
+        Ok(Search::GoesOn)
     }
 
     fn a_prologue_stands_at(&self, target: u32) -> Result<bool, InputError> {

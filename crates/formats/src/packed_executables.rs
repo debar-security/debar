@@ -137,7 +137,7 @@ impl<'o> PartSource<'o> for UnpackedChild<'o> {
         if self.step == Step::BeforeAnything {
             self.step = Step::LookingForInfectors;
             if context.gives_its_hook_points() || infectors.any_is_looked_for() {
-                self.executable = hook_point_facts(&self.object)?.map(Rc::new);
+                self.executable = hook_point_facts(&self.object, &self.object.work())?.map(Rc::new);
             }
             if context.gives_its_hook_points()
                 && let Some(reached) = self.hook_point(ProgramKind::EveryExecutable)
