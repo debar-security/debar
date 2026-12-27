@@ -2059,6 +2059,16 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             ));
         }
         let parts_beside = PartsBeside::of(&groups);
+        if parts_beside == PartsBeside::SeenByMacros && !logical_before.is_empty() {
+            return Self::reusing_with_layout_for(
+                image,
+                request,
+                object,
+                executable_layout,
+                &MatchedGroups::default(),
+                work,
+            );
+        }
         let matched_ids: Vec<SignatureGroup> = groups.iter().map(|group| group.id).collect();
         let selection_filter = image.selection_filter(&matched_ids)?;
         let lookback = farthest_lookback(&groups);
