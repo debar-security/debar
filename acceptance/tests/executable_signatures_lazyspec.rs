@@ -1314,6 +1314,7 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
         &chain,
     );
     rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
+    fifty_seconds_of_trust_work_by_default(REQUIREMENT);
     judged_within_its_own_trust_time(REQUIREMENT, &chain);
     many_programs_of_one_signer_are_trusted_in_one_archive(REQUIREMENT, &chain);
     a_table_arming_a_costly_expression_leaves_a_later_member_detected(REQUIREMENT, &chain);
@@ -1900,6 +1901,22 @@ const COSTLY_ISSUERS_THEY_SHARE: u8 = 4;
 const LONGEST_EXPONENT_VERIFIED: [u8; 5] = [0x00, 0xff, 0xff, 0xff, 0xff];
 const TRUST_WORK_FOR_HALF_OF_THEM_JUDGED_APART: &str = "1s";
 const TRUST_MEMORY_FOR_FEW_OF_THEIR_SIGNATURES: &str = "12KiB";
+
+fn fifty_seconds_of_trust_work_by_default(requirement: &str) {
+    let listed = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("settings")
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{requirement}: {listed:?}");
+    let listing = String::from_utf8(listed.stdout).unwrap();
+    assert!(
+        listing
+            .lines()
+            .any(|line| line.starts_with("limits.certificate-trust-work = \"50s\"")),
+        "{requirement}: {listing}"
+    );
+}
 
 fn many_programs_of_one_signer_are_trusted_in_one_archive(requirement: &str, chain: &Chain) {
     let mut issuers = issuers_of_the_signer_under_another_exponent(
