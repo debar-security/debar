@@ -351,6 +351,13 @@ fn the_jobs_that_share_work_hold_every_share_of_it() {
     }
 }
 
+fn shares_of(job: &Job) -> &str {
+    job.text
+        .lines()
+        .find(|line| line.starts_with("        part: ["))
+        .unwrap_or("no shares")
+}
+
 #[test]
 fn both_architectures_run_the_same_steps_each_on_its_own_machines() {
     let jobs = jobs_of_the_checks();
@@ -367,6 +374,7 @@ fn both_architectures_run_the_same_steps_each_on_its_own_machines() {
         let expected = one
             .text
             .replace(TESTS_THE_SCRIPTS_ONCE, "")
+            .replace(shares_of(one), shares_of(other))
             .replace("ubuntu-24.04", "ubuntu-24.04-arm")
             .replace("amd64", "arm64");
         let expected = if one.key == JUDGE_OF_AMD64 {
