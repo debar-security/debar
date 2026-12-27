@@ -12,3 +12,13 @@ observed = "knowledge/pe-icons.md"
 path = "crates/formats/src/signature_program/key_map.rs"
 name = "MOST_BYTES_OF_SIZED_VALUES"
 observed = "knowledge/signature-programs.md"
+
+[[bound]]
+path = "crates/formats/src/signature_program/host_calls/pipes.rs"
+name = "LARGEST_PIPE"
+observed = "knowledge/signature-programs.md"
+
+[[bound]]
+path = "crates/formats/src/signature_program/host_calls/pipes.rs"
+name = "LARGEST_OFFER_OF_THE_INPUT"
+observed = "knowledge/signature-programs.md"

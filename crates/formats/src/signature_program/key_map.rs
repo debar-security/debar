@@ -1,5 +1,5 @@
 use super::key_places::{EMPTY, FIRST_PLACES, KeyPlaces, mixed};
-use super::lent_regions::{LentRegion, Loan};
+use super::lent_regions::{LentBytes, LentRegion, Loan};
 use super::memory::{Pointer, room_in};
 use super::stored_blocks::{Block, BlockSize, StoredBlocks};
 use super::{ByteWork, Run, RunStop, malformed};
@@ -262,9 +262,11 @@ impl KeyMap {
         run.charge_work(LENDING_WORK)?;
         run.memory
             .lend(LentRegion {
-                block,
+                bytes: LentBytes::Block {
+                    block,
+                    loan: Some(loan),
+                },
                 length,
-                loan: Some(loan),
             })
             .map(Some)
     }

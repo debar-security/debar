@@ -1,3 +1,4 @@
+mod pipes;
 mod sets_and_maps;
 
 use std::ops::Range;
@@ -19,6 +20,7 @@ use super::{
     stopped_by_the_store,
 };
 
+pub use pipes::Pipes;
 pub use sets_and_maps::SetsAndMaps;
 
 const FAILED: u32 = u32::MAX;
@@ -143,6 +145,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         HostCall::ChooseContentKind => choose_content_kind(run, arguments),
         HostCall::SwitchInput => switch_input(run, arguments),
         HostCall::OnSetsAndMaps(call) => return sets_and_maps::answered(run, call, arguments),
+        HostCall::OnPipes(call) => return pipes::answered(run, call, arguments),
     })
 }
 
@@ -743,6 +746,7 @@ fn switch_input(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunS
         (ProgramInput::WhatItWrote, false) => {
             run.content.stop_reading();
             run.read_from(ProgramInput::TheObject, run.object.length());
+            pipes::forget_what_was_read_back(run);
         }
         (ProgramInput::TheObject, true) => {
             let length = run.content.length_to_read();

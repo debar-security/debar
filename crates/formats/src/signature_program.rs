@@ -1,4 +1,5 @@
 mod arithmetic;
+mod done_buffers;
 mod host_calls;
 mod key_map;
 mod key_places;
@@ -247,7 +248,7 @@ pub fn run_program_charged(
         origin,
         settings,
         content,
-        memory: Memory::unheld(rules.pointers, buffers),
+        memory: Memory::unheld(rules.pointers, buffers, object),
         piece: Vec::new(),
         search_needle: Vec::new(),
         position: 0,
@@ -258,6 +259,7 @@ pub fn run_program_charged(
         most_functions_visited_per_lookup: 0,
         state_bytes: bounds.state_bytes,
         sets_and_maps: None,
+        pipes: None,
     };
     let mut named_before_its_fault = None;
     let ended = match run.execute(facts) {
@@ -350,6 +352,7 @@ struct Run<'r> {
     most_functions_visited_per_lookup: u32,
     state_bytes: u64,
     sets_and_maps: Option<Box<host_calls::SetsAndMaps>>,
+    pipes: Option<Box<host_calls::Pipes>>,
 }
 
 fn malformed() -> RunStop {
@@ -363,11 +366,10 @@ impl<'r> Run<'r> {
         self.charge_bytes(ByteWork::Fill, fixed_state)?;
         self.charge_bytes(ByteWork::Copy, self.starting_global_bytes()?)?;
         self.memory = Memory::new(
-            self.rules.pointers,
             self.code.globals,
             &self.rules.facts,
             self.state_bytes,
-            self.memory.store(),
+            Memory::unheld(self.rules.pointers, self.memory.store(), self.object),
         )?;
         self.fill_fact_regions(facts);
         self.most_state_held = self.memory.held_bytes();

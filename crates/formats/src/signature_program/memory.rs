@@ -2,12 +2,18 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::ops::Range;
 
+use debar_platform::input::ObjectBytes;
+
 use debar_image::{FactRegion, GlobalsView, PointerNumbering, Width};
 
-use super::lent_regions::{Lent, LentRegion, LentRegions, Loan};
+use super::done_buffers::{DoneBuffers, RoomTaken};
+use super::lent_regions::{Lent, LentBytes, LentRegion, LentRegions, Loan};
 use super::stored_blocks::Block;
+use super::work_of_a_run::ByteWork;
 use super::{ProgramFault, ProgramLimit, RunStop, malformed, stopped_by_the_store};
-use crate::program_buffers::{ProgramBuffer, ProgramBuffers};
+use crate::byte_store::StoreError;
+use crate::limits::Limit;
+use crate::program_buffers::{ProgramBuffer, ProgramBuffers, bytes_in_whole_pages};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pointer(pub u64);
@@ -156,6 +162,7 @@ fn halvings_to_search(count: usize) -> u32 {
 
 const BOUNCE_BYTES: usize = 4096;
 const FRAMES_VISITED_PER_UNIT: u32 = 4;
+const PIECE_OF_THE_STORE_WORK: u64 = 2;
 
 pub enum TextPiece {
     Ended { read: usize, text: usize },
@@ -184,13 +191,17 @@ impl StoredRegion {
 enum Place {
     Held(Span),
     Buffer(StoredRegion),
+    OfTheObject { at: u32, length: u32 },
+    SharedUntilWritten(StoredRegion),
 }
 
 impl Place {
     fn length(self) -> usize {
         match self {
             Self::Held(span) => span.length,
-            Self::Buffer(held) => usize::try_from(held.length).unwrap_or(usize::MAX),
+            Self::Buffer(StoredRegion { length, .. })
+            | Self::SharedUntilWritten(StoredRegion { length, .. })
+            | Self::OfTheObject { length, .. } => usize::try_from(length).unwrap_or(usize::MAX),
         }
     }
 }
@@ -204,10 +215,12 @@ pub fn room_in(bytes: &mut Vec<u8>, length: usize) -> Result<&mut [u8], RunStop>
 
 pub struct Memory<'b> {
     store: &'b dyn ProgramBuffers,
+    object: &'b dyn ObjectBytes,
     moved: Vec<u8>,
     compared: Vec<u8>,
     buffers: Vec<HeldBuffer>,
     lent: Option<Box<LentRegions>>,
+    done: Option<Box<DoneBuffers>>,
     first_taken: Option<ProgramBuffer>,
     most_visited_per_lookup: Cell<u32>,
     lookup_work_owed: Cell<u64>,
@@ -231,13 +244,19 @@ fn outside() -> RunStop {
 }
 
 impl<'b> Memory<'b> {
-    pub fn unheld(numbering: PointerNumbering, store: &'b dyn ProgramBuffers) -> Self {
+    pub fn unheld(
+        numbering: PointerNumbering,
+        store: &'b dyn ProgramBuffers,
+        object: &'b dyn ObjectBytes,
+    ) -> Self {
         Self {
             store,
+            object,
             moved: Vec::new(),
             compared: Vec::new(),
             buffers: Vec::new(),
             lent: None,
+            done: None,
             first_taken: None,
             most_visited_per_lookup: Cell::new(0),
             lookup_work_owed: Cell::new(0),
@@ -254,11 +273,10 @@ impl<'b> Memory<'b> {
     }
 
     pub fn new(
-        numbering: PointerNumbering,
         globals: GlobalsView<'_>,
         facts: &[FactRegion],
         state_budget: u64,
-        store: &'b dyn ProgramBuffers,
+        unheld: Self,
     ) -> Result<Self, RunStop> {
         let held = facts
             .iter()
@@ -271,7 +289,7 @@ impl<'b> Memory<'b> {
         let mut memory = Self {
             held,
             state_budget,
-            ..Self::unheld(numbering, store)
+            ..unheld
         };
         memory.globals = memory.zeroed_span(globals.length)?;
         for region in facts {
@@ -487,9 +505,9 @@ impl<'b> Memory<'b> {
             return Ok(Some(Place::Buffer(StoredRegion { block, length })));
         }
         if let Some(lent) = &self.lent
-            && let Some(region) = self.lent_region(lent, region)?
+            && let Some(place) = self.lent_place(lent, region)?
         {
-            return Ok(Some(Place::Buffer(region)));
+            return Ok(Some(place));
         }
         Ok(self
             .facts
@@ -512,24 +530,20 @@ impl<'b> Memory<'b> {
     }
 
     #[inline(never)]
-    fn lent_region(
-        &self,
-        lent: &LentRegions,
-        region: i32,
-    ) -> Result<Option<StoredRegion>, RunStop> {
+    fn lent_place(&self, lent: &LentRegions, region: i32) -> Result<Option<Place>, RunStop> {
         let index = self.lent_number(region);
         let Some(index) = index else {
             return Ok(None);
         };
-        self.lookup_work_owed.set(
-            self.lookup_work_owed
-                .get()
-                .saturating_add(lent.lookup_work(index)),
-        );
+        self.owe(lent.lookup_work(index));
         match lent.region(self.store, index)? {
-            Lent::Known(LentRegion { block, length, .. }) => {
-                Ok(Some(StoredRegion { block, length }))
-            }
+            Lent::Known(LentRegion { bytes, length }) => Ok(Some(match bytes {
+                LentBytes::Block { block, .. } => Place::Buffer(StoredRegion { block, length }),
+                LentBytes::OfTheObject { at } => Place::OfTheObject { at, length },
+                LentBytes::SharedUntilWritten(block) => {
+                    Place::SharedUntilWritten(StoredRegion { block, length })
+                }
+            })),
             Lent::Withdrawn => Err(outside()),
             Lent::NotThisNumber => Ok(None),
         }
@@ -539,9 +553,11 @@ impl<'b> Memory<'b> {
         let buffer = self.take_store_buffer(length)?;
         if self.lent.is_some() {
             return self.lend(LentRegion {
-                block: Block { buffer, at: 0 },
+                bytes: LentBytes::Block {
+                    block: Block { buffer, at: 0 },
+                    loan: None,
+                },
                 length,
-                loan: None,
             });
         }
         let number = self.region_number(self.buffers.len())?;
@@ -557,9 +573,112 @@ impl<'b> Memory<'b> {
     }
 
     pub fn take_store_buffer(&mut self, length: u32) -> Result<ProgramBuffer, RunStop> {
-        let buffer = self.store.allocate(length).map_err(stopped_by_the_store)?;
-        self.first_taken = self.first_taken.or(Some(buffer));
-        Ok(buffer)
+        self.take_room(length).map(|taken| taken.buffer)
+    }
+
+    pub fn take_room(&mut self, length: u32) -> Result<RoomTaken, RunStop> {
+        match self.store.allocate(length) {
+            Ok(buffer) => {
+                self.first_taken = self.first_taken.or(Some(buffer));
+                let room = u32::try_from(bytes_in_whole_pages(length)).unwrap_or(length);
+                Ok(RoomTaken { buffer, room })
+            }
+            Err(StoreError::Refused(limit)) if limit != Limit::ScanTime => self
+                .take_a_done_buffer(length)?
+                .ok_or_else(|| stopped_by_the_store(StoreError::Refused(limit))),
+            Err(error) => Err(stopped_by_the_store(error)),
+        }
+    }
+
+    pub fn leave_to_the_next(
+        &mut self,
+        taken: RoomTaken,
+        loan: Option<Loan>,
+    ) -> Result<(), RunStop> {
+        self.charge(DoneBuffers::STATE_BYTES)?;
+        self.done.get_or_insert_default().leave(taken, loan);
+        Ok(())
+    }
+
+    fn take_a_done_buffer(&mut self, length: u32) -> Result<Option<RoomTaken>, RunStop> {
+        let Some((taken, loan)) = self.done.as_mut().and_then(|done| done.take(length)) else {
+            return Ok(None);
+        };
+        self.let_go(DoneBuffers::STATE_BYTES);
+        if let Some(loan) = loan {
+            self.withdraw(loan);
+        }
+        let zeros = [0u8; BOUNCE_BYTES];
+        for (at, piece) in Pieces::of(length).forwards() {
+            self.owe_for_bytes(ByteWork::TableWrite, piece);
+            let zeros = zeros.get(..piece).ok_or_else(malformed)?;
+            self.store
+                .write(taken.buffer, at.cast_unsigned(), zeros)
+                .map_err(stopped_by_the_store)?;
+        }
+        Ok(Some(taken))
+    }
+
+    fn owe(&self, units: u64) {
+        self.lookup_work_owed
+            .set(self.lookup_work_owed.get().saturating_add(units));
+    }
+
+    fn owe_for_bytes(&self, kind: ByteWork, bytes: usize) {
+        self.owe(
+            kind.units_for(bytes_of(bytes))
+                .saturating_add(PIECE_OF_THE_STORE_WORK),
+        );
+    }
+
+    fn read_what_is_lent(&self, place: Place, offset: u32, into: &mut [u8]) -> Result<(), RunStop> {
+        match place {
+            Place::Held(_) => Err(malformed()),
+            Place::Buffer(held) | Place::SharedUntilWritten(held) => self
+                .store
+                .read(held.block.buffer, held.at(offset), into)
+                .map_err(stopped_by_the_store),
+            Place::OfTheObject { at, .. } => {
+                self.owe(ByteWork::ObjectRead.units_for(bytes_of(into.len())));
+                let at = u64::from(at).saturating_add(u64::from(offset));
+                self.object.read_at(at, into).map_err(RunStop::from)
+            }
+        }
+    }
+
+    fn write_a_copy_of_its_own(
+        &mut self,
+        pointer: Pointer,
+        place: Place,
+        bytes: &[u8],
+    ) -> Result<(), RunStop> {
+        let index = self.lent_number(pointer.region()).ok_or_else(malformed)?;
+        let length = u32::try_from(place.length()).map_err(|_| malformed())?;
+        let buffer = self.take_store_buffer(length)?;
+        let mut copied = [0u8; BOUNCE_BYTES];
+        for (at, piece) in Pieces::of(length).forwards() {
+            self.owe_for_bytes(ByteWork::TableWrite, piece);
+            let at = at.cast_unsigned();
+            let copied = copied.get_mut(..piece).ok_or_else(malformed)?;
+            self.read_what_is_lent(place, at, copied)?;
+            self.store
+                .write(buffer, at, copied)
+                .map_err(stopped_by_the_store)?;
+        }
+        let of_its_own = LentRegion {
+            bytes: LentBytes::Block {
+                block: Block { buffer, at: 0 },
+                loan: None,
+            },
+            length,
+        };
+        self.lent
+            .as_ref()
+            .ok_or_else(malformed)?
+            .record(self.store, index, of_its_own)?;
+        self.store
+            .write(buffer, pointer.offset(), bytes)
+            .map_err(stopped_by_the_store)
     }
 
     pub fn lend(&mut self, region: LentRegion) -> Result<Pointer, RunStop> {
@@ -623,10 +742,7 @@ impl<'b> Memory<'b> {
                 into.copy_from_slice(self.held_regions.get(range).ok_or_else(outside)?);
                 Ok(())
             }
-            (Place::Buffer(held), offset) => self
-                .store
-                .read(held.block.buffer, held.at(offset), into)
-                .map_err(stopped_by_the_store),
+            (place, offset) => self.read_what_is_lent(place, offset, into),
         }
     }
 
@@ -648,15 +764,13 @@ impl<'b> Memory<'b> {
             (Place::Held(span), offset) => self
                 .read_width(span, offset, width, Alignment::Any)
                 .ok_or_else(outside),
-            (Place::Buffer(held), offset) => {
+            (place, offset) => {
                 let mut value = [0u8; WIDEST_VALUE_BYTES];
                 let wanted = usize::try_from(bytes)
                     .ok()
                     .and_then(|bytes| value.get_mut(..bytes))
                     .ok_or_else(outside)?;
-                self.store
-                    .read(held.block.buffer, held.at(offset), wanted)
-                    .map_err(stopped_by_the_store)?;
+                self.read_what_is_lent(place, offset, wanted)?;
                 Ok(value_of(wanted, width))
             }
         }
@@ -677,31 +791,30 @@ impl<'b> Memory<'b> {
                 .store
                 .write(held.block.buffer, held.at(offset), bytes)
                 .map_err(stopped_by_the_store),
+            (place @ (Place::OfTheObject { .. } | Place::SharedUntilWritten(_)), _) => {
+                self.write_a_copy_of_its_own(pointer, place, bytes)
+            }
         }
     }
 
     pub fn fill(&mut self, pointer: Pointer, length: u32, byte: u8) -> Result<(), RunStop> {
-        match self.located(pointer, length)? {
-            (Place::Held(span), offset) => {
-                let range = span.within(offset, length).ok_or_else(outside)?;
-                self.held_regions
-                    .get_mut(range)
-                    .ok_or_else(outside)?
-                    .fill(byte);
-                Ok(())
-            }
-            (Place::Buffer(_), _) => {
-                let longest = usize::try_from(length)
-                    .unwrap_or(usize::MAX)
-                    .min(BOUNCE_BYTES);
-                let filled = vec![byte; longest];
-                for (at, piece) in Pieces::of(length).forwards() {
-                    let bytes = filled.get(..piece).ok_or_else(outside)?;
-                    self.write(pointer.moved_within_region(at), bytes)?;
-                }
-                Ok(())
-            }
+        if let (Place::Held(span), offset) = self.located(pointer, length)? {
+            let range = span.within(offset, length).ok_or_else(outside)?;
+            self.held_regions
+                .get_mut(range)
+                .ok_or_else(outside)?
+                .fill(byte);
+            return Ok(());
         }
+        let longest = usize::try_from(length)
+            .unwrap_or(usize::MAX)
+            .min(BOUNCE_BYTES);
+        let filled = vec![byte; longest];
+        for (at, piece) in Pieces::of(length).forwards() {
+            let bytes = filled.get(..piece).ok_or_else(outside)?;
+            self.write(pointer.moved_within_region(at), bytes)?;
+        }
+        Ok(())
     }
 
     pub fn copy_bytes(&mut self, to: Pointer, from: Pointer, length: u32) -> Result<(), RunStop> {
@@ -795,7 +908,7 @@ impl<'b> Memory<'b> {
             (Place::Held(span), offset) => {
                 span.within(offset, length).ok_or_else(outside).map(Some)
             }
-            (Place::Buffer(_), _) => Ok(None),
+            (_, _) => Ok(None),
         }
     }
 
@@ -809,7 +922,7 @@ impl<'b> Memory<'b> {
                 let range = span.within(offset, length).ok_or_else(outside)?;
                 Ok(Some(self.held_regions.get_mut(range).ok_or_else(outside)?))
             }
-            (Place::Buffer(_), _) => Ok(None),
+            (_, _) => Ok(None),
         }
     }
 

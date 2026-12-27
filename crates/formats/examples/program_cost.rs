@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[path = "program_cost/loops_over_pipes.rs"]
+mod loops_over_pipes;
 #[path = "program_cost/loops_over_tables.rs"]
 mod loops_over_tables;
 #[path = "../tests/modules/x86_instruction_form.rs"]
@@ -7,14 +9,18 @@ mod x86_instruction_form;
 
 use std::process::ExitCode;
 
-use debar_formats::{ProgramBounds, SUBSIGNATURE_FACTS, TriggerFacts, run_program};
+use debar_formats::{
+    ContentCollected, ObjectOrigin, ProgramBounds, ProgramBuffersInMemory, ProgramHost, ProgramRun,
+    RunFailure, SUBSIGNATURE_FACTS, ScanTimeCharge, TriggerFacts, run_program, run_program_charged,
+};
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs, Fact,
     FactField, FactRegion, GlobalSpan, HookRules, HostCall, Indicator, NameClasses, Operand,
-    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
+    PointerNumbering, ProgramBody, ProgramCode, ProgramFunction, ProgramGlobals, ProgramIndex,
     ProgramInstruction as Instruction, ProgramKind, ProgramRules, SectionRecord, SignatureProgram,
     SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
+use debar_matching::WorkMeter;
 use debar_platform::command_line::arguments;
 use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
 use x86_instruction_form::form;
@@ -42,7 +48,7 @@ fn main() -> ExitCode {
         .collect();
     let [kind, work] = given.as_slice() else {
         say_if_anyone_listens(
-            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, loads (through a\n  pointer), loads-beneath-frames (the same with 9,900 frames active), object-bytes, search,\n  instruction-decoding, input-switching, content-kinds, written-bytes, one of the\n  loops over sets and maps (examples/program_cost/loops_over_tables.rs names them), or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
+            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, loads (through a\n  pointer), loads-beneath-frames (the same with 9,900 frames active), object-bytes, search,\n  instruction-decoding, input-switching, content-kinds, written-bytes, one of the\n  loops over sets and maps (examples/program_cost/loops_over_tables.rs names them), one of the loops over\n  pipes (examples/program_cost/loops_over_pipes.rs names them), or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
         );
         return ExitCode::from(2);
     };
@@ -62,6 +68,7 @@ fn main() -> ExitCode {
 }
 
 fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
+    let mut over_pipes = loops_over_pipes::named(kind);
     let program = match kind {
         "instructions" => instruction_loop(),
         "calls" => call_loop(),
@@ -75,7 +82,10 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
         "written-bytes" => written_byte_loop(),
         "state-zeroing" => setting_up_state(false),
         "state-copying" => setting_up_state(true),
-        other => loops_over_tables::named(other)
+        other => over_pipes
+            .as_mut()
+            .map(|looped| looped.program.clone())
+            .or_else(|| loops_over_tables::named(other))
             .ok_or_else(|| format!("no kind of program work named {other}"))?,
     };
     let section = build_program_section(&rules(), &[program])
@@ -99,29 +109,62 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
     if let Some(byte) = object.get_mut(NEEDLE_AT) {
         *byte = b'-';
     }
+    if let Some(looped) = &over_pipes {
+        object.clone_from(&looped.object);
+    }
     let counts = [1u32; SUBSIGNATURE_FACTS];
     let offsets = [Some(0u32); SUBSIGNATURE_FACTS];
     let mut done = 0u64;
     while done < work {
-        let run = run_program(
-            index.rules(),
-            code,
-            &object.as_slice(),
-            TriggerFacts {
-                counts: &counts,
-                first_offsets: &offsets,
-            },
-            ProgramBounds {
-                work: work.saturating_sub(done),
-                state_bytes: STATE_BYTES,
-            },
-        )?;
+        let facts = TriggerFacts {
+            counts: &counts,
+            first_offsets: &offsets,
+        };
+        let bounds = ProgramBounds {
+            work: work.saturating_sub(done),
+            state_bytes: STATE_BYTES,
+        };
+        let run = if over_pipes.is_some() {
+            run_in_bounded_buffers(&index, code, &object, facts, bounds)?
+        } else {
+            run_program(index.rules(), code, &object.as_slice(), facts, bounds)?
+        };
         if run.work == 0 {
             break;
         }
         done = done.saturating_add(run.work);
     }
     Ok(done)
+}
+
+fn run_in_bounded_buffers(
+    index: &ProgramIndex<'_>,
+    code: &ProgramCode<'_>,
+    object: &[u8],
+    facts: TriggerFacts<'_>,
+    bounds: ProgramBounds,
+) -> Result<ProgramRun, RunFailure> {
+    let buffers = ProgramBuffersInMemory::bounded_by(Some(loops_over_pipes::PROGRAM_BUFFER_BYTES));
+    let mut content = ContentCollected::default();
+    let meter = WorkMeter::unlimited();
+    run_program_charged(
+        index.rules(),
+        code,
+        &object,
+        facts,
+        bounds,
+        ScanTimeCharge {
+            meter: &meter,
+            units_for_program_work: 2,
+        },
+        ProgramHost {
+            executable: None,
+            origin: ObjectOrigin::AsGiven,
+            settings: &[],
+            buffers: &buffers,
+            content: &mut content,
+        },
+    )
 }
 
 fn rules() -> ProgramRules {

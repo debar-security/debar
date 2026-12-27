@@ -172,6 +172,7 @@ pub enum HostCall {
     ChooseContentKind,
     SwitchInput,
     OnSetsAndMaps(TableCall),
+    OnPipes(PipeCall),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +191,19 @@ pub enum TableCall {
     LengthOfValueFound,
     ValueFound,
     FinishKeyMap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipeCall {
+    MakePipe,
+    MakePipeOverInput,
+    UnreadBytes,
+    PointToUnread,
+    BytesWereRead,
+    RoomToWrite,
+    PointToRoom,
+    BytesWereWritten,
+    FinishPipe,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -684,7 +698,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 42] = [
+const HOST_CALLS: [HostCall; 51] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -727,6 +741,15 @@ const HOST_CALLS: [HostCall; 42] = [
     HostCall::OnSetsAndMaps(TableCall::LengthOfValueFound),
     HostCall::OnSetsAndMaps(TableCall::ValueFound),
     HostCall::OnSetsAndMaps(TableCall::FinishKeyMap),
+    HostCall::OnPipes(PipeCall::MakePipe),
+    HostCall::OnPipes(PipeCall::MakePipeOverInput),
+    HostCall::OnPipes(PipeCall::UnreadBytes),
+    HostCall::OnPipes(PipeCall::PointToUnread),
+    HostCall::OnPipes(PipeCall::BytesWereRead),
+    HostCall::OnPipes(PipeCall::RoomToWrite),
+    HostCall::OnPipes(PipeCall::PointToRoom),
+    HostCall::OnPipes(PipeCall::BytesWereWritten),
+    HostCall::OnPipes(PipeCall::FinishPipe),
 ];
 const SETTINGS_IN_FORCE: [SettingInForce; 8] = [
     SettingInForce::EveryMatch,

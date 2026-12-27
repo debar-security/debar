@@ -33,8 +33,8 @@ use debar_image::{
     HashSignature, HashedSize, HeldStarts, HookRules, HostAnswers, HostCall, Hosts, Image,
     ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
     MagicTable, MaskedByte, NameClasses, ObjectKind, OffsetsRecorded, Operand, OriginAnswers,
-    OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
+    OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, PipeCall,
+    Placement, PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
     ProgramInstruction as I, ProgramKind, ProgramRules, RecognitionRank, SectionRecord,
     SettingBits, SettingInForce, SettingsAnswer, SignatureGroup, SignatureProgram, Subsignature,
     TableCall, TextNormalisation, TypeFinding, TypingRules, Width, X86Operation,
@@ -2084,7 +2084,8 @@ const fn what_a_host_call_reaches(call: HostCall) -> Reach {
         | HostCall::FindInObjectWithin
         | HostCall::ObjectByteAt
         | HostCall::ReadNumber
-        | HostCall::DecodeInstruction => Reach::TheObject,
+        | HostCall::DecodeInstruction
+        | HostCall::OnPipes(_) => Reach::TheObject,
         HostCall::CheckText
         | HostCall::CheckTextOfALengthTextsHave
         | HostCall::CheckTextNotEmpty
@@ -2147,6 +2148,7 @@ fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else
     ]
     .into_iter()
     .chain(CALLS_ON_SETS_AND_MAPS.map(HostCall::OnSetsAndMaps))
+    .chain(CALLS_ON_PIPES.map(HostCall::OnPipes))
     {
         let object = ReadsRecorded::of(b"12345 the object a program runs on");
         let end = run_making_one_host_call(call, &object);
@@ -2264,6 +2266,7 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
         | HostCall::CheckTextNotEmpty
         | HostCall::CheckTextAndRefuse => (0, 3),
         HostCall::OnSetsAndMaps(call) => given_to_a_call_on_tables(call),
+        HostCall::OnPipes(_) => (1, 2),
     };
     let program = body(
         globals_holding_a_name(CONFINED_NAME),
@@ -2671,6 +2674,17 @@ const CALLS_ON_SETS_AND_MAPS: [TableCall; 14] = [
     TableCall::LengthOfValueFound,
     TableCall::ValueFound,
     TableCall::FinishKeyMap,
+];
+const CALLS_ON_PIPES: [PipeCall; 9] = [
+    PipeCall::MakePipe,
+    PipeCall::MakePipeOverInput,
+    PipeCall::UnreadBytes,
+    PipeCall::PointToUnread,
+    PipeCall::BytesWereRead,
+    PipeCall::RoomToWrite,
+    PipeCall::PointToRoom,
+    PipeCall::BytesWereWritten,
+    PipeCall::FinishPipe,
 ];
 const TABLES_NAME: &str = "Test.Program.SetsAndMaps";
 const TABLES_MARK: &[u8] = b"SETS-AND-MAPS-MARK";

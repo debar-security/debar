@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::num::NonZeroU32;
 
 use super::stored_blocks::Block;
 use super::{RunStop, malformed, stopped_by_the_store};
@@ -10,38 +11,48 @@ const PAGE_BYTES: u32 = 4_096;
 const RECENT: u32 = 8;
 const RECENT_SLOTS: usize = 8;
 const ALWAYS: u32 = 0;
+const OF_THE_OBJECT: u32 = u32::MAX;
+const SHARED_UNTIL_WRITTEN: u32 = u32::MAX - 1;
 const REMEMBERED_WORK: u64 = 1;
 const READ_AGAIN_WORK: u64 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Loan(u32);
+pub struct Loan(NonZeroU32);
 
 impl Loan {
     pub fn from_word(word: u32) -> Option<Self> {
-        (word != ALWAYS).then_some(Self(word))
+        NonZeroU32::new(word).map(Self)
     }
 
     pub fn word(loan: Option<Self>) -> u32 {
-        loan.map_or(ALWAYS, |loan| loan.0)
+        loan.map_or(ALWAYS, |loan| loan.0.get())
     }
 }
 
 #[derive(Debug, Clone, Copy)]
+pub enum LentBytes {
+    Block { block: Block, loan: Option<Loan> },
+    OfTheObject { at: u32 },
+    SharedUntilWritten(Block),
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct LentRegion {
-    pub block: Block,
+    pub bytes: LentBytes,
     pub length: u32,
-    pub loan: Option<Loan>,
 }
 
 impl LentRegion {
     fn record(self) -> [u8; 16] {
         let mut record = [0u8; 16];
-        let words = [
-            self.block.buffer.0,
-            self.block.at,
-            self.length,
-            Loan::word(self.loan),
-        ];
+        let (buffer, at, kind) = match self.bytes {
+            LentBytes::Block { block, loan } => (block.buffer.0, block.at, Loan::word(loan)),
+            LentBytes::OfTheObject { at } => (0, at, OF_THE_OBJECT),
+            LentBytes::SharedUntilWritten(block) => {
+                (block.buffer.0, block.at, SHARED_UNTIL_WRITTEN)
+            }
+        };
+        let words = [buffer, at, self.length, kind];
         for (into, word) in record.as_chunks_mut::<4>().0.iter_mut().zip(words) {
             *into = word.to_le_bytes();
         }
@@ -53,14 +64,26 @@ impl LentRegion {
         for (word, held) in words.iter_mut().zip(record.as_chunks::<4>().0) {
             *word = u32::from_le_bytes(*held);
         }
-        let [buffer, at, length, loan] = words;
-        Self {
-            block: Block {
-                buffer: ProgramBuffer(buffer),
-                at,
+        let [buffer, at, length, kind] = words;
+        let block = Block {
+            buffer: ProgramBuffer(buffer),
+            at,
+        };
+        let bytes = match kind {
+            OF_THE_OBJECT => LentBytes::OfTheObject { at },
+            SHARED_UNTIL_WRITTEN => LentBytes::SharedUntilWritten(block),
+            loan => LentBytes::Block {
+                block,
+                loan: Loan::from_word(loan),
             },
-            length,
-            loan: Loan::from_word(loan),
+        };
+        Self { bytes, length }
+    }
+
+    fn loan(self) -> Option<Loan> {
+        match self.bytes {
+            LentBytes::Block { loan, .. } => loan,
+            LentBytes::OfTheObject { .. } | LentBytes::SharedUntilWritten(_) => None,
         }
     }
 }
@@ -94,20 +117,31 @@ impl LentRegions {
 
     pub fn lend(&mut self, store: &dyn ProgramBuffers, region: LentRegion) -> Result<u32, RunStop> {
         let index = self.count;
+        self.record(store, index, region)?;
+        self.count = index.checked_add(1).ok_or_else(malformed)?;
+        Ok(index)
+    }
+
+    pub fn record(
+        &self,
+        store: &dyn ProgramBuffers,
+        index: u32,
+        region: LentRegion,
+    ) -> Result<(), RunStop> {
         let (page, at) = self.record_place(index)?;
         store
             .write(page, at, &region.record())
             .map_err(stopped_by_the_store)?;
-        self.count = index.checked_add(1).ok_or_else(malformed)?;
         self.remember(index, region);
-        Ok(index)
+        Ok(())
     }
 
     pub fn new_loan(&mut self) -> Result<Loan, RunStop> {
         self.withdrawn.push(false);
         u32::try_from(self.withdrawn.len())
-            .map(Loan)
-            .map_err(|_| malformed())
+            .ok()
+            .and_then(Loan::from_word)
+            .ok_or_else(malformed)
     }
 
     pub fn withdraw(&mut self, loan: Loan) {
@@ -145,7 +179,7 @@ impl LentRegions {
             region
         };
         let is_withdrawn = region
-            .loan
+            .loan()
             .and_then(place_of)
             .and_then(|at| self.withdrawn.get(at))
             .is_some_and(|withdrawn| *withdrawn);
@@ -184,5 +218,5 @@ impl LentRegions {
 }
 
 fn place_of(loan: Loan) -> Option<usize> {
-    usize::try_from(loan.0.checked_sub(1)?).ok()
+    usize::try_from(loan.0.get().checked_sub(1)?).ok()
 }

@@ -3,9 +3,9 @@ use std::fmt;
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
     GlobalSpan, HandBackAnswers, HookRules, HostAnswers, HostCall, MOST_OPERAND_OFFSET,
-    NumbersRecognised, Operand, OriginAnswers, PointerNumbering, ProgramBody, ProgramFunction,
-    ProgramGlobals, ProgramInstruction as Lowered, ProgramKind, ProgramRules, SectionRecord,
-    SettingBits, SettingInForce, SettingsAnswer, Shift, TableCall, Width,
+    NumbersRecognised, Operand, OriginAnswers, PipeCall, PointerNumbering, ProgramBody,
+    ProgramFunction, ProgramGlobals, ProgramInstruction as Lowered, ProgramKind, ProgramRules,
+    SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift, TableCall, Width,
 };
 
 use crate::disassembled_instructions::disassembled_instruction_record;
@@ -364,7 +364,7 @@ enum CallMapping {
     AnswerInTheModeDebarRuns(u32),
 }
 
-const HOST_CALLS: [(&str, CallMapping); 63] = [
+const HOST_CALLS: [(&str, CallMapping); 72] = [
     ("read", CallMapping::Host(HostCall::ReadObject)),
     ("seek", CallMapping::Host(HostCall::SeekObject)),
     ("file_find", CallMapping::Host(HostCall::FindInObject)),
@@ -547,6 +547,42 @@ const HOST_CALLS: [(&str, CallMapping); 63] = [
     (
         "map_done",
         CallMapping::Host(HostCall::OnSetsAndMaps(TableCall::FinishKeyMap)),
+    ),
+    (
+        "buffer_pipe_new",
+        CallMapping::Host(HostCall::OnPipes(PipeCall::MakePipe)),
+    ),
+    (
+        "buffer_pipe_new_fromfile",
+        CallMapping::Host(HostCall::OnPipes(PipeCall::MakePipeOverInput)),
+    ),
+    (
+        "buffer_pipe_read_avail",
+        CallMapping::Host(HostCall::OnPipes(PipeCall::UnreadBytes)),
+    ),
+    (
+        "buffer_pipe_read_get",
+        CallMapping::Host(HostCall::OnPipes(PipeCall::PointToUnread)),
+    ),
+    (
+        "buffer_pipe_read_stopped",
+        CallMapping::Host(HostCall::OnPipes(PipeCall::BytesWereRead)),
+    ),
+    (
+        "buffer_pipe_write_avail",
+        CallMapping::Host(HostCall::OnPipes(PipeCall::RoomToWrite)),
+    ),
+    (
+        "buffer_pipe_write_get",
+        CallMapping::Host(HostCall::OnPipes(PipeCall::PointToRoom)),
+    ),
+    (
+        "buffer_pipe_write_stopped",
+        CallMapping::Host(HostCall::OnPipes(PipeCall::BytesWereWritten)),
+    ),
+    (
+        "buffer_pipe_done",
+        CallMapping::Host(HostCall::OnPipes(PipeCall::FinishPipe)),
     ),
 ];
 
@@ -1698,8 +1734,8 @@ mod tests {
     use crate::program_text::ParsedProgram;
     use debar_image::{
         ContentScannedAs, HostCall, Indicator, NumbersRecognised, ObjectKind, Operand,
-        OriginAnswers, ProgramBody, ProgramInstruction as Lowered, ProgramKind, SettingInForce,
-        SettingsAnswer, TableCall, Width,
+        OriginAnswers, PipeCall, ProgramBody, ProgramInstruction as Lowered, ProgramKind,
+        SettingInForce, SettingsAnswer, TableCall, Width,
     };
 
     const I8: u16 = 8;
@@ -2280,6 +2316,55 @@ mod tests {
                 entry.instructions[0]
             );
             assert_eq!(entry.arguments[0].width, Width::Word, "{host_call:?}");
+        }
+    }
+
+    #[test]
+    fn a_program_calling_on_pipes_is_runnable() {
+        for (name, asked, width) in [
+            ("buffer_pipe_new", PipeCall::MakePipe, Width::Word),
+            (
+                "buffer_pipe_new_fromfile",
+                PipeCall::MakePipeOverInput,
+                Width::Word,
+            ),
+            ("buffer_pipe_read_avail", PipeCall::UnreadBytes, Width::Word),
+            (
+                "buffer_pipe_read_get",
+                PipeCall::PointToUnread,
+                Width::Double,
+            ),
+            (
+                "buffer_pipe_read_stopped",
+                PipeCall::BytesWereRead,
+                Width::Word,
+            ),
+            (
+                "buffer_pipe_write_avail",
+                PipeCall::RoomToWrite,
+                Width::Word,
+            ),
+            (
+                "buffer_pipe_write_get",
+                PipeCall::PointToRoom,
+                Width::Double,
+            ),
+            (
+                "buffer_pipe_write_stopped",
+                PipeCall::BytesWereWritten,
+                Width::Word,
+            ),
+            ("buffer_pipe_done", PipeCall::FinishPipe, Width::Word),
+        ] {
+            let lowered = first_instruction(name);
+            assert!(
+                matches!(
+                    lowered,
+                    Lowered::Host { call, width: given, .. }
+                        if call == HostCall::OnPipes(asked) && given == width
+                ),
+                "{name}: {lowered:?}"
+            );
         }
     }
 

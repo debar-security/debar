@@ -12,7 +12,7 @@ use debar_formats::{
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs,
     DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan, HookRules, HostAnswers, HostCall,
-    Indicator, NameClasses, NumbersRecognised, ObjectKind, Operand, OriginAnswers,
+    Indicator, NameClasses, NumbersRecognised, ObjectKind, Operand, OriginAnswers, PipeCall,
     PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
     ProgramKind, ProgramRules, SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift,
     SignatureProgram, SignatureProgramId, SignaturePrograms, TableCall, Width,
@@ -54,7 +54,7 @@ const COMPARISONS: [Comparison; 4] = [
     Comparison::SignedGreaterOrEqual,
 ];
 const SHIFTS: [Shift; 3] = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic];
-const HOST_CALLS: [HostCall; 42] = [
+const HOST_CALLS: [HostCall; 51] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -97,6 +97,15 @@ const HOST_CALLS: [HostCall; 42] = [
     HostCall::OnSetsAndMaps(TableCall::LengthOfValueFound),
     HostCall::OnSetsAndMaps(TableCall::ValueFound),
     HostCall::OnSetsAndMaps(TableCall::FinishKeyMap),
+    HostCall::OnPipes(PipeCall::MakePipe),
+    HostCall::OnPipes(PipeCall::MakePipeOverInput),
+    HostCall::OnPipes(PipeCall::UnreadBytes),
+    HostCall::OnPipes(PipeCall::PointToUnread),
+    HostCall::OnPipes(PipeCall::BytesWereRead),
+    HostCall::OnPipes(PipeCall::RoomToWrite),
+    HostCall::OnPipes(PipeCall::PointToRoom),
+    HostCall::OnPipes(PipeCall::BytesWereWritten),
+    HostCall::OnPipes(PipeCall::FinishPipe),
 ];
 
 const TABLES_GLOBALS: i32 = 7;
@@ -118,6 +127,19 @@ const TABLE_CALLS: [TableCall; 14] = [
     TableCall::LengthOfValueFound,
     TableCall::ValueFound,
     TableCall::FinishKeyMap,
+];
+
+const PIPES_OBJECT_BYTES: usize = 9_000;
+const PIPE_CALLS: [PipeCall; 9] = [
+    PipeCall::MakePipe,
+    PipeCall::MakePipeOverInput,
+    PipeCall::UnreadBytes,
+    PipeCall::PointToUnread,
+    PipeCall::BytesWereRead,
+    PipeCall::RoomToWrite,
+    PipeCall::PointToRoom,
+    PipeCall::BytesWereWritten,
+    PipeCall::FinishPipe,
 ];
 
 struct Bytes<'b>(&'b [u8]);
@@ -402,6 +424,7 @@ fn rules() -> ProgramRules {
 fn fuzzed(data: &[u8]) {
     any_instructions(data);
     sets_and_maps_in_turn(data);
+    pipes_in_turn(data);
 }
 
 fn any_instructions(data: &[u8]) {
@@ -529,6 +552,87 @@ fn sets_and_maps_in_turn(data: &[u8]) {
         }),
     };
     run_on(&program, b"");
+}
+
+fn pipes_in_turn(data: &[u8]) {
+    let mut bytes = Bytes(data);
+    let mut constants = Vec::new();
+    let mut arguments = Vec::new();
+    let mut instructions = Vec::new();
+    for _ in 0..MOST_STEPS {
+        if bytes.0.is_empty() {
+            break;
+        }
+        let slot = u32::from(bytes.byte() % 4).saturating_mul(8);
+        let through_a_pointer = bytes.byte() % 8;
+        if through_a_pointer == 0 {
+            instructions.push(ProgramInstruction::Load {
+                width: Width::Word,
+                destination: TABLES_ANSWER_AT,
+                address: Operand::Frame(slot),
+            });
+            continue;
+        }
+        if through_a_pointer == 1 {
+            instructions.push(ProgramInstruction::Store {
+                width: Width::Word,
+                value: Operand::Frame(TABLES_ANSWER_AT),
+                address: Operand::Frame(slot),
+            });
+            continue;
+        }
+        let Some(call) = bytes.pick(&PIPE_CALLS) else {
+            return;
+        };
+        let pipe = u64::from(bytes.byte() % 4);
+        let length = u64::from(
+            bytes
+                .pick(&[0u32, 1, 4, 5, 300, 4_096, 5_000, 8_192, 9_000, 400_000])
+                .unwrap_or(0),
+        );
+        let given = match call {
+            PipeCall::MakePipe | PipeCall::MakePipeOverInput => [length, 0],
+            _ => [pipe, length],
+        };
+        let first = u32::try_from(arguments.len()).unwrap_or(0);
+        for value in given {
+            arguments.push(passed(&mut constants, value, Width::Word));
+        }
+        instructions.push(ProgramInstruction::Host {
+            call: HostCall::OnPipes(call),
+            width: Width::Double,
+            destination: match call {
+                PipeCall::PointToUnread | PipeCall::PointToRoom => slot,
+                _ => TABLES_ANSWER_AT,
+            },
+            arguments: ArgumentRange { first, count: 2 },
+        });
+    }
+    instructions.push(ProgramInstruction::ReturnNothing);
+    let constant_bytes = u32::try_from(constants.len())
+        .unwrap_or(0)
+        .saturating_mul(8);
+    let program = SignatureProgram {
+        identifier: "fuzz-pipes".to_owned(),
+        kind: ProgramKind::Logical,
+        from_signed_container: false,
+        triggered: true,
+        proven_inert: false,
+        body: Some(ProgramBody {
+            globals: ProgramGlobals {
+                length: 0,
+                spans: Vec::new(),
+            },
+            functions: vec![ProgramFunction {
+                frame_bytes: TABLES_CONSTANTS_AT.saturating_add(constant_bytes),
+                constants_at: TABLES_CONSTANTS_AT,
+                constants,
+                instructions,
+                arguments,
+            }],
+        }),
+    };
+    run_on(&program, &[b'A'; PIPES_OBJECT_BYTES]);
 }
 
 fn run_on(program: &SignatureProgram, object: &[u8]) {
