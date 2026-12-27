@@ -12,9 +12,9 @@ mod tables_place_by_place;
 mod x86_instruction_form;
 
 use debar_formats::{
-    ContentCollected, Limit, ObjectOrigin, ProgramBounds, ProgramBuffers, ProgramBuffersInMemory,
-    ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd, ScanTimeCharge, TriggerFacts,
-    run_program_charged,
+    ContentCollected, Limit, ObjectOrigin, PagesMoved, ProgramBounds, ProgramBuffer,
+    ProgramBuffers, ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun,
+    RunEnd, ScanTimeCharge, StoreError, TriggerFacts, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, GlobalSpan, HookRules, HostCall, NameClasses, Operand,
@@ -40,6 +40,11 @@ enum Step {
     TakesABuffer(u32),
     Shows(usize, u32, u32),
     Pokes(usize, u32, u8),
+    Copies {
+        to: (usize, u32),
+        from: (usize, u32),
+        length: u32,
+    },
 }
 
 fn asks(call: TableCall, words: &[u32]) -> Step {
@@ -141,7 +146,7 @@ fn count(length: usize) -> u32 {
 impl Script {
     fn constant(&mut self, value: u64) -> Operand {
         self.constants.push(value);
-        Operand::Frame(8 * (self.answers + count(self.constants.len()) - 1))
+        Operand::Frame(8 * (self.answers + count(self.constants.len())))
     }
 
     fn word(&mut self, value: u32) -> (Operand, Width) {
@@ -221,6 +226,29 @@ impl Script {
                     address: here.0,
                 });
             }
+            Step::Copies {
+                to: (to, to_offset),
+                from: (from, from_offset),
+                length,
+            } => {
+                let (source, target) = (8 * self.answers, 8 * count(at));
+                for (destination, pointer, offset) in
+                    [(source, from, *from_offset), (target, to, *to_offset)]
+                {
+                    self.instructions.push(I::MemberAddress {
+                        destination,
+                        base: Operand::Frame(8 * count(*pointer)),
+                        offset,
+                    });
+                }
+                let length = self.constant(u64::from(*length));
+                self.instructions.push(I::CopyMemory {
+                    to: Operand::Frame(target),
+                    from: Operand::Frame(source),
+                    length,
+                    length_width: Width::Word,
+                });
+            }
         }
     }
 }
@@ -247,7 +275,7 @@ fn ran_within(steps: &[Step], buffers: &dyn ProgramBuffers, bounds: ProgramBound
     ];
     script.host(HostCall::WriteContent, 0, &all_answers);
     script.instructions.push(I::ReturnNothing);
-    let constants_at = 8 * script.answers;
+    let constants_at = 8 * (script.answers + 1);
     let section = build_program_section(
         &rules(),
         &[SignatureProgram {
@@ -871,6 +899,90 @@ fn a_pointer_to_a_value_ends_with_the_value() {
 }
 
 #[test]
+fn a_copy_between_two_pointers_to_one_value_moves_its_bytes_when_they_overlap() {
+    let held: Vec<u8> = (0..20_000u32)
+        .flat_map(|at| (at % 251).to_be_bytes()[3..].to_vec())
+        .collect();
+    let shift = 5_000u32;
+    let length = count(held.len()) - shift;
+    for value_bytes in [0, count(held.len())] {
+        for (to, from) in [(shift, 0), (0, shift)] {
+            let mut steps = holding_a_value(value_bytes, &held);
+            steps.extend([
+                value(count(held.len())),
+                Step::Copies {
+                    to: (POINTER, to),
+                    from: (POINTER + 1, from),
+                    length,
+                },
+                Step::Shows(POINTER, to, length),
+            ]);
+            let from = usize::try_from(from).unwrap();
+            assert!(
+                answered(&steps).shown == held[from..][..usize::try_from(length).unwrap()],
+                "{value_bytes} bytes a value, to {to}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_new_value_of_a_size_is_zero_where_another_map_kept_its_values_before() {
+    let mut steps = vec![new_map(1, 0)];
+    steps.extend((1u8..100).flat_map(|key| [add_key(&[key]), set_value(&[0xff; 64])]));
+    steps.extend([finish_map(0), new_map(1, 64)]);
+    let mut pointers = Vec::new();
+    for key in 1u8..100 {
+        steps.extend([add_key(&[key]), find_key(&[key])]);
+        pointers.push(steps.len());
+        steps.push(value(64));
+    }
+    steps.extend(pointers.iter().map(|pointer| Step::Shows(*pointer, 0, 64)));
+    assert_eq!(answered(&steps).shown, vec![0; 99 * 64]);
+}
+
+#[test]
+fn a_value_whose_bytes_were_dropped_keeps_its_size_and_is_never_lent() {
+    let asked = [set_value(b""), value_length(), value(20), value(0)];
+    assert_eq!(
+        last_answers(&holding_a_value(0, &[b'a'; 20]), &asked),
+        [FAILED, 20, 0, 0]
+    );
+    let never_set = [new_map(1, 0), add_key(b"k"), find_key(b"k")];
+    assert_eq!(
+        last_answers(&never_set, &[value_length(), value(0)]),
+        [0, 0]
+    );
+}
+
+#[test]
+fn a_value_keeps_its_place_while_it_fits_the_block_it_was_given() {
+    let shown_after = |length: usize| {
+        let mut steps = holding_a_value(0, &[b'a'; 9]);
+        steps.extend([set_value(&vec![b'b'; length]), Step::Shows(POINTER, 0, 9)]);
+        end_of(&steps)
+    };
+    assert!(matches!(shown_after(16), RunEnd::Finished { .. }));
+    assert_eq!(shown_after(17), RunEnd::Fault(ProgramFault::OutsideRegion));
+}
+
+#[test]
+fn a_key_that_ends_at_a_zero_byte_is_not_the_longer_one_of_the_same_mix() {
+    let ended = *b"k\0\0\0\0\0\0";
+    let longer = *b"k\xd3\xb8\x1a0\xe7\xd8";
+    assert_eq!(mixed_key(&ended), mixed_key(&longer));
+    for (first, second) in [(ended, longer), (longer, ended)] {
+        assert_eq!(
+            last_answers(
+                &[new_map(7, 0), add_key(&first)],
+                &[find_key(&second), add_key(&second), find_key(&first)]
+            ),
+            [0, 1, 1]
+        );
+    }
+}
+
+#[test]
 fn a_map_that_is_not_there_refuses_and_one_that_cannot_be_ends_the_run() {
     let refused = u64::from(FAILED);
     let used = [
@@ -1009,20 +1121,361 @@ fn the_number_of_sets_and_maps_is_bounded_by_the_state_each_one_holds() {
     );
 }
 
+struct ZerosNotKept(ProgramBuffersInMemory);
+
+impl ProgramBuffers for ZerosNotKept {
+    fn allocate(&self, length: u32) -> Result<ProgramBuffer, StoreError> {
+        self.0.allocate(length)
+    }
+
+    fn read(
+        &self,
+        buffer: ProgramBuffer,
+        at: u32,
+        into: &mut [u8],
+    ) -> Result<PagesMoved, StoreError> {
+        self.0.read(buffer, at, into)
+    }
+
+    fn write(
+        &self,
+        buffer: ProgramBuffer,
+        at: u32,
+        bytes: &[u8],
+    ) -> Result<PagesMoved, StoreError> {
+        if bytes == [0; 4_096] {
+            return Ok(PagesMoved::NONE);
+        }
+        self.0.write(buffer, at, bytes)
+    }
+
+    fn free_from(&self, first: ProgramBuffer) {
+        self.0.free_from(first);
+    }
+}
+
 #[test]
-fn work_on_a_key_is_charged_by_its_length_and_on_a_chain_by_its_places() {
+fn values_of_a_map_may_take_a_gibibyte_together_and_not_one_more() {
+    let quarter = 1u32 << 28;
+    for (value_bytes, fourth) in [(quarter, 1), (quarter + 1, u64::from(FAILED))] {
+        let steps: Vec<Step> = std::iter::once(new_map(1, value_bytes))
+            .chain((1u8..=5).map(|key| add_key(&[key])))
+            .collect();
+        let buffers = ZerosNotKept(ProgramBuffersInMemory::bounded_by(None));
+        let Ran { run, content } = ran_within(&steps, &buffers, BOUNDS);
+        assert!(matches!(run.end, RunEnd::Finished { .. }), "{:?}", run.end);
+        let answers: Vec<u64> = content
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|word| u64::from_le_bytes(*word))
+            .collect();
+        assert_eq!(answers, [0, 1, 1, 1, fourth, u64::from(FAILED)]);
+    }
+}
+
+fn least_that_holds(steps: &[Step], finishes_within: impl Fn(&[Step], u64) -> bool) -> u64 {
+    let (mut too_little, mut enough) = (0u64, 1 << 24);
+    assert!(finishes_within(steps, enough));
+    while enough - too_little > 1 {
+        let tried = too_little.midpoint(enough);
+        if finishes_within(steps, tried) {
+            enough = tried;
+        } else {
+            too_little = tried;
+        }
+    }
+    enough
+}
+
+fn least_state_beside_the_frame(steps: &[Step]) -> u64 {
+    let run_within = |steps: &[Step], state_bytes: u64| {
+        let buffers = ProgramBuffersInMemory::bounded_by(None);
+        ran_within(
+            steps,
+            &buffers,
+            ProgramBounds {
+                work: WORK,
+                state_bytes,
+            },
+        )
+        .run
+    };
+    let least = least_that_holds(steps, |steps, state_bytes| {
+        matches!(run_within(steps, state_bytes).end, RunEnd::Finished { .. })
+    });
+    least - run_within(steps, least).most_state_held
+}
+
+fn least_buffers(steps: &[Step]) -> u64 {
+    least_that_holds(steps, |steps, most_bytes| {
+        let buffers = ProgramBuffersInMemory::bounded_by(Some(most_bytes));
+        matches!(
+            ran_within(steps, &buffers, BOUNDS).run.end,
+            RunEnd::Finished { .. }
+        )
+    })
+}
+
+#[test]
+fn what_finds_a_set_a_map_a_value_or_a_pointers_end_counts_as_state_until_it_is_given_back() {
+    let a_map = [new_map(1, 0), add_key(b"k")];
+    let lent = |keys: &[u8]| -> Vec<Step> {
+        std::iter::once(new_map(1, 0))
+            .chain(keys.iter().flat_map(|key| {
+                [
+                    add_key(&[*key]),
+                    set_value(b"v"),
+                    find_key(&[*key]),
+                    value(1),
+                    value(1),
+                ]
+            }))
+            .collect()
+    };
+    let grown = |keys: u8| -> Vec<Step> {
+        std::iter::once(new_map(200, 0))
+            .chain((1..=keys).map(|key| add_key(&[key; 200])))
+            .collect()
+    };
+    let twice = |steps: &[Step], finished: Step| [steps, &[finished], steps].concat();
+    for (what, steps, held) in [
+        ("a set", vec![new_set()], 96),
+        ("two sets", vec![new_set(), new_set()], 192),
+        (
+            "a set after a finished one",
+            twice(&[new_set()], finish_set(0)),
+            96,
+        ),
+        ("a map with no key", vec![new_map(1, 0)], 208),
+        ("a map with room for keys", a_map.to_vec(), 256),
+        (
+            "a map after a finished one",
+            twice(&a_map, finish_map(0)),
+            256,
+        ),
+        (
+            "a map whose room was made three times",
+            grown(3),
+            208 + 3 * 48,
+        ),
+        ("one value lent twice", lent(b"a"), 256 + 3),
+        ("three values lent", lent(b"abc"), 256 + 9),
+    ] {
+        assert_eq!(least_state_beside_the_frame(&steps), held, "{what}");
+    }
+}
+
+#[test]
+fn what_a_table_grew_out_of_is_given_to_the_next() {
+    let set: Vec<Step> = std::iter::once(new_set())
+        .chain((0..300).map(|key| add(0, key)))
+        .collect();
+    let map: Vec<Step> = std::iter::once(new_map(2, 0))
+        .chain((0..300u16).map(|key| add_key(&(key | 0x8080).to_le_bytes())))
+        .collect();
+    let next = vec![new_set(); 7];
+    let finished = [&map[..], &[finish_map(0)]].concat();
+    let least_pages = [
+        ("a set", vec![new_set()], 0, 1),
+        ("eight sets", vec![new_set()], 7, 1),
+        ("a grown set", set.clone(), 0, 2),
+        ("sets where a set grew", set, 7, 2),
+        ("a grown map", map.clone(), 0, 2),
+        ("sets where a map grew", map, 7, 3),
+        ("sets where a map was", finished, 7, 2),
+    ]
+    .map(|(what, steps, more_sets, pages)| {
+        let steps = [&steps[..], &next[..more_sets]].concat();
+        ((what, least_buffers(&steps) / 4_096), (what, pages))
+    });
+    let (found, expected): (Vec<_>, Vec<_>) = least_pages.into_iter().unzip();
+    assert_eq!(found, expected);
+}
+
+type ChargedStep = (&'static str, Vec<Step>, Step, u64);
+
+fn a_map(key_bytes: u32, value_bytes: u32) -> Vec<Step> {
+    vec![new_map(key_bytes, value_bytes)]
+}
+
+fn with_a_key(value_bytes: u32) -> Vec<Step> {
+    vec![new_map(1, value_bytes), add_key(b"k")]
+}
+
+fn with_a_value(length: usize) -> Vec<Step> {
+    holding_a_value(0, &vec![b'v'; length])
+}
+
+fn steps_on_a_set() -> Vec<ChargedStep> {
+    let set_of = |keys: &[u32]| -> Vec<Step> {
+        std::iter::once(new_set())
+            .chain(keys.iter().map(|key| add(0, *key)))
+            .collect()
+    };
+    let numbers = numbers_of_one_first_place(11);
+    let up_to = |last: u32| (0..=last).collect::<Vec<u32>>();
+    vec![
+        ("a set made", Vec::new(), new_set(), 43),
+        ("a set finished", vec![new_set()], finish_set(0), 10),
+        (
+            "a set asked whether it is empty",
+            vec![new_set()],
+            is_empty(0),
+            4,
+        ),
+        (
+            "a number asked of an empty set",
+            vec![new_set()],
+            holds(0, 1),
+            9,
+        ),
+        (
+            "a number asked of a set that holds it",
+            set_of(&[1]),
+            holds(0, 1),
+            9,
+        ),
+        (
+            "a number behind ten others",
+            set_of(&numbers[..10]),
+            holds(0, numbers[10]),
+            49,
+        ),
+        ("a number added", vec![new_set()], add(0, 1), 13),
+        ("a number removed", set_of(&[1]), remove(0, 1), 13),
+        (
+            "the number that makes 128 places of 64",
+            set_of(&up_to(50)),
+            add(0, 51),
+            510,
+        ),
+    ]
+}
+
+fn steps_on_the_keys_of_a_map() -> Vec<ChargedStep> {
+    let map_of = |keys: &[Vec<u8>]| -> Vec<Step> {
+        std::iter::once(new_map(count(keys[0].len()), 0))
+            .chain(keys.iter().map(|key| add_key(key)))
+            .collect()
+    };
+    let keys = keys_of_one_first_place(11, b"");
+    let two_byte_keys: Vec<Vec<u8>> = (0..103u16)
+        .map(|key| (key | 0x8080).to_le_bytes().to_vec())
+        .collect();
+    let long = |length: usize| vec![b'k'; length];
+    let zeros = |length: usize| vec![0; length];
+    vec![
+        ("a map made", Vec::new(), new_map(1, 0), 45),
+        ("a map finished", with_a_value(9), finish_map(0), 27),
+        (
+            "a key added to an empty map",
+            a_map(1, 0),
+            add_key(b"k"),
+            42,
+        ),
+        (
+            "a key added to a map of large values",
+            a_map(1, 40_960),
+            add_key(b"k"),
+            540,
+        ),
+        ("a key found", with_a_key(0), find_key(b"k"), 20),
+        ("an absent key", a_map(1, 0), find_key(b"k"), 14),
+        (
+            "a key behind ten others",
+            map_of(&keys[..10]),
+            find_key(&keys[10]),
+            54,
+        ),
+        ("a key removed", with_a_key(0), remove_key(b"k"), 33),
+        (
+            "a large value removed with its key",
+            with_a_key(40_960),
+            remove_key(b"k"),
+            315,
+        ),
+        (
+            "the key that makes 128 places of 64",
+            map_of(&two_byte_keys[..52]),
+            add_key(&two_byte_keys[52]),
+            601,
+        ),
+        (
+            "a long key found",
+            vec![new_map(3_000, 0), add_key(&long(3_000))],
+            find_key(&long(3_000)),
+            859,
+        ),
+        (
+            "a long key of zero bytes found",
+            vec![new_map(3_000, 0), add_key(&zeros(3_000))],
+            find_key(&zeros(3_000)),
+            1542,
+        ),
+        (
+            "a long key added",
+            a_map(3_000, 0),
+            add_key(&long(3_000)),
+            882,
+        ),
+    ]
+}
+
+fn steps_on_the_values_of_a_map() -> Vec<ChargedStep> {
+    let lent_long_ago: Vec<Step> = [holding_a_value(0, &[b'v'; 9]), vec![value(9); 8]].concat();
+    vec![
+        (
+            "a value set for the first time",
+            with_a_key(0),
+            set_value(&[b'v'; 9]),
+            38,
+        ),
+        (
+            "a value set again",
+            with_a_value(9),
+            set_value(&[b'w'; 9]),
+            20,
+        ),
+        (
+            "a long value set again",
+            with_a_value(40_000),
+            set_value(&vec![b'w'; 40_000]),
+            777,
+        ),
+        ("a value dropped", with_a_value(9), set_value(b""), 21),
+        ("a value's length", with_a_value(9), value_length(), 9),
+        ("a value lent again", with_a_value(9), value(9), 18),
+        (
+            "a byte stored through the last pointer lent",
+            lent_long_ago.clone(),
+            Step::Pokes(POINTER + 8, 0, 1),
+            7,
+        ),
+        (
+            "a byte stored through one lent long before",
+            lent_long_ago,
+            Step::Pokes(POINTER, 0, 1),
+            11,
+        ),
+    ]
+}
+
+#[test]
+fn work_on_sets_and_maps_is_charged_for_what_it_looks_at_and_what_it_reaches_in_the_store() {
     let buffers = ProgramBuffersInMemory::bounded_by(None);
     let work = |steps: &[Step]| ran_within(steps, &buffers, BOUNDS).run.work;
-    let asking = |length: u32, asked: &[Step]| {
-        let made = [new_map(length, 0)];
-        work(&[&made[..], asked].concat()) - work(&made)
-    };
-    let long = |length: usize| find_key(&vec![b'k'; length]);
-    assert!(asking(40_000, &[long(40_000)]) > 8 * asking(4_000, &[long(4_000)]));
-    let keys = numbers_of_one_first_place(41);
-    let chain: Vec<Step> = std::iter::once(new_set())
-        .chain(keys[..40].iter().map(|key| add(0, *key)))
-        .collect();
-    let looking_for = |key: u32| work(&[&chain[..], &[holds(0, key)]].concat()) - work(&chain);
-    assert!(looking_for(keys[40]) >= looking_for(keys[0]) + 40);
+    let (found, expected): (Vec<_>, Vec<_>) = [
+        steps_on_a_set(),
+        steps_on_the_keys_of_a_map(),
+        steps_on_the_values_of_a_map(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|(what, before, asked, units)| {
+        let more = work(&[&before[..], &[asked]].concat()) - work(&before);
+        ((what, more), (what, units))
+    })
+    .unzip();
+    assert_eq!(found, expected);
 }
