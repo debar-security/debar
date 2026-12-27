@@ -337,9 +337,11 @@ fn assert_the_placements_differ(
     );
 }
 
+const ONE_FILES_MEMORY: &str = "Scanning One File Holds At Most 32 MiB Of Memory";
+
 #[test]
 fn scanning_one_file_holds_at_most_32_mib_of_memory() {
-    const REQUIREMENT: &str = "Scanning One File Holds At Most 32 MiB Of Memory";
+    const REQUIREMENT: &str = ONE_FILES_MEMORY;
     let directory = scratch_directory("memory-per-scan").unwrap();
     let compiled = expressions_to_the_end(&directory).unwrap();
     let largest = matched_only_to_the_end(&directory, LARGEST_FILE).unwrap();
@@ -355,6 +357,16 @@ fn scanning_one_file_holds_at_most_32_mib_of_memory() {
         held_for_the_scan <= SCAN_MEMORY_BUDGET_BYTES,
         "{REQUIREMENT}: {held_for_the_scan} bytes"
     );
+
+    a_spilled_member_read_again_through_a_full_read_ahead_stays_within_the_budget(REQUIREMENT);
+}
+
+#[test]
+fn scanning_one_file_holds_at_most_32_mib_of_memory_while_a_pdf_stream_is_retried() {
+    const REQUIREMENT: &str = ONE_FILES_MEMORY;
+    let directory = scratch_directory("memory-per-scan-retrying").unwrap();
+    let unscanned = directory.join("unscanned");
+    write_file(&unscanned, b"MARK").unwrap();
 
     let retrying = pdf_whose_second_flate_filter_retries(&directory);
     let databases = object_stream_databases(&directory);
@@ -404,6 +416,14 @@ fn scanning_one_file_holds_at_most_32_mib_of_memory() {
         held_for_the_retry <= SCAN_MEMORY_BUDGET_BYTES,
         "{REQUIREMENT}: {held_for_the_retry} bytes for a PDF stream retried near its start"
     );
+}
+
+#[test]
+fn scanning_one_file_holds_at_most_32_mib_of_memory_while_a_signature_waits_for_the_end() {
+    const REQUIREMENT: &str = ONE_FILES_MEMORY;
+    let directory = scratch_directory("memory-per-scan-waiting").unwrap();
+    let unscanned = directory.join("unscanned");
+    write_file(&unscanned, b"MARK").unwrap();
 
     let waiting = directory.join("waiting");
     std::fs::create_dir_all(&waiting).unwrap();
@@ -443,8 +463,6 @@ fn scanning_one_file_holds_at_most_32_mib_of_memory() {
         nothing_scanned.peak_heap_bytes,
         REQUIREMENT,
     );
-
-    a_spilled_member_read_again_through_a_full_read_ahead_stays_within_the_budget(REQUIREMENT);
 }
 
 struct SpilledMember {
