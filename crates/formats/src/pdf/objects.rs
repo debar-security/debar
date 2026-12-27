@@ -1,7 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use crate::charged_list::ChargedList;
+use crate::context::LzwStreams;
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
+use crate::pdf::named_filters::NamedFilters;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::tokens::{
     byte_at_signed, is_digit, is_structure_space, read_long, structure_space_back,
@@ -9,11 +11,7 @@ use crate::pdf::tokens::{
 
 pub const MOST_OBJECTS: usize = 64 * 1024;
 pub const MOST_FILTERS: usize = 64;
-const INDICES_HELD_PER_ID: usize = 4;
-const ID_MAP_ENTRY_BYTES: usize = 64;
-const HELD_BESIDE_EACH_OBJECT: usize = MOST_FILTERS * size_of::<Filter>()
-    + INDICES_HELD_PER_ID * size_of::<usize>()
-    + ID_MAP_ENTRY_BYTES;
+const HELD_BY_AN_ENTRY_BY_ID: u64 = 28;
 const OBJECT_KEYWORD: &[u8] = b"obj";
 const END_OBJECT_KEYWORD: &[u8] = b"endobj";
 const END_OF_FILE_MARK: &[u8] = b"%%EOF";
@@ -142,7 +140,7 @@ impl Filter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Home {
     Document,
-    ObjectStream(usize),
+    ObjectStream(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,7 +157,7 @@ pub struct PdfObject {
     pub home: Home,
     pub marks: Marks,
     pub stream: Option<StreamBounds>,
-    pub filters: Vec<Filter>,
+    pub filters: NamedFilters,
     filters_of_the_first_key: Option<u8>,
     pub value_as_a_length: Option<u64>,
 }
@@ -173,7 +171,7 @@ impl PdfObject {
             home,
             marks: Marks::default(),
             stream: None,
-            filters: Vec::new(),
+            filters: NamedFilters::default(),
             filters_of_the_first_key: None,
             value_as_a_length: None,
         }
@@ -185,8 +183,8 @@ impl PdfObject {
         }
     }
 
-    pub fn filters_without_repeated_keys(&self) -> &[Filter] {
-        let every_filter = self.filters.as_slice();
+    pub fn filters_without_repeated_keys(&self) -> Vec<Filter> {
+        let mut every_filter = self.filters.in_order();
         let Some((first_key, later_keys)) = self
             .filters_of_the_first_key
             .and_then(|length| every_filter.split_at_checked(usize::from(length)))
@@ -198,18 +196,18 @@ impl PdfObject {
             left = rest;
         }
         if left.is_empty() {
-            first_key
-        } else {
-            every_filter
+            every_filter.truncate(first_key.len());
         }
+        every_filter
     }
 }
 
 pub struct ObjectTable {
     objects: ChargedList<PdfObject>,
-    by_id: BTreeMap<u32, Vec<usize>>,
-    held_beside_the_objects: GrowingRoom,
+    by_id: BTreeSet<(u32, u32)>,
+    held_by_id: GrowingRoom,
     refused_for_memory: bool,
+    most_objects: Option<usize>,
 }
 
 #[cfg(test)]
@@ -223,14 +221,24 @@ impl ObjectTable {
     pub fn within(memory: &BoundedMemory) -> Self {
         Self {
             objects: ChargedList::within(memory),
-            by_id: BTreeMap::new(),
-            held_beside_the_objects: memory.growing_room(),
+            by_id: BTreeSet::new(),
+            held_by_id: memory.growing_room(),
             refused_for_memory: false,
+            most_objects: Some(MOST_OBJECTS),
         }
     }
 
     pub fn is_full(&self) -> bool {
-        self.refused_for_memory || self.objects.len() >= MOST_OBJECTS
+        self.refused_for_memory || self.is_at_the_count()
+    }
+
+    pub fn is_at_the_count(&self) -> bool {
+        self.most_objects
+            .is_some_and(|most| self.objects.len() >= most)
+    }
+
+    pub const fn goes_on_past_the_count(&mut self) {
+        self.most_objects = None;
     }
 
     pub const fn refused_for_memory(&self) -> bool {
@@ -253,32 +261,58 @@ impl ObjectTable {
         self.objects.as_slice()
     }
 
+    #[must_use]
+    pub fn lzw_streams_follow(&mut self, switch: LzwStreams) -> bool {
+        let mut one_was_left_encoded = false;
+        if switch == LzwStreams::LeftEncoded {
+            self.objects.for_each_mut(|object| {
+                if object.filters.contains(Filter::Lzw) {
+                    object.filters.leave_lzw_encoded();
+                    one_was_left_encoded = true;
+                }
+            });
+        }
+        one_was_left_encoded
+    }
+
+    pub fn read_afresh(&mut self) {
+        self.objects.for_each_mut(|object| {
+            *object = PdfObject::new(object.id, object.start, object.size, object.home);
+        });
+    }
+
     pub fn push(&mut self, id: u32, start: u64, size: u64, home: Home) -> Option<usize> {
         if self.is_full() {
             return None;
         }
-        let held_beside = u64::try_from(HELD_BESIDE_EACH_OBJECT).unwrap_or(u64::MAX);
-        if !self.objects.room_for_one_more() || !self.held_beside_the_objects.grown_by(held_beside)
-        {
-            self.refused_for_memory = true;
-            return None;
-        }
         let index = self.objects.len();
-        if !self.objects.pushed(PdfObject::new(id, start, size, home)) {
+        let entry_by_id = u32::try_from(index).ok().map(|index| (id, index));
+        let pushed = entry_by_id.filter(|_| {
+            self.objects.room_for_one_more()
+                && self.held_by_id.grown_by(HELD_BY_AN_ENTRY_BY_ID)
+                && self.objects.pushed(PdfObject::new(id, start, size, home))
+        });
+        let Some(entry_by_id) = pushed else {
             self.refused_for_memory = true;
             return None;
-        }
-        self.by_id.entry(id).or_default().push(index);
+        };
+        self.by_id.insert(entry_by_id);
         Some(index)
     }
 
     pub fn find_from(&self, current: usize, id: u32) -> Option<usize> {
-        let indices = self.by_id.get(&id)?;
-        let at_or_after = indices.partition_point(|index| *index < current);
-        indices
-            .get(at_or_after)
-            .or_else(|| indices.first())
-            .copied()
+        self.find_from_among(self.len(), current, id)
+    }
+
+    pub fn find_from_among(&self, first: usize, current: usize, id: u32) -> Option<usize> {
+        let end = u32::try_from(first).ok()?;
+        let current = u32::try_from(current).ok()?.min(end);
+        let (_, index) = self
+            .by_id
+            .range((id, current)..(id, end))
+            .next()
+            .or_else(|| self.by_id.range((id, 0)..(id, end)).next())?;
+        usize::try_from(*index).ok()
     }
 }
 
@@ -288,6 +322,11 @@ pub fn object_id(number: u64, generation: u64) -> u32 {
         .wrapping_add(generation & 0xff)
         .to_le_bytes();
     u32::from_le_bytes([first, second, third, fourth])
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeftAtTheCount {
+    pub from: u64,
 }
 
 enum Search {
@@ -303,8 +342,12 @@ enum Search {
     NoMore,
 }
 
-pub fn find_objects<T: Searchable + ?Sized>(document: &T, table: &mut ObjectTable) {
-    let mut offset = 0u64;
+pub fn find_objects<T: Searchable + ?Sized>(
+    document: &T,
+    from: u64,
+    table: &mut ObjectTable,
+) -> Option<LeftAtTheCount> {
+    let mut offset = from;
     while !table.is_full() {
         match next_object_at(document, offset) {
             Search::Found {
@@ -317,9 +360,12 @@ pub fn find_objects<T: Searchable + ?Sized>(document: &T, table: &mut ObjectTabl
                 offset = next;
             }
             Search::NotAnObject { next } => offset = next,
-            Search::NoMore => return,
+            Search::NoMore => return None,
         }
     }
+    table
+        .is_at_the_count()
+        .then_some(LeftAtTheCount { from: offset })
 }
 
 fn next_object_at<T: Searchable + ?Sized>(document: &T, offset: u64) -> Search {

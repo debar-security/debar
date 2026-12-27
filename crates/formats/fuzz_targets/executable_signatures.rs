@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use cap::Cap;
 use debar_formats::{
-    BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-    DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
-    ProducedBytesHeld, Production, Room, SignatureTrust, StoreError, StoreFault, TrustJudged,
+    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
+    FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes, ProducedBytesHeld,
+    Production, Room, SignatureTrust, StoreError, StoreFault, TrustJudged, TrustMemory,
     WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
@@ -150,7 +150,7 @@ fn trust(judging_work: WorkMeter) -> SignatureTrust {
         }])),
         moment: Some(JUDGED_AT),
         work: judging_work,
-        memory: BoundedMemory::default(),
+        memory: TrustMemory::bounded_by(None),
     }
 }
 

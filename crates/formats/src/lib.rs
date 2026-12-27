@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod accounts;
+mod active_mime;
 mod after_an_archives_end;
 mod alz;
 mod any_partition;
@@ -23,7 +24,7 @@ mod bzip2_stream;
 mod cabinet;
 mod charged_instructions;
 mod charged_list;
-pub use charged_list::ChargedItems;
+pub use charged_list::{ChargedItems, ChargedList};
 mod compressed_bits;
 mod compressed_input;
 mod context;
@@ -78,11 +79,13 @@ mod lzx;
 mod mach_o_universal;
 mod made_again;
 mod mail;
+mod memory_held;
 mod mew_packed_executables;
 mod module;
 mod nspack_packed_executables;
 mod nullsoft_installer;
 mod object;
+mod object_windows;
 mod ole1_package;
 mod ole2;
 mod ole2_behind_its_size;
@@ -132,7 +135,6 @@ mod upx_packed_executables;
 mod utf_16;
 mod utf_16_pages;
 mod uuencoded_files;
-mod walk_state;
 mod want_of_work;
 mod where_it_ends;
 mod window_digest;
@@ -156,7 +158,7 @@ pub use accounts::{
 };
 pub use after_an_archives_end::{BehindTheBlanks, behind_the_blanks, what_stands_behind};
 pub use alz::{ALZ_ARCHIVES, AlzArchives};
-pub use authenticode::HELD_CERTIFICATE_BYTES;
+pub use authenticode::{HELD_CERTIFICATE_BYTES, TrustMemory};
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject,
@@ -202,6 +204,7 @@ pub use module::{
     nothing_left_unopened,
 };
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
+pub use object_windows::ObjectWindows;
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };
@@ -210,6 +213,7 @@ pub use scan_room::ScanRoom;
 pub use stands_unopened::{StandsUnopenedIn, stands_unopened};
 pub use udf::{UDF_IMAGES, UdfImages};
 
+pub use active_mime::{ACTIVE_MIME_FILES, ActiveMimeFiles};
 pub use any_partition::{PARTITIONS_OF_ANY_KIND, PartitionsOfAnyKind};
 pub use apple_disk_image::{APPLE_DISK_IMAGES, AppleDiskImages};
 pub use arj::{ARJ_ARCHIVES, ArjArchives};
@@ -228,7 +232,7 @@ pub use gzip::{GZIP_FILES, GzipFiles};
 pub use hangul3_documents::{HANGUL_3_DOCUMENTS, Hangul3Documents};
 pub use help_file::{HELP_FILES, HelpFiles};
 pub use hfs_plus::{HFS_PLUS_VOLUMES, HfsPlusVolumes};
-pub use html::{HTML_PAGES, HtmlPages, links_in};
+pub use html::{HTML_PAGES, HtmlPages, LinksInAText, links_in};
 pub use install_shield::{
     INSTALL_SHIELD_PACKAGES, INSTALL_SHIELD_PROGRAMS, InstallShieldPackages, InstallShieldPrograms,
 };
@@ -271,7 +275,6 @@ pub use tables_read::TablesRead;
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use tnef::{TNEF_FILES, TnefFiles};
 pub use unopened_format::{UnopenedFormat, unopened_format};
-pub use walk_state::WALK_STATE_HELD_PER_LEVEL_BYTES;
 pub use where_it_ends::{
     EndsOfAnObject, WhereItEnds, ends_told_by_the_format_of, is_followed_behind_another,
 };
@@ -287,4 +290,5 @@ pub use xml_documents::{
 pub use xz::{XZ_FILES, XzFiles};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
 
-pub const BUILT_IN_MODULES_FOR_ANY_KIND: &[&dyn OpenedByAMarkAlone] = &[&DISKS_OF_ANY_KIND];
+pub const BUILT_IN_MODULES_FOR_ANY_KIND: &[&dyn OpenedByAMarkAlone] =
+    &[&DISKS_OF_ANY_KIND, &ACTIVE_MIME_FILES];

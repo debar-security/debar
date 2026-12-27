@@ -1,15 +1,16 @@
 use std::rc::Rc;
 
-use debar_matching::{DecodingWork, WorkMeter};
+use debar_matching::DecodingWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
 use crate::decoder_history::DecoderHistory;
+use crate::held_bytes::ChargedRoom;
 use crate::help_file::compressed::{CompressedFrom, SectionFrom};
 use crate::help_file::intervals::{Because, Intervals, Reached, interval_of};
 use crate::help_file::section::{FRAME, Section, StartsAt};
 use crate::limits::Limit;
-use crate::lzx::{FileKept, LzxFolder, LzxFrames, StartsAnLzxFolder};
+use crate::lzx::{FileKept, LZX_DECODER_HELD_BYTES, LzxFolder, LzxFrames, StartsAnLzxFolder};
 use crate::module::ModuleError;
 use crate::object::Object;
 
@@ -27,7 +28,7 @@ struct Decoder<'o> {
     length: u64,
     position: u64,
     frames_asked_for: u64,
-    replayed: Option<Box<Replay<'o>>>,
+    replayed: Option<Box<ReplayHeld<'o>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +40,11 @@ enum Started {
     },
     AtTheBeginning,
     WhereNothingIsRead,
+}
+
+struct ReplayHeld<'o> {
+    replay: Replay<'o>,
+    _state_charged: ChargedRoom,
 }
 
 struct Replay<'o> {
@@ -246,13 +252,13 @@ impl<'o> SectionReading<'o> {
                 )?;
                 match reached {
                     Reached::WhollyDecoded => {
-                        return self.kept_by_intervals(asked, asked.scanned_end, &file.work());
+                        return self.kept_by_intervals(asked, asked.scanned_end, file, context);
                     }
                     Reached::FailedAt(end) => {
                         if ended_before(end, decoder.frames_asked_for) {
                             return Ok(DecodedTo::HadEndedBefore);
                         }
-                        return self.kept_by_intervals(asked, end, &file.work());
+                        return self.kept_by_intervals(asked, end, file, context);
                     }
                     Reached::LeftOutUnder(limit) => return Ok(DecodedTo::LeftOutUnder(limit)),
                     Reached::NotJoined(because) => (*interval, *compressed_at, because),
@@ -268,17 +274,26 @@ impl<'o> SectionReading<'o> {
         let replay = if let Some(replay) = decoder.replayed.take() {
             replay
         } else {
+            let Some(state_charged) = context
+                .regenerated_reading()
+                .room_for(LZX_DECODER_HELD_BYTES)
+            else {
+                return Ok(DecodedTo::LeftOutUnder(Limit::RegeneratedReadingMemory));
+            };
             let window = match context.history(self.section.window.bytes()) {
                 Ok(window) => window,
                 Err(limit) => return Ok(DecodedTo::LeftOutUnder(limit)),
             };
             let length = decoder.length.saturating_sub(started_at);
             match Replay::starting(file, &self.section, compressed_at, length, window)? {
-                Some(replay) => Box::new(replay),
+                Some(replay) => Box::new(ReplayHeld {
+                    replay,
+                    _state_charged: state_charged,
+                }),
                 None => return Ok(DecodedTo::LeftOutUnder(Limit::DamagedStructure)),
             }
         };
-        let replay = decoder.replayed.insert(replay);
+        let replay = &mut decoder.replayed.insert(replay).replay;
         replay.whole = because == Because::CallsAreTranslated;
         replay.decoded_to(started_at, decoder.frames_asked_for, asked, context)
     }
@@ -287,10 +302,19 @@ impl<'o> SectionReading<'o> {
         &self,
         asked: Asked,
         end: u64,
-        work: &WorkMeter,
+        file: &Object<'_>,
+        context: &ModuleContext,
     ) -> Result<DecodedTo, ModuleError> {
         let end = end.min(asked.scanned_end);
-        let run = self.intervals.whole_run_from(asked.offset, end, work)?;
+        let run = match self.intervals.whole_run_from(
+            asked.offset,
+            end,
+            &file.work(),
+            context.regenerated_reading(),
+        )? {
+            Ok(run) => run,
+            Err(limit) => return Ok(DecodedTo::LeftOutUnder(limit)),
+        };
         let length = run.as_ref().map_or(0, |(_, length)| *length);
         Ok(DecodedTo::Emitted {
             bytes: run.map(|(bytes, _)| bytes),

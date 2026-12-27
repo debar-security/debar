@@ -1,3 +1,5 @@
+use debar_matching::UnpackingStep;
+
 use crate::packed_executables::working_image::WorkingImage;
 
 const PROPERTIES_ACCEPTED_BELOW: u8 = 0xe1;
@@ -118,6 +120,7 @@ struct RangeDecoder<'s> {
     range: u32,
     code: u32,
     ran_out: bool,
+    bits_uncharged: u64,
 }
 
 impl<'s> RangeDecoder<'s> {
@@ -128,6 +131,7 @@ impl<'s> RangeDecoder<'s> {
             range: u32::MAX,
             code: 0,
             ran_out: false,
+            bits_uncharged: 0,
         };
         for _ in 0..STARTING_BYTES {
             coder.code = coder.shifted_in(coder.code);
@@ -176,6 +180,7 @@ impl<'s> RangeDecoder<'s> {
     }
 
     fn normalised(&mut self) {
+        self.bits_uncharged = self.bits_uncharged.saturating_add(1);
         if self.range < TOP_OF_THE_RANGE {
             self.range = self.range.wrapping_shl(BITS_IN_A_BYTE);
             self.code = self.shifted_in(self.code);
@@ -205,7 +210,10 @@ impl Decoder<'_> {
             if self.coder.ran_out {
                 return None;
             }
-            match self.symbol(image, length)? {
+            let symbol = self.symbol(image, length)?;
+            let bits = std::mem::take(&mut self.coder.bits_uncharged);
+            image.taken(UnpackingStep::RangeCoderBitRead, bits)?;
+            match symbol {
                 Symbol::Written => {}
                 Symbol::EndMark => return Some(()),
             }

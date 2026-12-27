@@ -26,7 +26,7 @@ fn read(table: &str) -> (Vec<String>, bool) {
             .replace(&format!("{{{offset}}}"), &format!("<data>{fields}</data>"));
     }
     let object = Object::held(table.clone().into_bytes(), WorkMeter::unlimited());
-    let mut contents = TableOfContents::new(object, None, true);
+    let mut contents = TableOfContents::new(object, None, true, &BoundedMemory::bounded_by(None));
     let mut said = Vec::new();
     while let Some(found) = contents.next_found().unwrap() {
         let (what, read_by) = match found {

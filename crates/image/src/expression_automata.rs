@@ -8,6 +8,7 @@ use crate::expression_text::expression_text;
 
 pub const LARGEST_AUTOMATON_IN_IMAGE: usize = 256 * 1024;
 const REPEATS_REQUIRED_BY_A_WIDER_AUTOMATON: [u32; 4] = [64, 16, 4, 1];
+pub(crate) const DEEPEST_NESTING_OF_A_TEXT: u32 = 1_500;
 const LARGEST_DETERMINIZATION: usize = 16 * 1024 * 1024;
 const LARGEST_COMPILED_EXPRESSION: usize = 16 * 1024 * 1024;
 const TIMES_CLEARED_BEFORE_GIVING_UP: usize = 3;
@@ -17,6 +18,7 @@ pub const AUTOMATON_ALIGNMENT: usize = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpressionNotCompiled {
     TooLarge,
+    TooDeep,
 }
 
 pub enum CompiledExpression {
@@ -28,6 +30,20 @@ pub struct BuiltExpression {
     pub text: String,
     pub states: usize,
     pub compiled: CompiledExpression,
+}
+
+pub(crate) fn as_written_in_the_image() -> syntax::Config {
+    syntax::Config::new()
+        .unicode(false)
+        .utf8(false)
+        .nest_limit(DEEPEST_NESTING_OF_A_TEXT)
+}
+
+fn text_read_back(hir: &Hir) -> Result<String, ExpressionNotCompiled> {
+    let text = expression_text(hir);
+    syntax::parse_with(&text, &as_written_in_the_image())
+        .map(|_| text)
+        .map_err(|_| ExpressionNotCompiled::TooDeep)
 }
 
 fn nfa_of(hir: &Hir, reverse: bool) -> Result<NFA, ExpressionNotCompiled> {
@@ -85,7 +101,7 @@ pub fn build(hir: &Hir) -> Result<BuiltExpression, ExpressionNotCompiled> {
         },
     };
     Ok(BuiltExpression {
-        text: expression_text(hir),
+        text: text_read_back(hir)?,
         states: forward_nfa
             .states()
             .len()
@@ -141,7 +157,7 @@ pub fn compile_text(text: &str) -> Result<meta::Regex, AutomatonMalformed> {
                 .utf8_empty(false)
                 .nfa_size_limit(Some(LARGEST_COMPILED_EXPRESSION)),
         )
-        .syntax(syntax::Config::new().unicode(false).utf8(false))
+        .syntax(as_written_in_the_image())
         .build(text)
         .map_err(|_| AutomatonMalformed)
 }
@@ -150,7 +166,7 @@ pub type LazyExpression = hybrid::regex::Regex;
 
 pub fn compile_text_lazily(text: &str) -> Result<LazyExpression, AutomatonMalformed> {
     hybrid::regex::Builder::new()
-        .syntax(syntax::Config::new().unicode(false).utf8(false))
+        .syntax(as_written_in_the_image())
         .thompson(lazily_compiled())
         .dfa(lazily_built())
         .build(text)
@@ -175,10 +191,27 @@ pub(crate) fn lazily_built() -> hybrid::dfa::Config {
 
 pub fn compile_text_for_one_search(text: &str) -> Result<hybrid::dfa::DFA, AutomatonMalformed> {
     hybrid::dfa::Builder::new()
-        .syntax(syntax::Config::new().unicode(false).utf8(false))
+        .syntax(as_written_in_the_image())
         .thompson(lazily_compiled())
         .configure(lazily_built())
         .build(text)
+        .map_err(|_| AutomatonMalformed)
+}
+
+pub fn compile_text_read_backwards(text: &str) -> Result<hybrid::dfa::DFA, AutomatonMalformed> {
+    let backwards = NFA::compiler()
+        .syntax(as_written_in_the_image())
+        .configure(lazily_compiled().reverse(true))
+        .build(text)
+        .map_err(|_| AutomatonMalformed)?;
+    let config = hybrid::dfa::Config::new().match_kind(MatchKind::All);
+    let needed = config
+        .get_minimum_cache_capacity(&backwards)
+        .map_err(|_| AutomatonMalformed)?;
+    let most_held = config.get_cache_capacity().max(needed);
+    hybrid::dfa::Builder::new()
+        .configure(config.cache_capacity(most_held))
+        .build_from_nfa(backwards)
         .map_err(|_| AutomatonMalformed)
 }
 
@@ -192,14 +225,29 @@ pub fn automaton_in_place(bytes: &[u8]) -> Result<InPlaceAutomaton<'_>, Automato
 
 pub struct BuiltSearch {
     pub text: String,
+    pub states: usize,
     pub automaton: Option<Vec<u8>>,
 }
 
 pub fn build_search(hir: &Hir) -> Result<BuiltSearch, ExpressionNotCompiled> {
     let nfa = nfa_of(hir, false)?;
     Ok(BuiltSearch {
-        text: expression_text(hir),
+        text: text_read_back(hir)?,
+        states: nfa.states().len(),
         automaton: dense_automaton(&nfa, false),
+    })
+}
+
+pub struct BuiltText {
+    pub text: String,
+    pub states: usize,
+}
+
+pub fn build_text(hir: &Hir) -> Result<BuiltText, ExpressionNotCompiled> {
+    let nfa = nfa_of(hir, true)?;
+    Ok(BuiltText {
+        text: text_read_back(hir)?,
+        states: nfa.states().len(),
     })
 }
 
@@ -225,7 +273,7 @@ pub fn build_name_search(hir: &Hir) -> Result<BuiltNameSearch, ExpressionNotComp
         ),
     };
     Ok(BuiltNameSearch {
-        text: expression_text(hir),
+        text: text_read_back(hir)?,
         states: nfa.states().len(),
         automaton,
     })
@@ -234,12 +282,18 @@ pub fn build_name_search(hir: &Hir) -> Result<BuiltNameSearch, ExpressionNotComp
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use debar_platform::threads::done_on_a_stack_of;
     use regex_automata::meta;
-
     use regex_automata::nfa::thompson::pikevm::PikeVM;
     use regex_automata::util::syntax;
+    use regex_syntax::hir::Hir;
 
-    use super::{REPEATS_REQUIRED_BY_A_WIDER_AUTOMATON, compile_text, with_repeats_unbounded};
+    use super::{
+        DEEPEST_NESTING_OF_A_TEXT, ExpressionNotCompiled, REPEATS_REQUIRED_BY_A_WIDER_AUTOMATON,
+        build_search, build_text, compile_text, compile_text_for_one_search, compile_text_lazily,
+        compile_text_read_backwards, with_repeats_unbounded,
+    };
+    use crate::inner_text::texts_of;
 
     const PARTS: [&str; 10] = [
         "a", "b", "[ab]", "[^a]", "[^a]*", "[^b]+", "[^a]*?", "[ab]?", "(?:ab|b)", "[^a]{2}",
@@ -332,5 +386,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn nested_choices(depth: u32) -> Hir {
+        (0..depth).fold(Hir::literal(*b"c"), |inner, _| {
+            Hir::concat(vec![
+                Hir::literal(*b"a"),
+                Hir::alternation(vec![
+                    Hir::concat(vec![Hir::literal(*b"b"), inner]),
+                    Hir::empty(),
+                ]),
+            ])
+        })
+    }
+
+    #[test]
+    fn whatever_text_an_image_holds_compiles_in_the_scan_and_a_deeper_one_is_refused() {
+        done_on_a_stack_of(2 * 1024 * 1024, || {
+            let deepest = nested_choices(DEEPEST_NESTING_OF_A_TEXT / 3 - 1);
+            let ending = build_text(&deepest).unwrap().text;
+            let search = build_search(&deepest).unwrap().text;
+            assert!(compile_text_read_backwards(&ending).is_ok());
+            assert!(compile_text_for_one_search(&search).is_ok());
+            assert!(compile_text_lazily(&search).is_ok());
+            assert!(texts_of(&search).is_ok());
+
+            let too_deep = nested_choices(DEEPEST_NESTING_OF_A_TEXT / 3 + 1);
+            assert_eq!(
+                build_text(&too_deep).map(|_| ()),
+                Err(ExpressionNotCompiled::TooDeep)
+            );
+            assert_eq!(
+                build_search(&too_deep).map(|_| ()),
+                Err(ExpressionNotCompiled::TooDeep)
+            );
+        })
+        .unwrap();
     }
 }

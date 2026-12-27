@@ -678,7 +678,20 @@ pub(crate) fn matches_lazily(
     subject: &mut impl SearchedBytes,
     searched: &SearchedWork<'_>,
 ) -> Result<bool, ExpressionSearchFailure> {
-    let mut cache = MeasuredCache::that_goes_on(expression);
+    matches_lazily_again(
+        expression,
+        &mut MeasuredCache::that_goes_on(expression),
+        subject,
+        searched,
+    )
+}
+
+pub(crate) fn matches_lazily_again(
+    expression: &DFA,
+    cache: &mut MeasuredCache,
+    subject: &mut impl SearchedBytes,
+    searched: &SearchedWork<'_>,
+) -> Result<bool, ExpressionSearchFailure> {
     let subject = RefCell::new(subject);
     let (mut for_states, mut for_threads) = (SubjectOfTwo(&subject), SubjectOfTwo(&subject));
     let threads_wait = Cell::new(true);
@@ -689,7 +702,7 @@ pub(crate) fn matches_lazily(
             return Ok(FirstMatch::NotKnown);
         }
         match_end(
-            &mut LazyStepping::charging(expression, &mut cache, searched).telling(&threads_wait),
+            &mut LazyStepping::charging(expression, cache, searched).telling(&threads_wait),
             &mut for_states,
             0,
             Anchored::No,

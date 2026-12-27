@@ -10,18 +10,17 @@
 mod work_cost;
 
 use acceptance::zip_encryption::{CheckBytes, Locked, locked_archive};
-use work_cost::{Shape, each_costs_what_it_is_charged_with};
+use work_cost::{Shape, each_costs_what_it_is_charged_under};
 
 const FILE_TYPES: &str = "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n";
 const PASSWORDS: usize = 20_000;
 const LISTED: &[u8] = b"listed";
 
-fn passwords() -> Vec<u8> {
+fn passwords() -> String {
     let others = (0..PASSWORDS).map(|number| format!("Own;Engine:81-255;0;other{number}\n"));
     std::iter::once("Own;Engine:81-255;0;listed\n".to_owned())
         .chain(others)
-        .collect::<String>()
-        .into_bytes()
+        .collect()
 }
 
 fn letters(length: usize) -> Vec<u8> {
@@ -57,10 +56,10 @@ fn trying_passwords_and_decrypting_cost_what_they_are_charged() {
             locked_archive(&[member(&letters(length))])
         })
     };
-    each_costs_what_it_is_charged_with(
+    each_costs_what_it_is_charged_under(
         "archive-password-cost",
-        &[("own.pwdb", &passwords())],
         FILE_TYPES,
+        &[("own.pwdb", &passwords())],
         &[
             of_members(
                 "members no password opens",

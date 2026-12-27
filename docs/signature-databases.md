@@ -30,7 +30,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.imp` | hashes of import tables |
 | `.ioc` | indicators of compromise |
 | `.cat` | security catalogues |
-| in a `.ldb` or `.ldu` file | a macro subsignature; a word, line or alphanumeric boundary at the inner edge of a part; a regular expression with a recursion or subroutine call, a conditional group, `\K`, `\G`, `\R`, a Unicode property, a control verb, a callout, a quantified assertion or an option Debar does not run |
+| in a `.ldb` or `.ldu` file | a macro subsignature; a word, line or alphanumeric boundary at the inner edge of a part; a regular expression with a recursion or subroutine call (`(?1)`, `\g<1>`), a conditional group, `\K`, `\G`, `\R`, `\X`, a Unicode property, a control verb or anything else written `(*...)`, a callout, a quantified assertion, or an inline option other than `i`, `m`, `s`, `x`, `xx` and `U` |
 | a line in a `.cfg` file | one turning on a check that is off by default and that Debar does not make: `PE` bit `0x80` or `OTHER` bit `0x40` |
 | in a `.ndb` or `.ndu` file | a word, line or alphanumeric boundary at the inner edge of a part |
 
@@ -52,7 +52,7 @@ bytecode.cvd: it is signed with a certificate that has expired: that of CN=..., 
 
 To use such a database all the same, set `update.allow-expired-database-certificates = true` for `debar update`, or give `debar-compiler` `--allow-expired-database-certificates`. Both then name each such database every time they use it, `debar update` also when it finds nothing new, and the account lists them in `allowed_with_an_expired_certificate`. The exit status stays that of a success. The signature itself must verify either way.
 
-A database that comes without its `.sign` file is held by the older signature in its own header, which has no certificate and so no dates to judge. The same holds beside a `.sign` file of another form, empty or damaged before its first signature, or whose signatures are all for other functionality levels: Debar takes it as left out, without a message. A signature for its own level that Debar should be able to read and cannot, or a `.sign` file longer than 64 KiB, refuses the database, whatever the setting. Certificates are judged only then, never by a scan or when an image is opened, so an image in use goes on working after its databases' certificates expire.
+A database that comes without its `.sign` file is held by the older signature in its own header, which has no certificate and so no dates to judge. The same holds beside a `.sign` file of another form, empty or damaged before its first signature, or whose signatures are all for other functionality levels: Debar takes it as left out, without a message. A signature for its own level that Debar should be able to read and cannot, or a `.sign` file longer than 64 KiB, refuses the database, whatever the setting. So does one that holds more than 16 certificates or signers, more than 16 members in any other set, or more than 2,048 values in all; the publisher's hold 3 certificates, one signer and 272 values. If the databases in use hold a `.sign` file that is now refused for one of these reasons, the next `debar update` from a source that offers the same database replaces it, asking each mirror in turn. Until one gives it, updates are refused and the image in use stays; where the source lacks only that database, the refusal names the file: take one from a source that holds that database, such as a folder given with `--from`. Certificates are judged only then, never by a scan or when an image is opened, so an image in use goes on working after its databases' certificates expire.
 
 ## Switches
 
@@ -124,7 +124,7 @@ To do without a database on purpose, leave it out of the folder or mirror and na
 optional-databases = "bytecode"
 ```
 
-Several names are separated by commas. Any other name than those three, written so, refuses the settings, as does `none` beside a name. A database named there is still taken from the folder or mirror used if that offers it, but no further mirror is asked for it, and one the generation in use holds is kept, whether the source is a folder or a mirror. A held database that is not named may be absent from a folder, but a mirror that does not serve it is refused.
+Several names are separated by commas. Any other name than those three, written so, refuses the settings, as does `none` beside a name. A database named there is still taken from the folder or mirror used if that offers it, but no further mirror is asked for it, and one the generation in use holds is kept, whether the source is a folder or a mirror, unless its `.sign` file can no longer be read or is over the bounds above. A held database that is not named may be absent from a folder, but a mirror that does not serve it is refused.
 
 **Doing without `daily` needs `update.max-age` too.** The publisher signs `daily` every day or so and leaves `main` and `bytecode` as they are for months, so without `daily` every signed time in the set is older than the 3 days `update.max-age` allows, and the update is refused as too old. Set it to an age you accept, in minutes, such as `129600min` for 90 days, or to `unbounded`.
 
@@ -135,6 +135,12 @@ Several names are separated by commas. Any other name than those three, written 
 3. Restart every running scanner. One that holds the larger image refuses the smaller one, naming the missing database, and goes on scanning with the image it has until it is restarted.
 
 `debar update` always takes at least one of the publisher's databases. A file the publisher signed does not count as one of them when it lies in `update.own-databases`: put it in the folder or on the mirror the update takes from. For signatures of your own alone, use `debar-compiler --databases`, which asks for none.
+
+## Own databases that are gone
+
+The folder `update.own-databases` names must hold at least one database. When it is empty, or holds only files that are no database, such as notes, `debar update` is refused, naming the folder, and exits 1; the image in use stays. The files only your own signatures detect would otherwise scan clean because a volume was not mounted. When you have no databases of your own, leave the setting out.
+
+When only some of them are gone, the update warns, naming every database the generation in use held and the new one does not, publishes without them, and exits 2. It warns before the new image is in place, so an update killed before it could warn leaves the image it found. When the image was removed from `image.path`, or is replaced with `--replace-unaccounted-image`, the newest published generation in `update.directory` is compared with instead; if its copy of your databases cannot be read, the update says so, publishes and exits 2. An `update.directory` started anew holds nothing to compare with and brings no warning. Leaving the setting out is told in the same way. It is told once: the next update compares with the image just published. If you did not take the file out, put it back and run `debar update` again. A renamed file is named too, so keep a file's name when you change what it holds. A file that keeps its name but holds fewer signatures than before, or none, is taken without a warning. An update that publishes nothing, because it was refused or every mirror asked to be retried later, leaves the image in use with the databases it has.
 
 ## A folder with no signature
 
