@@ -1629,8 +1629,9 @@ fn text_of_json(value: &serde_json::Value) -> String {
 fn debar_settings_format_json_prints_every_setting_as_one_json_document() {
     const REQUIREMENT: &str =
         "debar settings --format json Prints Every Setting As One JSON Document";
-    let as_text = listed(&["--limits.file-size=10MiB"], &[]);
-    let values = settings_document(&["--format", "json", "--limits.file-size=10MiB"]);
+    const GIVEN: [&str; 2] = ["--limits.file-size=10MiB", "--spill.space=1GiB"];
+    let as_text = listed(&GIVEN, &[]);
+    let values = settings_document(&[["--format", "json"].as_slice(), GIVEN.as_slice()].concat());
     assert_eq!(values.len(), as_text.len(), "{REQUIREMENT}");
     for record in &values {
         let name = record["name"].as_str().unwrap();
