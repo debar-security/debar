@@ -1,7 +1,7 @@
 use std::fmt;
 
 use debar_clamav_update_rules::DatabaseAllowedOutOfDate;
-use debar_image::{LeftOutBecause, SignaturesLeftOut, SwitchedOffByALine};
+use debar_image::{LeftOutBecause, ProgramKind, SignaturesLeftOut, SwitchedOffByALine};
 
 use crate::indicator_documents::DocumentDamage;
 
@@ -131,6 +131,14 @@ impl Account {
     }
 
     #[must_use]
+    pub fn programs_not_obeyed(&self) -> Vec<&ProgramAccount> {
+        self.programs
+            .iter()
+            .filter(|program| program.readiness == ProgramReadiness::NotObeyed)
+            .collect()
+    }
+
+    #[must_use]
     pub fn uses_the_default_file_types(&self) -> bool {
         !self.default_file_types.is_empty()
     }
@@ -144,11 +152,39 @@ pub struct ProgramAccount {
     pub readiness: ProgramReadiness,
 }
 
+impl fmt::Display for ProgramAccount {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.identifier)?;
+        if self.container == self.identifier {
+            Ok(())
+        } else {
+            write!(formatter, " in {}", self.container)
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProgramReadiness {
     Runnable,
     NotYetRunnable(Vec<ProgramNeed>),
     Inert,
+    NeverRuns,
+    NotObeyed,
+}
+
+impl ProgramReadiness {
+    pub(crate) const fn whatever_it_needs(kind: ProgramKind) -> Option<Self> {
+        match kind {
+            ProgramKind::BeforeClassification => Some(Self::NeverRuns),
+            ProgramKind::Startup => Some(Self::NotObeyed),
+            ProgramKind::Logical
+            | ProgramKind::ExecutableUnpacker
+            | ProgramKind::Pdf
+            | ProgramKind::EveryExecutable
+            | ProgramKind::ElfUnpacker
+            | ProgramKind::MachOUnpacker => None,
+        }
+    }
 }
 
 pub use crate::program_lowering::ProgramNeed;

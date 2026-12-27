@@ -300,6 +300,17 @@ fn programs_report(programs: &[ProgramAccount], carrying_code: &[bool]) -> Value
     let inert = in_state(|readiness| *readiness == ProgramReadiness::Inert);
     let not_yet_runnable =
         in_state(|readiness| matches!(readiness, ProgramReadiness::NotYetRunnable(_)));
+    let never_runs = in_state(|readiness| *readiness == ProgramReadiness::NeverRuns);
+    let not_obeyed = in_state(|readiness| *readiness == ProgramReadiness::NotObeyed);
+    let left_alone = |program: &ProgramAccount, state: &str, kind: ProgramKind| {
+        json!({
+            "container": program.container,
+            "identifier": program.identifier,
+            "state": state,
+            "place": place_name(kind),
+            "code_in_image": code_in_image(program),
+        })
+    };
     let listed: Vec<Value> = programs
         .iter()
         .map(|program| match &program.readiness {
@@ -322,12 +333,18 @@ fn programs_report(programs: &[ProgramAccount], carrying_code: &[bool]) -> Value
                 "state": "inert",
                 "code_in_image": code_in_image(program),
             }),
+            ProgramReadiness::NeverRuns => {
+                left_alone(program, "never runs", ProgramKind::BeforeClassification)
+            }
+            ProgramReadiness::NotObeyed => left_alone(program, "not obeyed", ProgramKind::Startup),
         })
         .collect();
     json!({
         "runnable": runnable,
         "not_yet_runnable": not_yet_runnable,
         "inert": inert,
+        "never_runs": never_runs,
+        "not_obeyed": not_obeyed,
         "programs": listed,
     })
 }
@@ -357,7 +374,7 @@ const fn place_name(kind: ProgramKind) -> &'static str {
         ProgramKind::ExecutableUnpacker => "packed-windows-executable",
         ProgramKind::Pdf => "pdf",
         ProgramKind::EveryExecutable => "windows-executable",
-        ProgramKind::BeforeClassification => "every-file",
+        ProgramKind::BeforeClassification => "metadata",
         ProgramKind::ElfUnpacker => "elf",
         ProgramKind::MachOUnpacker => "mach-o",
         ProgramKind::Startup => "start-up",

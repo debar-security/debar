@@ -12,6 +12,7 @@ const COMPILER_PROGRAM: &str = "debar-compiler";
 const COMPILER_LINE_PREFIX: &str = "debar-compiler: ";
 const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
 const INDICATORS_LINE_PREFIX: &str = "debar-compiler: indicators: ";
+const WARNING_LINE_PREFIX: &str = "debar-compiler: warning: ";
 const OUTPUTS_LEFT_LINE_PREFIX: &str =
     "debar-compiler: its unfinished outputs are left for whoever ran it to remove: ";
 const CONFINEMENT_REFUSED: i32 = 3;
@@ -28,6 +29,7 @@ pub enum CompileConfinement {
 pub(crate) struct CompilerReport {
     pub(crate) confinement: CompileConfinement,
     pub(crate) indicators_not_read: Vec<String>,
+    pub(crate) warnings: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -163,7 +165,8 @@ fn judged(
             }
             confinement => Ok(CompilerReport {
                 confinement,
-                indicators_not_read: indicators_not_read_reported(&error_output),
+                indicators_not_read: lines_after(INDICATORS_LINE_PREFIX, &error_output),
+                warnings: lines_after(WARNING_LINE_PREFIX, &error_output),
             }),
         },
         HowItEnded::Exited(CONFINEMENT_REFUSED) if settings.confinement_required => {
@@ -184,10 +187,10 @@ fn judged(
     }
 }
 
-fn indicators_not_read_reported(error_output: &str) -> Vec<String> {
+fn lines_after(prefix: &str, error_output: &str) -> Vec<String> {
     error_output
         .lines()
-        .filter_map(|line| line.strip_prefix(INDICATORS_LINE_PREFIX))
+        .filter_map(|line| line.strip_prefix(prefix))
         .map(str::to_owned)
         .collect()
 }
@@ -315,9 +318,9 @@ mod tests {
     }
 
     #[test]
-    fn what_the_compiler_says_of_indicators_it_did_not_read_is_passed_on_in_its_words() {
+    fn what_the_compiler_warns_of_and_the_indicators_it_did_not_read_are_passed_on_in_its_words() {
         let said = format!(
-            "{}debar-compiler: own.txt is not read\ndebar-compiler: indicators: own.ioc line 4: a wrong end tag\ndebar-compiler: indicators: no hash of a file is read from b.ioc\n",
+            "{}debar-compiler: own.txt is not read\ndebar-compiler: indicators: own.ioc line 4: a wrong end tag\ndebar-compiler: indicators: no hash of a file is read from b.ioc\ndebar-compiler: warning: not obeyed: own.cbc\n",
             reporting(CONFINED)
         );
         assert_eq!(
@@ -328,6 +331,7 @@ mod tests {
                     "own.ioc line 4: a wrong end tag".to_owned(),
                     "no hash of a file is read from b.ioc".to_owned(),
                 ],
+                warnings: vec!["not obeyed: own.cbc".to_owned()],
             }
         );
     }

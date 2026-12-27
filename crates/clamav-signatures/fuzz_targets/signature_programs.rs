@@ -36,6 +36,8 @@ fn the_image_carries_what_the_account_proved(account: &Account, image: &[u8]) {
             assert!(matches!(
                 program.readiness,
                 ProgramReadiness::NotYetRunnable(_)
+                    | ProgramReadiness::NeverRuns
+                    | ProgramReadiness::NotObeyed
             ));
             continue;
         };

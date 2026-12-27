@@ -37,7 +37,10 @@ mod signature_program_text;
 mod loopback_certificates;
 use md5::{Digest as _, Md5};
 use sha2::Sha256;
-use signature_program_text::{A_CALL_NO_DEBAR_KNOWS, using_a_call_no_debar_knows};
+use signature_program_text::{
+    A_CALL_NO_DEBAR_KNOWS, METADATA_HOOK, START_UP, TRIGGERED, that_names,
+    that_turns_every_program_off, using_a_call_no_debar_knows,
+};
 
 const EICAR: &[u8] = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
 const OWN_OBJECT: &[u8] = b"an object only the operator's own signature names\n";
@@ -1254,6 +1257,125 @@ fn an_update_whose_publisher_signed_a_program_debar_cannot_run_yet_warns_names_i
         ),
         "{REQUIREMENT}: {scanned:?}"
     );
+}
+
+#[test]
+fn an_update_warns_of_each_start_up_program_it_does_not_obey_and_exits_0() {
+    const REQUIREMENT: &str =
+        "An Update Warns Of Each Start-Up Program It Does Not Obey And Exits 0";
+    const TEST_OBJECT: &[u8] =
+        b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
+    let (deployment, own, own_setting) =
+        deployment_with_own_databases("start-up-programs", Deployment::new, &SMALLEST_SIGNED_SET);
+    let start_up = that_turns_every_program_off(START_UP, "");
+    let on_metadata = that_turns_every_program_off(METADATA_HOOK, "");
+    fs::write(own.join("first.cbc"), &start_up).unwrap();
+    fs::write(
+        own.join("own.cud"),
+        unsigned_container(
+            "own",
+            1,
+            &[
+                ("second.cbc", start_up.as_bytes()),
+                ("metadata.cbc", on_metadata.as_bytes()),
+            ],
+            0,
+        ),
+    )
+    .unwrap();
+
+    let published = deployment.update(&[&own_setting]);
+
+    assert_eq!(
+        published.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {published:?}"
+    );
+    let warned = text(&published.stderr);
+    assert_eq!(
+        warned
+            .matches("debar: warning: not obeyed: first.cbc, second.cbc in own.cud;")
+            .count(),
+        1,
+        "{REQUIREMENT}: {warned}"
+    );
+    assert!(!warned.contains("metadata.cbc"), "{REQUIREMENT}: {warned}");
+    let scanned = text(&deployment.scan(TEST_OBJECT).stdout);
+    assert!(
+        scanned.contains("Eicar-Signature") && !scanned.contains("signatures_left_out"),
+        "{REQUIREMENT}: the publisher's program still names what it finds: {scanned}"
+    );
+
+    let kept = deployment.published();
+    let again = deployment.update(&[&own_setting]);
+    assert_eq!(again.status.code(), Some(0), "{REQUIREMENT}: {again:?}");
+    assert!(
+        text(&again.stdout).contains("nothing new"),
+        "{REQUIREMENT}: {again:?}"
+    );
+    assert_eq!(deployment.published(), kept, "{REQUIREMENT}");
+}
+
+#[test]
+fn an_update_takes_an_own_signature_program_whether_it_may_run_or_not() {
+    const REQUIREMENT: &str = "An Update Takes An Own Signature Program Whether It May Run Or Not";
+    const TRIGGER: &str = "Own.Program;Engine:51-255,Target:0;0;50524f4752414d";
+    let program = that_names(TRIGGERED, TRIGGER, "Own.Named");
+    let contained = unsigned_container("own", 1, &[("own.cbc", program.as_bytes())], 0);
+    for (form, file, contents) in [
+        ("file", "own.cbc", program.as_bytes()),
+        ("container", "own.cud", contained.as_slice()),
+    ] {
+        let (deployment, own, own_setting) = deployment_with_own_databases(
+            &format!("own-program-as-a-{form}"),
+            Deployment::new,
+            &SMALLEST_SIGNED_SET,
+        );
+        fs::write(own.join(file), contents).unwrap();
+        for allowed in [false, true] {
+            let setting = format!("--matching.unsigned-programs={allowed}");
+            let updated = deployment.update(&[&own_setting, &setting]);
+            assert_eq!(
+                updated.status.code(),
+                Some(0),
+                "{REQUIREMENT}: {form}: {allowed}: {updated:?}"
+            );
+            assert_eq!(
+                text(&updated.stdout).contains("nothing new"),
+                allowed,
+                "{REQUIREMENT}: {form}: the setting changes no image: {updated:?}"
+            );
+        }
+        let input = deployment.root.join("asked-for");
+        fs::write(&input, b"a PROGRAM is asked for\n").unwrap();
+        for (allowed, code, said) in [
+            (
+                false,
+                2,
+                r#""program":"own.cbc","setting":"matching.unsigned-programs""#,
+            ),
+            (true, DETECTED, "Own.Named"),
+        ] {
+            let scanned = Command::new(&release_binaries().unwrap().debar)
+                .env_clear()
+                .arg("scan")
+                .arg("--image")
+                .arg(&deployment.image_path)
+                .arg(format!("--matching.unsigned-programs={allowed}"))
+                .arg(&input)
+                .output()
+                .unwrap();
+            assert_eq!(
+                scanned.status.code(),
+                Some(code),
+                "{REQUIREMENT}: {form}: {allowed}: {scanned:?}"
+            );
+            assert!(
+                text(&scanned.stdout).contains(said),
+                "{REQUIREMENT}: {form}: {allowed}: {scanned:?}"
+            );
+        }
+    }
 }
 
 #[test]

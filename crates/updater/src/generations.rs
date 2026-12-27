@@ -536,6 +536,10 @@ impl FinishedGeneration {
         &self.compiled.report.indicators_not_read
     }
 
+    pub(crate) fn compiler_warnings(&self) -> &[String] {
+        &self.compiled.report.warnings
+    }
+
     pub(crate) fn signatures_left_out(&self) -> &[SignaturesLeftOut] {
         &self.compiled.checked.signatures_left_out
     }
