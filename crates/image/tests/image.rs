@@ -663,3 +663,36 @@ fn an_unwanted_hash_is_looked_up_among_the_malware_hashes_of_its_size() {
         ]
     );
 }
+
+#[test]
+fn an_unwanted_hash_is_looked_up_among_the_malware_hashes_of_its_purpose() {
+    for purpose in [
+        HashPurpose::WholeObjectDetection,
+        HashPurpose::ExecutableSectionDetection,
+    ] {
+        for size in [HashedSize::Exactly(5), HashedSize::Any] {
+            let mut builder = ImageBuilder::new();
+            let mut added = |category, digest| {
+                builder
+                    .add_hash_signature(&HashSignature {
+                        purpose,
+                        category,
+                        ..signature(size, digest, "Name")
+                    })
+                    .unwrap()
+            };
+            added(Category::PotentiallyUnwanted, md5(1));
+            added(Category::PotentiallyUnwanted, md5(1));
+            let malware = added(Category::Malware, md5(2));
+
+            let buckets = builder.hash_buckets_with_repeated_keys();
+
+            assert_eq!(buckets.len(), 1, "{purpose:?} {size:?}");
+            assert_eq!(
+                buckets[0].looked_up_beside.iter().collect::<Vec<_>>(),
+                [&malware],
+                "{purpose:?} {size:?}"
+            );
+        }
+    }
+}

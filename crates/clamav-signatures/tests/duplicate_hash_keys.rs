@@ -160,3 +160,31 @@ fn an_unwanted_hash_is_held_where_one_file_of_every_line_would_report_it() {
         }
     }
 }
+
+#[test]
+fn an_unwanted_hash_leaves_every_malware_hash_as_it_is_reported_without_it() {
+    let scenarios = include_str!("duplicate_hash_keys/scenarios.hdb");
+    let expected = include_str!("duplicate_hash_keys/expected.tsv");
+    let (alone, _) = image_of("a.hdb", scenarios);
+    let alone = Image::open(&alone).unwrap();
+    let unwanted = scenarios.lines().rev().step_by(3);
+    let unwanted: String = unwanted.flat_map(|line| [line, "\n"]).collect();
+    for files in [
+        [("a.hdb", scenarios), ("b.hdu", unwanted.as_str())],
+        [("a.hdu", unwanted.as_str()), ("b.hdb", scenarios)],
+    ] {
+        let (beside, _) = image_of_files(&files);
+        let beside = Image::open(&beside).unwrap();
+        for line in expected.lines() {
+            let [digest, size, _] = line.split('\t').collect::<Vec<_>>()[..] else {
+                panic!("{line:?} is not digest, size and name")
+            };
+            let size = size.parse().unwrap();
+            assert_eq!(
+                reported(&beside, digest, size),
+                reported(&alone, digest, size),
+                "{digest} at {size}"
+            );
+        }
+    }
+}
