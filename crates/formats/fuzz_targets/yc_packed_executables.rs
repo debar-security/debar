@@ -7,13 +7,13 @@ use std::sync::OnceLock;
 use cap::Cap;
 use debar_fuzz::{ObjectsWithinTheLimits, seen_alike_however_many_produced_bytes_are_held};
 use debar_image::{
-    ByteSet, Category, EngineFeature, Image, ImageBuilder, Indicator, KindDescription, MagicTable,
-    MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
-    Placement, RecognitionRank, SignatureGroup, TypingRules,
+    ByteSet, Category, EngineAlert, EngineFeature, Image, ImageBuilder, Indicator, KindDescription,
+    MagicTable, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
     DeepestLevel, ExtraContentLimits, Facts, FormatModules, Limits, Matching, ScanSettings,
-    ScanTime, scan_with_modules,
+    ScanTime, Verdict, scan_with_modules,
 };
 
 #[global_allocator]
@@ -24,6 +24,7 @@ const FILE_SIZE_STEP: u64 = 64 * 1024;
 const SCAN_SIZE_STEP: u64 = 256 * 1024;
 const SETTINGS_BYTES: usize = 5;
 const WINDOWS_MAGIC: &[u8] = b"MZ";
+const MARKER: &[u8] = b"DEBARYCMARKER";
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const IMAGE_BASE: u32 = 0x0040_0000;
@@ -40,6 +41,10 @@ const FIRST_LAYER_STEP: u32 = 8;
 const STUB_ADDRESS: u32 = 0x0040_218c;
 const LONGEST_BODY: usize = 0x4000;
 const DECODER_STEP: u64 = 1024;
+const FAR_PLACED: u8 = 0x40;
+const FAR_TEXT_BYTES: u32 = 0x3000;
+const FAR_PLACES: u32 = 24;
+const FIRST_LAYER_AT: u32 = 0xc6;
 
 fn exact(text: &[u8]) -> Pattern {
     Pattern {
@@ -114,15 +119,26 @@ fn compiled_image() -> &'static [u8] {
                 category: Category::Malware,
                 placement: Placement::Anywhere,
                 report_rank: 0,
-                pattern: &exact(b"DEBARYCMARKER"),
+                pattern: &exact(MARKER),
                 outcome: PatternOutcome::Detection {
                     name: "Test.Marker",
                     indicator: Indicator::Strong,
                 },
             })
             .unwrap();
+        builder
+            .name_engine_alert(
+                EngineAlert::UnpackingReadsPastTheFile,
+                "Test.PastTheFile",
+                Indicator::PotentiallyUnwanted,
+            )
+            .unwrap();
         builder.finish().unwrap()
     })
+}
+
+fn holds_the_marker(bytes: &[u8]) -> bool {
+    bytes.windows(MARKER.len()).any(|window| window == MARKER)
 }
 
 fn put(bytes: &mut [u8], at: usize, field: &[u8]) {
@@ -289,6 +305,61 @@ fn yc_packed(body: &[u8], shape: u8) -> Vec<u8> {
     file
 }
 
+struct FarPlaced {
+    file: Vec<u8>,
+    runs_past_the_last_position: bool,
+}
+
+fn far_placed(body: &[u8], shape: u8) -> FarPlaced {
+    let first_layer =
+        LEAST_FIRST_LAYER.saturating_add(u32::from(shape >> 2).saturating_mul(FIRST_LAYER_STEP));
+    let sectors = body.first().map_or(0, |byte| u32::from(*byte) % FAR_PLACES);
+    let place = 0u32.wrapping_sub(sectors.saturating_add(1).saturating_mul(0x200));
+    let first = body
+        .get(1..body.len().min(WINDOW_BYTES))
+        .unwrap_or_default();
+    let (entry, _) = stub(shape & 3, first_layer, first);
+    let mut file = headers(
+        TEXT_ADDRESS.saturating_add(ENTRY_OFFSET),
+        &[
+            [TEXT_ADDRESS, FAR_TEXT_BYTES, TEXT_AT, FAR_TEXT_BYTES],
+            [TEXT_ADDRESS, 0x1000, place, 0],
+        ],
+        file_offset(TEXT_AT.saturating_add(FAR_TEXT_BYTES)),
+    );
+    put(
+        &mut file,
+        file_offset(TEXT_AT.saturating_add(ENTRY_OFFSET)),
+        &entry,
+    );
+    let packer_at = match shape % 4 % 3 {
+        0 => place,
+        1 => place.wrapping_add(0x10),
+        _ => place.wrapping_sub(0x18),
+    };
+    FarPlaced {
+        file,
+        runs_past_the_last_position: packer_at
+            .checked_add(FIRST_LAYER_AT)
+            .is_some_and(|starts_at| starts_at.checked_add(first_layer).is_none()),
+    }
+}
+
+fn reported_as_running_past(image: &Image<'_>, file: &[u8]) -> bool {
+    let limits = Limits::default();
+    let report = scan_with_modules(
+        image,
+        &file,
+        &ScanSettings {
+            limits,
+            ..ScanSettings::default()
+        },
+        FormatModules::built_in(),
+        &mut ObjectsWithinTheLimits::of(&limits),
+    );
+    report.verdict == Verdict::PotentiallyUnwanted
+}
+
 fn wrapped(body: &[u8], shape: u8) -> Vec<u8> {
     let body = body.get(..LONGEST_BODY.min(body.len())).unwrap_or(body);
     yc_packed(body, shape)
@@ -314,7 +385,10 @@ fn fuzzed(input: &[u8]) {
         return;
     };
     let [flags, file_steps, scan_steps, shape, decoder_steps] = *chosen;
-    let object = if flags & 1 == 1 {
+    let far = (flags & FAR_PLACED != 0).then(|| far_placed(object, shape));
+    let object = if let Some(far) = &far {
+        far.file.clone()
+    } else if flags & 1 == 1 {
         wrapped(object, shape)
     } else {
         object.to_vec()
@@ -348,6 +422,14 @@ fn fuzzed(input: &[u8]) {
         ..ScanSettings::default()
     };
     let image = opened_image();
+    if let Some(far) = &far
+        && !holds_the_marker(&far.file)
+    {
+        assert_eq!(
+            reported_as_running_past(&image, &far.file),
+            far.runs_past_the_last_position
+        );
+    }
     let mut bounds = ObjectsWithinTheLimits::of(&limits);
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(

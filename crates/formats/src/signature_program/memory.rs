@@ -461,11 +461,11 @@ impl<'b> Memory<'b> {
         if region == self.numbering.globals {
             return Some(Place::Held(self.globals));
         }
-        if let Some(span) = self.frame_holding(region) {
-            return Some(Place::Held(span));
-        }
         if let Some(held) = self.buffer_numbered(region) {
             return Some(Place::Buffer(held));
+        }
+        if let Some(span) = self.frame_holding(region) {
+            return Some(Place::Held(span));
         }
         self.facts
             .iter()

@@ -240,6 +240,18 @@ It uses no files, network, environment or processes, and has no run-time code th
 One fault was found and reproduced: calling the macro with a single arm for 16 bits does not compile, because it expands to a form that no rule accepts. The result is a build error, not wrong code. The other forms tried (a single 64-bit arm, and a 16 or 32 arm followed by a 64 arm) build and pick the right arm.
 """
 
+[[audits.cpufeatures]]
+criteria = "safe-to-deploy"
+delta = "0.3.1 -> 0.3.2"
+notes = """
+The difference between the published crates was read: the build script, the manifest and every hunk of the library built for x86_64 and AArch64 (Linux and Apple). Tests, README and the LoongArch file were not read.
+There is a new build script: it runs the compiler named by RUSTC with --print target-features and writes one macro file into its output directory. Powers used: that process and that write. Dependencies are unchanged.
+Unsafe code stays limited to cpuid, xgetbv, getauxval and the platform queries. No scanned data reaches it.
+On AArch64 Linux every capability bit of a feature is now required where any one of them sufficed; "sha3" needs SHA1, SHA2, SHA3, SHA512, FP and ASIMD. On Apple a missing sysctl key now answers false instead of panicking.
+On x86_64 "vaes" now needs VAES, AES, AVX2 and YMM state instead of VAES and ZMM state, so processors with VAES and no AVX-512 now take the VAES-256 path of aes. Of the other features the locked crates ask for, none is lost on a processor that has its usual companions (SSE2; for the AVX ones also SSE3, SSSE3, SSE4.1, SSE4.2 and AVX; for AVX-512F also FMA, F16C and AVX2).
+The AArch64 code was not compiled or run.
+"""
+
 [[audits.crc32fast]]
 criteria = "safe-to-deploy"
 version = "1.5.5"
@@ -804,6 +816,18 @@ Parsing stops at 128 levels of nesting unless the unbounded_depth feature is use
 Assigning through an index on a Value of the wrong type or past the end panics, and the json! macro unwraps. Serialising a sequence reserves the length its type reports.
 """
 
+[[audits.serde_json]]
+criteria = "safe-to-deploy"
+delta = "1.0.154 -> 1.0.157"
+notes = """
+The whole difference between the published crates was read, including the build script, the new tests and the lock file. Unchanged code was not read again and relies on the audit of 1.0.154.
+The build script now also writes two small source files into its output directory, with the patch version in a module name; it runs nothing. Powers used: that writing by the build script, and nothing beyond it.
+No unsafe code is added. Display of a Value now collects short writes in a 128-byte buffer before the unchecked UTF-8 conversion; only whole writes go into it, and the copy is bounded.
+A boolean map key that is not true or false is no longer read from its second byte, which could make an error message that was not UTF-8. Skipping a value loses a branch that could not be reached.
+The raw-value feature now validates what it wraps and refuses nesting; the arbitrary_precision feature converts fewer numbers to floats. Both were read; neither is enabled here, nor is unbounded_depth.
+Serialisation is otherwise unchanged, and hostile input gains no way to panic or to use more stack or memory.
+"""
+
 [[audits.serde_spanned]]
 criteria = "safe-to-deploy"
 delta = "1.1.1 -> 1.1.3"
@@ -832,7 +856,7 @@ version = "0.11.1"
 notes = """
 All code built for x86_64 and aarch64 was read (lib, consts, block_api, both dispatch files, the software backends in both forms, x86 SHA, AVX2 and the two AArch64 backends). The LoongArch, RISC-V and WebAssembly backends, tests, benches and README were not read, apart from the README's backend section. There is no build script, and it uses no files, network, environment or processes itself; cpufeatures asks the processor or the kernel which instructions exist.
 The unsafe code is the choice of backend, vector loads and stores inside fixed blocks and arrays, casts between word and vector arrays of equal size, and reads of the round constants at indices the macros fix below 64 or 80. Hardware backends are entered only after a feature check.
-On aarch64 Linux the check for the SHA-512 backend accepts either the SHA3 or the SHA512 capability bit, although the backend needs both. This was accepted on the understanding, from memory, that the architecture requires the two together.
+The check for the AArch64 SHA-512 backend on Linux is cpufeatures' "sha3", which from cpufeatures 0.3.2 requires both the SHA3 and the SHA512 capability bit, as the backend does.
 SHA-224, SHA-256, SHA-384 and SHA-512 matched a separate implementation for every length from 0 to 700 bytes, in pieces of several sizes, with the x86 SHA and AVX2 backends and with both software forms. The unrolled software form also ran under Miri with strict provenance without an error. The AArch64 backends were read but not run.
 The block count uses plain arithmetic, 64 bits for SHA-256 and 128 for SHA-512. After 2^61 bytes of SHA-256 input, or from a serialised state with an invented count, it panics when overflow checks are on and wraps when they are off. Hashing a file cannot reach this. The crate does not allocate.
 Some build options are faulty but safe, among them: sha2_512_backend="soft" is ignored, and sha2_512_backend="x86-avx2" does not compile. The default selection and sha2_backend="soft" work.

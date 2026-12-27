@@ -8,6 +8,7 @@ use crate::authenticode_signing::{
     CODE_SIGNING, DIGITAL_SIGNATURE, INTERMEDIATE_KEY, KEY_CERTIFICATE_SIGNING, LEAF_KEY, ROOT_KEY,
     Signing, basic_constraints, extended_key_usage, key_usage, signed_certificate,
 };
+use crate::result_schema::result_line;
 use crate::signed_executable::{
     Certificate, SHA1_WITH_RSA, SignedData, executable_signed_by, name_contents,
     unsigned_executable,
@@ -107,7 +108,7 @@ impl RootTrustedExecutable {
             .split(|byte| *byte == b'\n')
             .next()
             .unwrap_or_default();
-        Ok(serde_json::from_slice(first_line)?)
+        result_line(first_line)
     }
 }
 
