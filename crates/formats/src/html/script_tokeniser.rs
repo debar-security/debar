@@ -308,7 +308,9 @@ impl Tokeniser {
             self.reading = Reading::BetweenTokens;
             return at;
         }
-        self.reading = Reading::Number { float };
+        self.reading = Reading::Number {
+            float: float && end < text.len(),
+        };
         at
     }
 
@@ -495,6 +497,8 @@ mod tests {
             texts(&[b"abc", b"def 12", b"34 "]),
             ["name abcdef", "integer 1234"]
         );
+        assert_eq!(texts(&[b"0.", b"9 "]), ["integer 0"]);
+        assert_eq!(texts(&[b"0", b".9 "]), ["float 0.9"]);
     }
 
     #[test]

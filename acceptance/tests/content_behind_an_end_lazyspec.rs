@@ -36,7 +36,8 @@ const QUIET: Marks = [
     b"FIFTHMARK",
 ];
 const FILE_TYPES: &str = "daily.ftm";
-const FORMATS_THAT_TELL_THEIR_END: [&str; 10] = [
+const FORMATS_THAT_TELL_THEIR_END: [&str; 11] = [
+    "encoded_scripts",
     "zip",
     "rar",
     "seven_zip",

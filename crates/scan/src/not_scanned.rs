@@ -566,6 +566,7 @@ mod tests {
             .into_iter()
             .filter(|kind| !is_opened(*kind) && !is_found_inside_an_opened_format(*kind))
             .chain(named_by_their_marks)
+            .filter(|kind| !is_opened(*kind))
             .filter_map(kind_left_unopened)
             .map(|unopened| unopened.what);
         let volumes = FileSystemVolume::ALL.into_iter().map(volume_left_unopened);

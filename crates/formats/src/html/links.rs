@@ -55,7 +55,7 @@ pub fn links_in(
     while chunks.normalise_a_chunk(Reread::Yes)? {
         let events = chunks.link_events();
         let chunk = chunks.text_of_the_chunk();
-        collected.read(events, chunk);
+        collected.read(events, chunk, chunks.text_read_from());
         for view in View::ALL {
             chunks.output(view).let_go_of(Ready::Every);
         }
@@ -89,11 +89,11 @@ struct Anchor {
 }
 
 impl LinkCollector {
-    fn read(&mut self, events: Vec<LinkEvent>, chunk: &[u8]) {
+    fn read(&mut self, events: Vec<LinkEvent>, chunk: &[u8], from: usize) {
         if let Some(anchor) = &mut self.anchor
             && anchor.text_from.is_some()
         {
-            anchor.text_from = Some(0);
+            anchor.text_from = Some(from);
         }
         for event in events {
             match event {

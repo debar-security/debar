@@ -7,21 +7,15 @@ use crate::context::{CharacterReferences, ContentBeingScanned};
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::links::LinkEvent;
 use crate::html::output::{Output, Ready};
-use crate::html::page_normaliser::{PageNormaliser, ScriptEdges, View, is_whitespace};
+use crate::html::page_normaliser::{ByteGiven, PageNormaliser, ScriptEdges, View, is_whitespace};
 use crate::html::script_normaliser::{FinishedScript, Script, ScriptBounds, ScriptEnd};
 use crate::html::script_writer::Written;
+pub use crate::html::text_in_chunks::Reread;
+use crate::html::text_in_chunks::TextInChunks;
 use crate::html::view_work::{MostToWrite, UnpackingBound, UnpackingSoFar, ViewWork};
 use crate::object::Object;
 
-const LONGEST_CHUNK: usize = 8191;
-const FEWEST_BYTES_READ_TO_FILL_A_CHUNK: usize = 512;
 const SCRIPTS_WRITTEN_IN_ONE_CHUNK: usize = 64 * 1024;
-
-#[derive(Clone, Copy)]
-pub enum Reread {
-    No,
-    Yes,
-}
 
 #[derive(Clone, Copy)]
 pub enum ScriptsOfThePage {
@@ -34,9 +28,11 @@ pub enum ScriptsOfThePage {
 
 pub struct PageInChunks<'o> {
     page: Object<'o>,
-    next_chunk_at: u64,
-    raw: Vec<u8>,
+    chunks: TextInChunks,
     chunk: Vec<u8>,
+    text_read_from: usize,
+    whitespace_it_starts_with: usize,
+    goes_on_in_the_chunk_from: Option<usize>,
     style_text: Vec<u8>,
     normaliser: PageNormaliser,
     open_script: Option<OpenScript>,
@@ -154,9 +150,11 @@ impl<'o> PageInChunks<'o> {
     fn charged_to(work: ViewWork, page: Object<'o>, reading: PageReading) -> Self {
         Self {
             page,
-            next_chunk_at: 0,
-            raw: Vec::new(),
+            chunks: TextInChunks::from(0),
             chunk: Vec::new(),
+            text_read_from: 0,
+            whitespace_it_starts_with: 0,
+            goes_on_in_the_chunk_from: None,
             style_text: Vec::new(),
             normaliser: PageNormaliser::new(reading.references, reading.content, &work),
             open_script: None,
@@ -194,14 +192,14 @@ impl<'o> PageInChunks<'o> {
             let without_scripts =
                 PageReading::passing_over_scripts(reading.references, reading.content);
             return Self {
-                next_chunk_at: place.next_chunk_at,
+                chunks: TextInChunks::from(place.next_chunk_at),
                 normaliser: place.normaliser.charged_to(&work),
                 ..Self::charged_to(work, page, without_scripts)
             };
         };
         let work = ViewWork::unpacking_on(page.work(), unpacking, scripts.unpacking);
         Self {
-            next_chunk_at: place.next_chunk_at,
+            chunks: TextInChunks::from(place.next_chunk_at),
             normaliser: place.normaliser.charged_to(&work),
             scripts: scripts.output.charged_to(&work),
             script_it_resumed_in: scripts
@@ -212,7 +210,7 @@ impl<'o> PageInChunks<'o> {
     }
 
     pub fn place(&mut self) -> Option<ChunkPlace> {
-        if !self.being_written.is_empty() {
+        if !self.being_written.is_empty() || self.goes_on_in_the_chunk_from.is_some() {
             return None;
         }
         let scripts = if self.open_script.is_some() {
@@ -229,7 +227,7 @@ impl<'o> PageInChunks<'o> {
             })
         };
         Some(ChunkPlace {
-            next_chunk_at: self.next_chunk_at,
+            next_chunk_at: self.chunks.next_at(),
             normaliser: self.normaliser.clone(),
             scripts,
         })
@@ -246,7 +244,7 @@ impl<'o> PageInChunks<'o> {
     }
 
     pub const fn next_chunk_at(&self) -> u64 {
-        self.next_chunk_at
+        self.chunks.next_at()
     }
 
     pub fn bytes_a_place_holds(&self) -> u64 {
@@ -267,7 +265,7 @@ impl<'o> PageInChunks<'o> {
         as_offset(
             self.normaliser
                 .bytes_held()
-                .saturating_add(self.raw.capacity())
+                .saturating_add(self.chunks.bytes_held())
                 .saturating_add(self.chunk.capacity())
                 .saturating_add(self.style_text.capacity()),
         )
@@ -309,6 +307,10 @@ impl<'o> PageInChunks<'o> {
         &self.chunk
     }
 
+    pub const fn text_read_from(&self) -> usize {
+        self.text_read_from
+    }
+
     pub fn output(&mut self, view: View) -> &mut Output {
         match self.normaliser.output(view) {
             Some(output) => output,
@@ -343,6 +345,7 @@ impl<'o> PageInChunks<'o> {
 
     pub const fn a_script_was_left_out_for_its_memory(&self) -> bool {
         self.a_script_was_left_out_for_its_memory
+            || self.normaliser.left_out_arguments_for_their_memory()
     }
 
     pub fn unpacking_was_stopped(&self) -> bool {
@@ -358,7 +361,7 @@ impl<'o> PageInChunks<'o> {
     }
 
     pub fn left_to_read(&self) -> u64 {
-        self.page.length().saturating_sub(self.next_chunk_at)
+        self.page.length().saturating_sub(self.chunks.next_at())
     }
 
     pub fn is_finished(&self) -> bool {
@@ -390,11 +393,19 @@ impl<'o> PageInChunks<'o> {
         if let ScriptResumedIn::Ended(_) = self.script_it_resumed_in {
             self.script_it_resumed_in = ScriptResumedIn::None;
         }
-        if !self.read_a_chunk(reread)? {
-            self.chunk.clear();
-            self.normaliser.finish();
-            self.finish_the_open_script();
-            self.read_to_the_end = true;
+        let goes_on_from = self.goes_on_in_the_chunk_from.take();
+        self.text_read_from = goes_on_from.unwrap_or(0);
+        if goes_on_from.is_some() {
+            let read_again = self.chunk.len().saturating_sub(self.text_read_from);
+            self.work.take(PageStep::PageByteRead, read_again);
+            self.normaliser.go_on_in_the_chunk();
+        } else if self
+            .chunks
+            .read_the_next_into(&mut self.chunk, &self.page, reread, &self.work)?
+        {
+            self.normaliser.start_a_chunk();
+        } else {
+            self.finish_where_the_page_is_read_to();
             return Ok(true);
         }
         let mut script_text_from = self
@@ -405,51 +416,94 @@ impl<'o> PageInChunks<'o> {
         let leading_whitespace = self
             .chunk
             .iter()
+            .skip(self.text_read_from)
             .take_while(|&&byte| is_whitespace(byte))
             .count();
-        let mut at = leading_whitespace;
+        if goes_on_from.is_none() {
+            self.whitespace_it_starts_with = leading_whitespace;
+        }
+        let mut at = self.text_read_from.saturating_add(leading_whitespace);
         let mut stepped = 0usize;
-        self.normaliser.start_a_chunk();
         while let Some(&byte) = self.chunk.get(at) {
+            if self.normaliser.reads_an_encoded_script() && byte != b'\r' {
+                let read_from = at;
+                at = self
+                    .normaliser
+                    .read_an_encoded_script_in(&mut self.chunk, at);
+                let edges = self.normaliser.take_script_edges();
+                self.follow_script_edges(edges, read_from, &mut script_text_from);
+                continue;
+            }
             let rest = self.chunk.get(at..).unwrap_or_default();
             let plain_text = self.normaliser.normalise_plain_text(rest);
             if plain_text > 0 {
                 let edges = self.normaliser.take_script_edges();
                 self.follow_script_edges(edges, at, &mut script_text_from);
+                self.keep_line_ends_as_spaces_if_read_again(at, plain_text);
                 at = at.saturating_add(plain_text);
                 continue;
             }
             stepped = stepped.saturating_add(1);
-            if self.normaliser.reads_data_uri_bytes_as_they_are() {
-                self.normaliser.normalise_byte_at(byte, at);
+            let given = if self.normaliser.reads_data_uri_bytes_as_they_are() {
+                self.normaliser.normalise_byte_at(byte, at)
             } else {
                 match byte {
-                    b'\r' => {}
-                    b'\n' => self.normaliser.normalise_byte_at(b' ', at),
+                    b'\r' => ByteGiven::Consumed,
+                    b'\n' => {
+                        self.keep_line_ends_as_spaces_if_read_again(at, 1);
+                        self.normaliser.normalise_byte_at(b' ', at)
+                    }
                     _ => self.normaliser.normalise_byte_at(byte, at),
                 }
-            }
+            };
             let edges = self.normaliser.take_script_edges();
             self.follow_script_edges(edges, at, &mut script_text_from);
             if self.normaliser.stopped_at_a_style_end() {
-                self.keep_the_style_text(leading_whitespace);
-                self.normaliser.finish();
-                self.finish_the_open_script();
-                self.read_to_the_end = true;
+                self.keep_the_style_text();
+                self.finish_where_the_page_is_read_to();
                 return Ok(true);
             }
-            at = at.saturating_add(1);
+            if given == ByteGiven::Consumed {
+                at = at.saturating_add(1);
+            }
         }
         self.work.take(PageStep::PageByteStepped, stepped);
-        self.normaliser.end_a_chunk(self.chunk.len());
-        self.keep_the_style_text(leading_whitespace);
-        if let (Some(from), Some(open)) = (script_text_from, self.open_script.as_mut()) {
-            open.script.read(self.chunk.get(from..).unwrap_or_default());
-        }
+        self.end_the_chunk(script_text_from);
         Ok(true)
     }
 
-    fn keep_the_style_text(&mut self, leading_whitespace: usize) {
+    fn end_the_chunk(&mut self, script_text_from: Option<usize>) {
+        self.goes_on_in_the_chunk_from = self.normaliser.end_a_chunk(self.chunk.len());
+        self.keep_the_style_text();
+        if let (Some(from), Some(open)) = (script_text_from, self.open_script.as_mut()) {
+            open.script.read(self.chunk.get(from..).unwrap_or_default());
+        }
+        if let (Some(_), Some(open)) = (self.goes_on_in_the_chunk_from, self.open_script.as_mut()) {
+            open.text_started = true;
+        }
+        if self.normaliser.stopped_at_a_style_end() {
+            self.finish_where_the_page_is_read_to();
+        }
+    }
+
+    fn finish_where_the_page_is_read_to(&mut self) {
+        self.normaliser.finish();
+        self.finish_the_open_script();
+        self.read_to_the_end = true;
+    }
+
+    fn keep_line_ends_as_spaces_if_read_again(&mut self, at: usize, bytes: usize) {
+        if !self.normaliser.reads_the_chunk_again() {
+            return;
+        }
+        for byte in self.chunk.iter_mut().skip(at).take(bytes) {
+            if *byte == b'\n' {
+                *byte = b' ';
+            }
+        }
+    }
+
+    fn keep_the_style_text(&mut self) {
         for span in self.normaliser.style_spans() {
             for (at, &byte) in self
                 .chunk
@@ -458,7 +512,7 @@ impl<'o> PageInChunks<'o> {
                 .take(span.end)
                 .skip(span.start)
             {
-                let read = if byte == b'\n' && at >= leading_whitespace {
+                let read = if byte == b'\n' && at >= self.whitespace_it_starts_with {
                     b' '
                 } else {
                     byte
@@ -627,78 +681,6 @@ impl<'o> PageInChunks<'o> {
         {
             open.script.most_held = bounds.most_held;
         }
-    }
-
-    fn read_a_chunk(&mut self, reread: Reread) -> Result<bool, InputError> {
-        let at = self.next_chunk_at;
-        let left = self.page.length().saturating_sub(at);
-        if left == 0 {
-            return Ok(false);
-        }
-        self.chunk.clear();
-        let mut read_to = at;
-        let mut read_at_once = 0usize;
-        while self.chunk.len() < LONGEST_CHUNK && read_to < self.page.length() {
-            let wanted = LONGEST_CHUNK.saturating_sub(self.chunk.len());
-            read_at_once = read_at_once.saturating_mul(2).clamp(wanted, LONGEST_CHUNK);
-            if read_to > at {
-                read_at_once = read_at_once.max(FEWEST_BYTES_READ_TO_FILL_A_CHUNK);
-            }
-            let take = usize::try_from(self.page.length().saturating_sub(read_to))
-                .unwrap_or(usize::MAX)
-                .min(read_at_once);
-            self.raw.resize(take, 0);
-            match reread {
-                Reread::No => self.page.read_at(read_to, &mut self.raw)?,
-                Reread::Yes => self.page.read_again_at(read_to, &mut self.raw)?,
-            }
-            self.work.take(PageStep::PageRead, 1);
-            self.work.take(PageStep::PageByteRead, take);
-            read_to = read_to.saturating_add(as_offset(self.fill_the_chunk()));
-        }
-        let cut_off = if read_to < self.page.length() {
-            let mut next = [0u8; 1];
-            self.work.take(PageStep::PageRead, 1);
-            self.page.read_again_at(read_to, &mut next)?;
-            if next.iter().any(|&byte| is_whitespace(byte)) {
-                0
-            } else {
-                self.cut_back_to_the_last_whitespace()
-            }
-        } else {
-            0
-        };
-        self.next_chunk_at = read_to.saturating_sub(as_offset(cut_off));
-        Ok(true)
-    }
-
-    fn fill_the_chunk(&mut self) -> usize {
-        for (index, &byte) in self.raw.iter().enumerate() {
-            if self.chunk.len() >= LONGEST_CHUNK {
-                return index;
-            }
-            if byte != 0 {
-                self.chunk.push(byte);
-            }
-        }
-        self.raw.len()
-    }
-
-    fn cut_back_to_the_last_whitespace(&mut self) -> usize {
-        let last_whitespace = self
-            .chunk
-            .iter()
-            .enumerate()
-            .skip(1)
-            .rev()
-            .find(|(_, byte)| is_whitespace(**byte))
-            .map(|(index, _)| index);
-        let Some(kept) = last_whitespace.map(|index| index.saturating_add(1)) else {
-            return 0;
-        };
-        let cut_off = self.chunk.len().saturating_sub(kept);
-        self.chunk.truncate(kept);
-        cut_off
     }
 }
 

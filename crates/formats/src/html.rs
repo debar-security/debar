@@ -1,5 +1,6 @@
 mod data_uri_files;
 mod data_uris;
+mod encoded_scripts_of_a_page;
 mod entities;
 mod growing;
 mod kept_text;
@@ -23,7 +24,8 @@ mod script_tokens;
 mod script_writer;
 mod style_images;
 mod style_text;
-mod view_work;
+pub(crate) mod text_in_chunks;
+pub(crate) mod view_work;
 
 use std::rc::Rc;
 
@@ -1706,6 +1708,106 @@ Content-transfer-encoding: base64\n\nQUJD"
                 b"From html-normalise\nContent-type: a b\n\nc\"".to_vec(),
             ]
         );
+    }
+
+    #[test]
+    fn an_encoded_script_is_decoded_behind_what_stands_before_it_in_its_tag() {
+        assert_views(&[
+            (
+                b"<html><script language=\"VBScript.Encode\">Dim X\n #@~^EgAAAA==.!xcrb@!4@*r#p@#@&WQMAAA==^#~@</script><i>I</i></html>",
+                b"<html><script language=\"vbscript.encode\"><script language=\"vbscript\">dim x  run(\"a<b>\");</script><i>i</i></html>",
+                b" i ",
+                b"<script>dim x run(\"a<b>\");</script>",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_piece_that_holds_an_encoded_script_is_read_as_it_stands_and_again_from_its_mark() {
+        assert_views(&[
+            (
+                b"<html><%@ language=jscript.encode %>#@~^EgAAAA==.!xcrb@!4@*r#p@#@&WQMAAA==^#~@<script>#@~^EgAAAA==.!xcrb@!4@*r#p@#@&WQMAAA==^#~@</script></html>",
+                b"<html><%@ language=jscript.encode %>//~^egaaaa==.!xcrb@!4@*r#p@#@&wqmaaa==^#~@<script>#@~^egaaaa==.!xcrb@!4@*r#p@#@&wqmaaa==^#~@</script></html>run(\"a<b>\"); <script>#@~^egaaaa==.!xcrb@!4@*r#p@#@&wqmaaa==^#~@</script></html>",
+                b" //~^egaaaa==.!xcrb@!4@*r#p@#@ ==^#~@ run(\"a \"); ",
+                b"<script>~^egaaaa==.!xcrb!4*r p&wqmaaa==^~</script>\n<script>~^egaaaa==.!xcrb!4*r p&wqmaaa==^~</script>",
+            ),
+            (
+                b"<html><%@ language=jscript.encode %><b>t</b>#@~^EgAAAA==.!xcrb@!4@*r#p@#@&WQMAAA==^#~@<script>v=1;</script><script language=x>",
+                b"<html><%@ language=jscript.encode %><b>t</b>//~^egaaaa==.!xcrb@!4@*r#p@#@&wqmaaa==^#~@<script>v=1;</script><script language=x>run(\"a<b>\"); <script>v=1;</script><script language=x>",
+                b" t //~^egaaaa==.!xcrb@!4@*r#p@#@ ==^#~@ run(\"a \"); ",
+                b"<script>v=1;</script>\n<script>v=1;</script>",
+            ),
+            (
+                b"<html><%@ language=jscript.encode %>\n#@~^EgAAAA==.!xcrb@!\n4@*r#p@#@&WQMAAA==^#~@\nT</html>",
+                b"<html><%@ language=jscript.encode %>//~^egaaaa==.!xcrb@! 4@*r#p@#@&wqmaaa==^#~@ t</html>run(\"a<2b>o`x o+gebw~:$)b\xff]<swm_:>",
+                b" //~^egaaaa==.!xcrb@! 4@*r#p@#@ ==^#~@ t run(\"a o`x o+gebw~:$)b\x00] ",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn what_an_encoded_script_cuts_off_is_kept_for_what_comes_next() {
+        assert_views(&[
+            (
+                b"<html><%@ language=jscript.encode %>x<% &eac#@~^EgAAAA==.!xcrb@!4@*r#p@#@&WQMAAA==^#~@ &ute; y &amp; z</html>",
+                b"<html><%@ language=jscript.encode %>x<% &eac//~^egaaaa==.!xcrb@!4@*r#p@#@&wqmaaa==^#~@ &ute; y &amp; z</html>run(\"a<b>\"); &ute; y & z</html>",
+                b" x run(\"a \"); y z ",
+                b"",
+            ),
+            (
+                b"<html><%@ language=jscript.encode %><a href=\"one\" #@~^EgAAAA==.!xcrb@!4@*r#p@#@&WQMAAA==^#~@ <a href=\"two\">t</a> <img src=x></html>",
+                b"<html><%@ language=jscript.encode %><a href=\"one\" //~^egaaaa==.!xcrb@!4@*r#p@#@&wqmaaa==^#~@ <a href=\"two\">t</a><img src=x></html>run(\"a<b>\"); <a href=\"two\">t</a><img src=x></html>",
+                b" one t x run(\"a \"); two t x ",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_style_left_behind_a_piece_shortened_by_decoding_ends_the_page() {
+        assert_views(&[
+            (
+                b"<html><%@ language=jscript.encode %>#@~^EgAAAA==.!xcrb@!4@*r#p@#@&WQMAAA==^#~@<b>t</b><style>a{b:c}",
+                b"<html><%@ language=jscript.encode %>//~^egaaaa==.!xcrb@!4@*r#p@#@&wqmaaa==^#~@<b>t</b><style>a{b:c}run(\"a<b>\");<b>t</b><style>a{b:c}",
+                b" //~^egaaaa==.!xcrb@!4@*r#p@#@ ==^#~@ t ",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn arguments_cut_off_by_encoded_scripts_are_held_within_a_bound_and_named_past_it() {
+        let named_and_held = |pieces: usize| {
+            let piece = [
+                b"<x".as_slice(),
+                &b" a=1".repeat(900),
+                b" #@~^AAAAAA==AAAAAA==^#~@\n",
+            ]
+            .concat();
+            let page = [
+                b"<html><%@ language=jscript.encode %>".as_slice(),
+                &piece.repeat(pieces),
+            ]
+            .concat();
+            let mut chunks = in_chunks(Object::held(page, WorkMeter::unlimited()));
+            let mut most_held = 0;
+            while chunks.normalise_a_chunk(Reread::No).unwrap() {
+                for view in View::ALL {
+                    chunks.output(view).let_go_of(Ready::Every);
+                }
+                most_held = most_held.max(chunks.bytes_a_place_holds());
+            }
+            (chunks.a_script_was_left_out_for_its_memory(), most_held)
+        };
+
+        let (few_named, _) = named_and_held(2);
+        let (many_named, many_held) = named_and_held(60);
+        let (_, twice_as_many_held) = named_and_held(120);
+
+        assert!(!few_named);
+        assert!(many_named);
+        assert!(twice_as_many_held < many_held + many_held / 8);
     }
 
     #[test]

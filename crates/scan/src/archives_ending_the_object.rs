@@ -29,7 +29,7 @@ struct PlacesFound {
 pub(crate) struct EndingArchiveSearch {
     proved: Cell<bool>,
     cut_short: RefCell<Option<Result<Limit, ScanFailure>>>,
-    kinds_left_unopened: RefCell<Vec<ObjectKind>>,
+    first_of_each_kind_left_unopened: RefCell<Vec<MarkLeftUnopened>>,
     places_of_uuencoded_data: RefCell<Option<PlacesFound>>,
 }
 
@@ -53,13 +53,12 @@ impl EndingArchiveSearch {
     }
 
     pub(crate) fn marks_left_unopened(&self) -> Vec<MarkLeftUnopened> {
-        let of_a_kind = self.kinds_left_unopened.take().into_iter();
+        let of_a_kind = self.first_of_each_kind_left_unopened.take().into_iter();
         let at_a_place = self
             .places_of_uuencoded_data
             .take()
             .map_or_else(Vec::new, |places| places.at);
         of_a_kind
-            .map(|kind| MarkLeftUnopened { kind, at: None })
             .chain(at_a_place.into_iter().map(|at| MarkLeftUnopened {
                 kind: ObjectKind::UuencodedDataInAText,
                 at: Some(at),
@@ -82,12 +81,20 @@ impl EndingArchiveSearch {
         {
             places.at.push(at);
         } else {
-            self.kinds_left_unopened.borrow_mut().push(kind);
+            self.first_of_each_kind_left_unopened
+                .borrow_mut()
+                .push(MarkLeftUnopened {
+                    kind,
+                    at: (kind != ObjectKind::UuencodedDataInAText).then_some(at),
+                });
         }
     }
 
     fn is_named(&self, kind: ObjectKind) -> bool {
-        self.kinds_left_unopened.borrow().contains(&kind)
+        self.first_of_each_kind_left_unopened
+            .borrow()
+            .iter()
+            .any(|mark| mark.kind == kind)
     }
 
     fn failed(&self) -> bool {
@@ -194,12 +201,28 @@ impl MarkNaming {
     }
 }
 
-pub(crate) fn holds_encoded_data(kind: ObjectKind) -> bool {
+fn holds_encoded_data(kind: ObjectKind) -> bool {
     kind == ObjectKind::Uuencoded || KINDS_OF_PLAIN_TEXT.contains(&kind)
+}
+
+pub(crate) fn holds_encoded_scripts(kind: ObjectKind) -> bool {
+    holds_encoded_data(kind)
+        || matches!(
+            kind,
+            ObjectKind::Html
+                | ObjectKind::HtmlUtf16
+                | ObjectKind::Script
+                | ObjectKind::XmlDataPackage
+                | ObjectKind::XmlWord
+                | ObjectKind::XmlSpreadsheet
+                | ObjectKind::XmlHangul
+                | ObjectKind::BinaryData
+        )
 }
 
 pub(crate) struct MarksNamedIn<'o> {
     may_be_a_volume: bool,
+    holds_encoded_data: bool,
     text: Option<EncodedDataInAText<'o>>,
 }
 
@@ -207,14 +230,19 @@ impl<'o> MarksNamedIn<'o> {
     pub(crate) fn an_object(kind: ObjectKind, text: Option<Object<'o>>) -> Self {
         Self {
             may_be_a_volume: matches!(kind, ObjectKind::BinaryData | ObjectKind::MasterBootRecord),
+            holds_encoded_data: holds_encoded_data(kind),
             text: text.map(EncodedDataInAText::new),
         }
     }
 
     fn shows(&mut self, mark: MarkNaming, at: u64) -> Result<bool, InputError> {
         match (mark, &mut self.text) {
-            (MarkNaming::EncodedData(encoded), Some(text)) => text.starts_at(encoded, at),
-            (MarkNaming::EncodedData(_), None) => Ok(false),
+            (MarkNaming::EncodedData(encoded), Some(text))
+                if encoded == EncodedText::Script || self.holds_encoded_data =>
+            {
+                text.starts_at(encoded, at)
+            }
+            (MarkNaming::EncodedData(_), _) => Ok(false),
             (MarkNaming::AVolume, _) => Ok(self.may_be_a_volume),
         }
     }

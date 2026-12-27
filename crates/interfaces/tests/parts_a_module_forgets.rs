@@ -30,6 +30,9 @@ mod cpio_archive;
 #[path = "../../../acceptance/tests/builders/egg_archive.rs"]
 #[allow(dead_code)]
 mod egg_archive;
+#[path = "../../../acceptance/src/encoded_script.rs"]
+#[allow(dead_code)]
+mod encoded_script;
 #[path = "../../../acceptance/src/hangul3_document.rs"]
 #[allow(dead_code)]
 mod hangul3_document;
@@ -123,7 +126,7 @@ use bzip2_files::bzip2_file;
 use cpio_archive::{Variant, cpio_archive};
 use debar_formats::{
     ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, AfterTheEntry, BINHEX_FILES,
-    CABINET_ARCHIVES, CPIO_ARCHIVES, ContainerEntry, EGG_ARCHIVES, FormatModule,
+    CABINET_ARCHIVES, CPIO_ARCHIVES, ContainerEntry, EGG_ARCHIVES, ENCODED_SCRIPTS, FormatModule,
     HANGUL_3_DOCUMENTS, HANGUL_XML_DOCUMENTS, HeaderCheck, INSTALL_SHIELD_PACKAGES, LHA_ARCHIVES,
     ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, ONENOTE_SECTIONS, Object, PartSource,
     RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SYMBIAN_PACKAGES, SZDD_FILES, Stage, TAR_ARCHIVES,
@@ -131,6 +134,7 @@ use debar_formats::{
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
+use encoded_script::encoded_script;
 use hangul_document::{COMPRESSED, document_information, header, raw_deflate};
 use hangul3_document::{
     Hangul3Document, LINK_MACRO_BYTES, OLE2_BLOCK, PRESENTATION_BLOCK, PREVIEW_PICTURE_BLOCK,
@@ -299,6 +303,17 @@ fn a_stream_a_module_forgets_is_named_whichever_it_is() {
     for document in document_and_one_whose_small_sector_stream_runs_on_into_a_large_stream() {
         each_part_forgotten_is_named(&OLE2_DOCUMENTS, &document, LENGTHS.len());
     }
+}
+
+#[test]
+fn a_script_of_an_encoded_script_file_a_module_forgets_is_named_whichever_it_is() {
+    let file = [
+        encoded_script(&text(0, 900)),
+        b"\r\n".to_vec(),
+        encoded_script(&text(1, 20_000)),
+    ]
+    .concat();
+    each_part_forgotten_is_named(&ENCODED_SCRIPTS, &file, 3);
 }
 
 #[test]

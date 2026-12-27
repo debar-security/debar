@@ -88,6 +88,7 @@ use acceptance::binhex::{BinHexFile, LineEnd};
 use acceptance::cabinet::{
     Compression as CabCompression, File as CabFile, Folder as CabFolder, cabinet,
 };
+use acceptance::encoded_script::encoded_script;
 use acceptance::help_file::HelpFile;
 use acceptance::hfs_plus_volume::{
     File as HfsPlusFile, HfsPlusVolume, Packed, Value, chunks_between_offsets,
@@ -1056,6 +1057,28 @@ fn mail_attachments() {
     );
 }
 
+fn encoded_scripts() {
+    let block = encoded_script(C_SOURCE);
+    out("encoded_script", "encoded_script.jse", &block);
+    out(
+        "encoded_script",
+        "encoded_scripts_in_a_script.js",
+        &[b"// ".as_slice(), &block, b"\r\nx = 1;\r\n", &block].concat(),
+    );
+    out(
+        "encoded_script",
+        "active_server_page_with_encoded_scripts.asp",
+        &[
+            b"<html><%@ language=jscript.encode %><% ".as_slice(),
+            &block,
+            b" %><p>text</p><% ",
+            &block,
+            b" %></html>",
+        ]
+        .concat(),
+    );
+}
+
 fn binhex() {
     let file = BinHexFile::holding(TEXT, CSV);
     out("binhex", "two_forks.hqx", &file.bytes());
@@ -1104,6 +1127,7 @@ fn symbian() {
 
 fn main() {
     binhex();
+    encoded_scripts();
     symbian();
     mail_attachments();
     install_shield();
