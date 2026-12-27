@@ -1,4 +1,4 @@
-use debar_matching::{ExecutableLayout, ExecutableSection};
+use debar_matching::{ExecutableLayout, ExecutableSection, PlacesMarked};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::header_fields::{ByteOrder, HeaderFields, low_32_bits};
@@ -92,7 +92,7 @@ pub fn layout(object: &dyn ObjectBytes) -> Result<Option<ExecutableLayout>, Inpu
                 length: section.length,
             })
             .collect(),
-        version_information: Vec::new(),
+        version_information: PlacesMarked::default(),
     }))
 }
 

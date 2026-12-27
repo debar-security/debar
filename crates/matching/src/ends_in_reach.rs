@@ -48,6 +48,10 @@ pub struct EndsAdded {
 }
 
 impl EndsInReach {
+    pub fn earliest_held(&self) -> Option<u64> {
+        self.at(0).map(|ends| ends.start)
+    }
+
     pub fn held(&self) -> u64 {
         u64::try_from(self.count()).unwrap_or(u64::MAX)
     }

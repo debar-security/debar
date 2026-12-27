@@ -52,7 +52,7 @@ const FORMATS_THAT_TELL_THEIR_END: [&str; 12] = [
     "ole2",
     "hangul",
 ];
-const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 17] = [
+const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 19] = [
     "autoit-ea06",
     "binhex",
     "hangul",
@@ -63,6 +63,8 @@ const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 17] = [
     "nsis",
     "nsis-solid-bzip2",
     "nsis-solid-lzma",
+    "ole2 with a VBA project read through its cache",
+    "ole2 with a Word 6 document of macros",
     "ole2-under-the-default-password",
     "solid-egg",
     "symbian-Later-Compressed",

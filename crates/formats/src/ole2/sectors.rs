@@ -136,6 +136,17 @@ impl<'o> Sectors<'o> {
         }
     }
 
+    pub fn read_again_by(&self, work: WorkMeter, memory: &BoundedMemory) -> Self {
+        Self {
+            mini_stream_start: self.mini_stream_start.clone(),
+            ..Self::new(
+                self.document.clone().read_again_and_metered_by(work),
+                self.geometry.clone(),
+                memory,
+            )
+        }
+    }
+
     pub fn read_beyond_the_reference(
         &self,
         work: WorkMeter,

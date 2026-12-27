@@ -1,5 +1,7 @@
 use std::io;
 
+use super::confinement::QuestionsRefused;
+
 const LOAD_WORD_AT: u16 = 0x20;
 const JUMP_IF_EQUAL: u16 = 0x15;
 const JUMP_IF_AT_LEAST: u16 = 0x35;
@@ -254,6 +256,50 @@ impl SystemCallFilter {
             .map(|number| u32::try_from(*number).ok())
             .collect::<Option<Vec<_>>>()?;
         Self::on_this_machine(|architecture| refusing(architecture, &hidden, Target::NotExisting))
+    }
+
+    pub(super) fn refusing_questions_to_a_filesystem(refused: QuestionsRefused) -> Option<Self> {
+        let statx = u32::try_from(libc::SYS_statx).ok()?;
+        match refused {
+            QuestionsRefused::ThoseThatMayWait => {
+                Self::refusing_to_wait_for_a_filesystem_s_answer()
+            }
+            QuestionsRefused::StatxAsNotExisting => Self::on_this_machine(|architecture| {
+                refusing(architecture, &[statx], Target::NotExisting)
+            }),
+            QuestionsRefused::StatxAsNotPermitted => Self::on_this_machine(|architecture| {
+                refusing(architecture, &[statx], Target::Refuse)
+            }),
+        }
+    }
+
+    fn refusing_to_wait_for_a_filesystem_s_answer() -> Option<Self> {
+        let answering = [libc::SYS_fstat, libc::SYS_newfstatat]
+            .iter()
+            .map(|number| u32::try_from(*number).ok())
+            .collect::<Option<Vec<_>>>()?;
+        let answering_unless_told_not_to_wait = u32::try_from(libc::SYS_statx).ok()?;
+        let not_waiting = u32::try_from(libc::AT_STATX_DONT_SYNC).ok()?;
+        Self::on_this_machine(|architecture| {
+            let mut program = Program::checking_the_architecture(architecture);
+            for number in answering {
+                program.jump_to(JUMP_IF_EQUAL, number, Target::Refuse, Branch::IfTrue);
+            }
+            program.jump_to(
+                JUMP_IF_EQUAL,
+                answering_unless_told_not_to_wait,
+                Target::Allow,
+                Branch::IfFalse,
+            );
+            program.push(load(THIRD_ARGUMENT_LOW_WORD_OFFSET));
+            program.jump_to(
+                JUMP_IF_ANY_BIT,
+                not_waiting,
+                Target::Refuse,
+                Branch::IfFalse,
+            );
+            program.ending_with_the_verdicts(Checks::default())
+        })
     }
 
     fn on_this_machine(
@@ -1132,6 +1178,39 @@ mod tests {
                 verdict(&program, architecture.audit_code, making_a_directory),
                 ALLOW
             );
+        }
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn the_filter_against_waiting_for_a_filesystem_lets_only_what_does_not_wait_ask() {
+        let architecture = THIS_ARCHITECTURE.unwrap();
+        let program =
+            installed(&SystemCallFilter::refusing_to_wait_for_a_filesystem_s_answer().unwrap());
+        let asking = |call: libc::c_long, flags: libc::c_int| {
+            verdict_with(
+                &program,
+                architecture.audit_code,
+                u32::try_from(call).unwrap(),
+                [0, 0, u32::try_from(flags).unwrap()],
+            )
+        };
+        for (call, flags, expected) in [
+            (libc::SYS_fstat, 0, REFUSE_AS_NOT_PERMITTED),
+            (libc::SYS_newfstatat, 0, REFUSE_AS_NOT_PERMITTED),
+            (
+                libc::SYS_statx,
+                libc::AT_EMPTY_PATH,
+                REFUSE_AS_NOT_PERMITTED,
+            ),
+            (
+                libc::SYS_statx,
+                libc::AT_EMPTY_PATH | libc::AT_STATX_DONT_SYNC,
+                ALLOW,
+            ),
+            (libc::SYS_openat, 0, ALLOW),
+        ] {
+            assert_eq!(asking(call, flags), expected, "{call}: {flags:#x}");
         }
     }
 

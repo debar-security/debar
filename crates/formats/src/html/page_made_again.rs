@@ -344,6 +344,7 @@ mod tests {
             references: CharacterReferences::NamedAndNumeric,
             content: ContentBeingScanned::Required,
             scripts: ScriptsOfThePage::Normalised { bounds, unpacking },
+            _room_lent_to_scripts: None,
             script_tags: ScriptTagMemory::the_same_each_time_within(&unbounded()),
         }
     }
