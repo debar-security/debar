@@ -144,10 +144,30 @@ impl EntryForm {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstLayer {
+    InTheFile,
+    RunsPastTheLastPosition,
+    StartsPastTheLastPosition,
+}
+
+impl FirstLayer {
+    const fn placed(packer_at: u32, bytes: u32) -> Self {
+        match packer_at.checked_add(FIRST_LAYER_AT) {
+            None => Self::StartsPastTheLastPosition,
+            Some(starts_at) if starts_at.checked_add(bytes).is_none() => {
+                Self::RunsPastTheLastPosition
+            }
+            Some(_) => Self::InTheFile,
+        }
+    }
+}
+
 pub struct Recognised {
     pub packer: PackingSection,
     pub packer_at: u32,
     pub first_layer_bytes: u32,
+    pub first_layer: FirstLayer,
     pub second_decryptor_at: u32,
 }
 
@@ -192,6 +212,7 @@ pub fn recognised(
         packer,
         packer_at,
         first_layer_bytes,
+        first_layer: FirstLayer::placed(packer_at, first_layer_bytes),
         second_decryptor_at: form.second_decryptor_at,
     }))
 }

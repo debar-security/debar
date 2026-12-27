@@ -33,8 +33,7 @@ const READ_AT_ONCE: u64 = 4096;
 const FILE_HEADER_BYTES: u64 = 12;
 const CHUNK_HEADER_BYTES: u64 = 8;
 const GROUP_HEADER_BYTES: u64 = 12;
-const GROUP_NAME_BYTES: usize = 4;
-const BYTES_LOOKED_AT: usize = 12;
+const BYTES_LOOKED_AT: usize = 8;
 const MOST_GROUPS_IN_A_ROW: u32 = 999;
 const CURSOR_HEADER_BYTES: u32 = 36;
 const UNITS_FOR_A_CHUNK: u64 = 2;
@@ -45,7 +44,7 @@ impl FormatModule for RiffFiles {
     }
 
     fn stage(&self) -> Stage {
-        Stage::AfterOwnBytes
+        Stage::BeforeOwnBytes
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
@@ -143,7 +142,7 @@ fn holds_a_cursor_header_of_another_size(object: Object<'_>) -> Result<bool, Inp
         if file.as_much_as_is_held(at).len() < BYTES_LOOKED_AT {
             file.refill(at)?;
         }
-        let Some((header, behind)) = file.as_much_as_is_held(at).split_first_chunk() else {
+        let Some(header) = file.as_much_as_is_held(at).first_chunk() else {
             return Ok(false);
         };
         let [tag @ .., a, b, c, d]: [u8; 8] = *header;
@@ -153,7 +152,7 @@ fn holds_a_cursor_header_of_another_size(object: Object<'_>) -> Result<bool, Inp
             b"RIFF" | b"RIFX" => return Ok(false),
             b"LIST" | b"PROP" | b"FORM" | b"CAT " => {
                 groups_in_a_row = groups_in_a_row.saturating_add(1);
-                if behind.len() < GROUP_NAME_BYTES || groups_in_a_row > MOST_GROUPS_IN_A_ROW {
+                if groups_in_a_row > MOST_GROUPS_IN_A_ROW {
                     return Ok(false);
                 }
                 at = at.saturating_add(GROUP_HEADER_BYTES);

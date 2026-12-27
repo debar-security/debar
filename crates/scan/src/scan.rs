@@ -6541,6 +6541,7 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
         Fact::ObfuscatedNames => Some(EngineAlert::ObfuscatedNames),
         Fact::MarksOf(infector) => Some(infection_by(infector)),
         Fact::CursorHeaderOfAnotherSize => Some(EngineAlert::CursorHeaderOfAnotherSize),
+        Fact::UnpackingReadsPastTheFile => Some(EngineAlert::UnpackingReadsPastTheFile),
         Fact::Macros(_)
         | Fact::Script(_)
         | Fact::ExecutableContent

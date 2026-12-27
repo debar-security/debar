@@ -499,6 +499,7 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         | Fact::ObfuscatedNames
         | Fact::MarksOf(_)
         | Fact::CursorHeaderOfAnotherSize
+        | Fact::UnpackingReadsPastTheFile
         | Fact::BrokenStructure { .. }
         | Fact::BrokenUnlessOpenedAs { .. } => None,
     }

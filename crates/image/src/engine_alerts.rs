@@ -26,6 +26,7 @@ pub enum EngineAlert {
     InfectedByMagistrBDamaged,
     InfectedByPolipos,
     CursorHeaderOfAnotherSize,
+    UnpackingReadsPastTheFile,
 }
 
 impl EngineAlert {
@@ -52,6 +53,7 @@ impl EngineAlert {
             Self::InfectedByMagistrBDamaged => 19,
             Self::InfectedByPolipos => 20,
             Self::CursorHeaderOfAnotherSize => 21,
+            Self::UnpackingReadsPastTheFile => 22,
         }
     }
 }

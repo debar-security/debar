@@ -73,6 +73,8 @@ A line of a `.cfg` file turns parts of a scan on or off, for every database in t
 | `executable-parite-check`, `executable-kriz-check`, `executable-magistr-check`, `executable-polipos-check` | does not look for the marks of that file infector in Windows executables | nothing: only the line at the compile |
 | `other-riff` | does not check the headers of animated cursors | nothing: only the line at the compile |
 
+One alert Debar makes by itself has no switch, as in the scanner the format was written for: `Heuristics.BoundsCheck`, for a yC-packed executable whose unpacking would read past the last position a file can have. It is potentially unwanted, and is made whatever the lines above turn off, but for `unpack-yc`, without which such an executable is not unpacked at all.
+
 Four more change how something is matched, not how much: turning off `DOCUMENT` bit `0x10` matches a page's own bytes beside its views, `PHISHING` bit `0x2` leaves named character references as written, `PCRE` bit `0x2` drops the options of regular expressions, and `PCRE` bit `0x4` counts one match of each at most.
 
 A `.sdb` file with a signature that loads acts on pages as turning off `DOCUMENT` bit `0x10` does: every signature in the folder is then matched against a page's own bytes too, comments and capitals included. It also has a page that starts late in a long text matched as normalised text. The account names no switch for it, since no line of a `.cfg` file turned one.

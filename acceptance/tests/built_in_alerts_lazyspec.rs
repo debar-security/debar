@@ -6,7 +6,11 @@
 )]
 
 #[path = "builders/marked_executables.rs"]
+#[allow(dead_code)]
 mod marked_executables;
+#[path = "builders/yc_packed.rs"]
+#[allow(dead_code)]
+mod yc_packed;
 
 use std::path::Path;
 
@@ -18,11 +22,13 @@ use acceptance::{
 use marked_executables::{
     KRIZ, MAGISTR_A, MAGISTR_A_DAMAGED, MAGISTR_B, MAGISTR_B_DAMAGED, Marked, PARITE, POLIPOS,
     all_of_them, kriz, magistr_a, magistr_a_damaged, magistr_b, magistr_b_damaged, parite, polipos,
-    polipos_called_from,
+    polipos_called_from, with_a_packing_section_placed_at,
 };
 use serde_json::{Value, json};
+use yc_packed::{Form, first_decryptor, stub};
 
 const CURSOR: &str = "Heuristics.Exploit.W32.MS05-002";
+const PAST_THE_LAST_POSITION: &str = "Heuristics.BoundsCheck";
 const STRONG: &str = "Test.Plain.UNOFFICIAL";
 const STRONGLY_DETECTED: &[u8] = b"a text holding PLAINMARK and more";
 const LITTLE_WORK: &str = "--limits.scan-work=1ms";
@@ -302,6 +308,81 @@ fn an_animated_cursor_whose_header_is_not_of_its_one_size_is_reported() {
         json!([{ "name": STRONG }]),
         "{REQUIREMENT}"
     );
+    let also_strong = Order::Little.cursor(&[
+        &Order::Little.header_of(40),
+        &Order::Little.chunk(*b"junk", STRONGLY_DETECTED.len(), STRONGLY_DETECTED),
+    ]);
+    for (settings, name) in [
+        (&[][..], STRONG),
+        (&["--matching.heuristic-precedence=true"], CURSOR),
+    ] {
+        assert_eq!(
+            databases.native(settings, &also_strong)["detections"],
+            json!([{ "name": name }]),
+            "{REQUIREMENT}: {settings:?}"
+        );
+    }
+}
+
+const FIRST_LAYER_AT: u32 = 0xc6;
+const FIRST_LAYER_BYTES: u32 = 0xb97;
+
+fn with_its_first_layer_ending(past_four_gibibytes: u32) -> Marked {
+    let place = past_four_gibibytes.wrapping_sub(FIRST_LAYER_AT + FIRST_LAYER_BYTES);
+    let stub = stub(Form::One, FIRST_LAYER_BYTES, &first_decryptor(), 0x40_218c);
+    with_a_packing_section_placed_at(place, 0, &stub)
+}
+
+#[test]
+fn a_yc_packed_executable_whose_first_layer_runs_past_the_last_position_a_file_can_have_is_reported()
+ {
+    const REQUIREMENT: &str = "A yC-Packed Executable Whose First Layer Runs Past The Last Position A File Can Have Is Reported As Heuristics.BoundsCheck";
+    let reported = json!([{ "name": PAST_THE_LAST_POSITION }]);
+    let nothing = json!([]);
+    let databases = Databases::with("past-the-last-position", None);
+    for (past, detections, damaged) in [
+        (u32::MAX, &nothing, false),
+        (0, &reported, true),
+        (FIRST_LAYER_BYTES - 1, &reported, true),
+        (FIRST_LAYER_BYTES, &nothing, true),
+    ] {
+        let result = databases.native(&[], &with_its_first_layer_ending(past).bytes());
+        assert_eq!(&result["detections"], detections, "{REQUIREMENT}: {past}");
+        assert_eq!(
+            result["findings"].to_string().contains("damaged-structure"),
+            damaged,
+            "{REQUIREMENT}: {past}: {result}"
+        );
+    }
+    let packed = with_its_first_layer_ending(0).bytes();
+    let short = with_its_first_layer_ending(0x600);
+    for (length, alerts) in [(0x600, &[PAST_THE_LAST_POSITION][..]), (0x5ff, &[])] {
+        assert_eq!(
+            databases.alerts(&short.clone().cut_to(length).bytes()),
+            alerts,
+            "{REQUIREMENT}: {length:#x} bytes"
+        );
+    }
+    let archive = zip_archive(&[
+        Member::deflated("packed.exe", &packed),
+        Member::stored("plain", STRONGLY_DETECTED),
+    ]);
+    assert_eq!(
+        databases.native(&[], &archive)["detections"],
+        json!([{ "name": STRONG }]),
+        "{REQUIREMENT}"
+    );
+    for (named, lines, alerts) in [
+        (
+            "every-other",
+            "PE:0xfff70\nOTHER:0x7fbb\n",
+            &[PAST_THE_LAST_POSITION][..],
+        ),
+        ("yc", "PE:0xffb7f\n", &[]),
+    ] {
+        let databases = Databases::with(&format!("past-the-last-position-{named}"), Some(lines));
+        assert_eq!(databases.alerts(&packed), alerts, "{REQUIREMENT}: {lines}");
+    }
 }
 
 #[test]

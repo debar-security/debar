@@ -1,6 +1,6 @@
 use debar_image::{BuildError, EngineAlert, ImageBuilder, Indicator};
 
-const ENGINE_ALERT_NAMES: [(EngineAlert, &str); 21] = [
+const ENGINE_ALERT_NAMES: [(EngineAlert, &str); 22] = [
     (
         EngineAlert::ScanSizeLimitExceeded,
         "Heuristics.Limits.Exceeded.MaxScanSize",
@@ -69,6 +69,10 @@ const ENGINE_ALERT_NAMES: [(EngineAlert, &str); 21] = [
     (
         EngineAlert::CursorHeaderOfAnotherSize,
         "Heuristics.Exploit.W32.MS05-002",
+    ),
+    (
+        EngineAlert::UnpackingReadsPastTheFile,
+        "Heuristics.BoundsCheck",
     ),
 ];
 

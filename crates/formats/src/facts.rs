@@ -22,6 +22,7 @@ pub enum Fact {
     ObfuscatedNames,
     MarksOf(FileInfector),
     CursorHeaderOfAnotherSize,
+    UnpackingReadsPastTheFile,
     BrokenStructure {
         at: u64,
     },
