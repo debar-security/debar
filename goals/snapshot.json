@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T04:08:48Z",
+ "generatedAt": "2026-12-27T04:31:28Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -510,7 +510,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -901,9 +901,9 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 12,
+    "open": 14,
     "closed14d": 13,
-    "active": 8,
+    "active": 9,
     "waiting": 0
    },
    "measurement": null,
@@ -1031,6 +1031,16 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 1151,
+     "title": "Read .ioc documents in EBCDIC, ISO-2022 and UTF-7",
+     "url": "https://github.com/debar-security/debar/issues/1151",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 18,
@@ -1204,6 +1214,18 @@
      "number": 1109,
      "title": "Detect files by the hashes of OpenIOC documents",
      "url": "https://github.com/debar-security/debar/pull/1109",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1152,
+     "title": "Read .ioc documents in EBCDIC, ISO-2022 and UTF-7",
+     "url": "https://github.com/debar-security/debar/pull/1152",
      "draft": true,
      "conflicts": false,
      "gates": {
@@ -2588,9 +2610,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "34623abfa6b825a17df0ea4743c55fcecee3b90f",
-     "committedAt": "2026-12-27T01:47:45Z",
-     "commitsBehindMain": 0,
+     "sha": "30b76d12d9b6bbaaf043d8eee6d6dfa7a5a7881f",
+     "committedAt": "2026-12-27T00:55:40Z",
+     "commitsBehindMain": 1,
      "mainHead": "34623abfa6b825a17df0ea4743c55fcecee3b90f"
     },
     "checks": {
