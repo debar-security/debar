@@ -21,6 +21,9 @@ const MEMORY_BOUND_BYTES: usize = 16 * 1024 * 1024;
 const MOST_SECTIONS: usize = 65_535;
 const HEADER_READ_ALLOWANCE: u64 = 64 * 1024;
 const DECODED_BYTES_PER_WORK_UNIT: u64 = 256;
+const UNITS_A_BYTE_OF_A_PROGRAM_COSTS_READ_ONCE: u64 = 16;
+const BYTES_THAT_RAISE_WHAT_EACH_COSTS_BY_A_UNIT: u64 = 512;
+const LONGEST_RESOURCE: u64 = 64 * 1024;
 const RESOURCES_AT: usize = 0x400;
 const RESOURCES_POINTER: u32 = 0x400;
 const RESOURCES_ADDRESS: u32 = 0x2000;
@@ -186,6 +189,12 @@ fn set_memory_limit(bytes: usize) {
     ALLOCATOR.set_limit(bytes).unwrap();
 }
 
+fn most_units_a_byte_of_a_program_costs(length: u64) -> u64 {
+    let read_again_from_every_resource =
+        length.min(LONGEST_RESOURCE) / BYTES_THAT_RAISE_WHAT_EACH_COSTS_BY_A_UNIT;
+    UNITS_A_BYTE_OF_A_PROGRAM_COSTS_READ_ONCE.saturating_add(read_again_from_every_resource)
+}
+
 fn fuzzed(input: &[u8]) {
     let Some((chosen, rest)) = input.split_first() else {
         return;
@@ -216,8 +225,16 @@ fn fuzzed(input: &[u8]) {
                 .saturating_mul(2)
                 .saturating_add(HEADER_READ_ALLOWANCE)
     );
+    let most_units_a_byte = if kind == ObjectKind::WindowsExecutable {
+        most_units_a_byte_of_a_program_costs(length)
+    } else {
+        1
+    };
     assert!(
-        work.spent() <= length.saturating_add(HEADER_READ_ALLOWANCE / DECODED_BYTES_PER_WORK_UNIT)
+        work.spent()
+            <= length
+                .saturating_mul(most_units_a_byte)
+                .saturating_add(HEADER_READ_ALLOWANCE / DECODED_BYTES_PER_WORK_UNIT)
     );
     if kind == ObjectKind::WindowsExecutable {
         hashed_sections_stay_inside(object);
