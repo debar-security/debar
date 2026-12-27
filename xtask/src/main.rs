@@ -141,6 +141,7 @@ const WITHOUT_WHAT_NO_TEST_READS: [(&str, &str); 2] =
 const UPDATER: &str = "debar-updater";
 const RELEASE_DIRECTORY: &str = "target/release";
 const EXAMPLES: &str = "examples";
+const FOLDER_CARGO_GIVES_TESTS: &str = "target/tmp";
 const WHAT_NEXTEST_RAN: &str = "target/nextest/default/junit.xml";
 const TESTS_OF_THE_SHARE: &str = "target/tests-of-the-share";
 const RELEASE_ARCHIVE: &str = "release-archive";
@@ -457,6 +458,8 @@ fn run_tests_built_before(root: &Path, shard: Shard) -> Result<(), Failure> {
         .to_str()
         .ok_or_else(|| Failure(format!("{} is not UTF-8", root.display())))?;
     let target = format!("{here}/target");
+    std::fs::create_dir_all(root.join(FOLDER_CARGO_GIVES_TESTS))?;
+    run_command(root, "cargo", &["fetch", "--locked"])?;
     run_command(
         root,
         "tar",

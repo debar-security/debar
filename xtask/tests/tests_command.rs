@@ -228,15 +228,17 @@ fn what_one_machine_builds_another_runs_and_builds_nothing() {
     let programs = root.join("target/built/programs");
     let root = root.display();
     let runs = runner.cargo_runs();
-    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert_eq!(runs.len(), 3, "{runs:?}");
+    assert_eq!(runs[0], "fetch --locked");
+    assert!(runner.root.join("target/tmp").is_dir());
     assert_eq!(
-        runs[0],
+        runs[1],
         format!(
             "nextest list --message-format json --archive-file target/built/tests.tar.zst --extract-to {root} --extract-overwrite"
         )
     );
     assert!(
-        runs[1].starts_with(&format!(
+        runs[2].starts_with(&format!(
             "nextest run --binaries-metadata target/nextest/binaries-metadata.json \
              --cargo-metadata target/nextest/cargo-metadata.json --workspace-remap {root} \
              --target-dir-remap {root}/target --tool-config-file "
