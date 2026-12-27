@@ -1,4 +1,4 @@
-use debar_formats::executable_layout;
+use debar_formats::{RoomForVersionInformation, executable_layout};
 use debar_image::Image;
 use debar_matching::{
     AdmitsBeyondTheReference, ByteWork, DigestNeed, DigestsInProgress, MatchedGroups,
@@ -40,6 +40,7 @@ pub(crate) fn match_own_bytes(
     digests: DigestsWhileRead,
     matched_before: &MatchedGroups,
     admits_beyond_the_reference: Option<Box<AdmitsBeyondTheReference<'_>>>,
+    room_for_version_information: &mut RoomForVersionInformation,
     work: &mut WorkMeter,
 ) -> Result<OwnBytesEnd, ScanFailure> {
     let kind = request.selection.kind();
@@ -48,7 +49,15 @@ pub(crate) fn match_own_bytes(
         image,
         request,
         ObjectSource::Read(bytes),
-        |version_information| executable_layout(kind, bytes, &layout_work, version_information),
+        |version_information| {
+            executable_layout(
+                kind,
+                bytes,
+                &layout_work,
+                version_information,
+                room_for_version_information,
+            )
+        },
         matched_before,
         work,
     )?;

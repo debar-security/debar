@@ -5,7 +5,7 @@ use std::alloc::System;
 use std::cell::Cell;
 
 use cap::Cap;
-use debar_formats::{
+use debar_formats::{BoundedMemory, RoomForVersionInformation, 
     ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, Fact, FormatModule,
     INSTALLER_PAYLOADS, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room,
     WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
@@ -178,7 +178,7 @@ fn layout_of(
     object: &CountedReads<'_>,
     work: &WorkMeter,
 ) -> Option<ExecutableLayout> {
-    executable_layout(kind, object, work, VersionInformationNeed::Wanted).unwrap()
+    executable_layout(kind, object, work, VersionInformationNeed::Wanted, &mut RoomForVersionInformation::within(&BoundedMemory::default())).unwrap()
 }
 
 #[expect(clippy::unwrap_used)]

@@ -1,9 +1,13 @@
-use debar_matching::{ExecutableLayout, ExecutableSection, VersionInformationNeed, WorkMeter};
+use debar_matching::{
+    ExecutableLayout, ExecutableSection, PlacesMarked, VersionInformationNeed, WorkMeter,
+};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::address_index::{AddressIndex, MappedSection};
 use crate::executable_layout::header_fields::{ByteOrder, HeaderFields};
-use crate::executable_layout::version_information::{AddressMap, ResourceDirectory, string_keys};
+use crate::executable_layout::version_information::{
+    AddressMap, ResourceDirectory, RoomForVersionInformation, string_keys,
+};
 use crate::little_endian::read_within;
 use crate::signature_program::{ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts};
 
@@ -103,16 +107,17 @@ pub fn layout(
     object: &dyn ObjectBytes,
     work: &WorkMeter,
     version_information: VersionInformationNeed,
+    room: &mut RoomForVersionInformation,
 ) -> Result<Option<ExecutableLayout>, InputError> {
     let Some(parsed) = parsed(object, SectionsBeyondTheEnd::KeptEmpty)? else {
         return Ok(None);
     };
     let version_information = match (version_information, &parsed.headers.resource_directory) {
         (VersionInformationNeed::Wanted, Some(resources)) => {
-            string_keys(object, resources, &parsed.addresses, work)?
+            string_keys(object, resources, &parsed.addresses, work, room)?
         }
         (VersionInformationNeed::NotWanted, _) | (VersionInformationNeed::Wanted, None) => {
-            Vec::new()
+            PlacesMarked::default()
         }
     };
     Ok(Some(ExecutableLayout {

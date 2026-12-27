@@ -14,7 +14,7 @@ use zerocopy::IntoBytes;
 
 use crate::byte_values::comparisons_hold;
 use crate::compiled_text_search::CompiledTextSearch;
-use crate::executable_layout::{LayoutState, placed_starts};
+use crate::executable_layout::{LayoutState, placed_range};
 use crate::expression_search::{
     ExpressionSearchFailure, FirstMatchEnd, HeldSubject, SearchedBytes, SharedSearch,
     first_end_in_place, first_match_ends_sharing_one_read, matches_in_place,
@@ -582,14 +582,11 @@ fn subject_of(
             LayoutState::Missing | LayoutState::NotExecutable => return None,
         },
         Placement::InExecutable { .. } => {
-            let mut ranges = Vec::new();
-            placed_starts(
+            let (first, last) = placed_range(
                 record.placement,
                 u64::try_from(object_length).unwrap_or(u64::MAX),
                 request.layout,
-                &mut ranges,
-            );
-            let (first, last) = ranges.first().copied()?;
+            )?;
             let first = u32::try_from(first).ok()?;
             let shift = u32::try_from(last.saturating_sub(u64::from(first))).ok()?;
             (first, shift, false)

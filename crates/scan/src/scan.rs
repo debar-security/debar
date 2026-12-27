@@ -10,12 +10,12 @@ use debar_formats::{
     PartBytes, PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint,
     PlacesHandedOn, PlacesOnceDecoded, ProducedBytesHeld, Production, ProgramBounds,
     ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom,
-    ReadingCharged, Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom,
-    ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage,
-    StoreError, TablesRead, TakenByTheScan, TextsFoundToBePages, TriggerFacts, TrustJudged,
-    TrustJudgement, UnopenedFormat, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewOf,
-    WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by, disk_layouts_of,
-    ends_told_by_the_format_of, executable_icons, fingerprint_picture,
+    ReadingCharged, Regenerable, RoomForVersionInformation, RunEnd, RunFailure, SUBSIGNATURE_FACTS,
+    ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust,
+    SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan, TextsFoundToBePages,
+    TriggerFacts, TrustJudged, TrustJudgement, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
+    UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by,
+    disk_layouts_of, ends_told_by_the_format_of, executable_icons, fingerprint_picture,
     formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, links_in,
     office_document_in_xml, program_executable_facts, recognised_picture, released_unfinished,
     run_program_charged, stands_unopened, unopened_format,
@@ -5609,6 +5609,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         );
         let admits_beyond_the_reference =
             self.admitting_beyond_the_reference(selection, &bytes, &ending_archive_search);
+        let mut room_for_version_information =
+            RoomForVersionInformation::within(&self.regenerated_reading);
         let matched = match_own_bytes(
             self.image,
             &watched,
@@ -5619,8 +5621,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             },
             matched_before,
             admits_beyond_the_reference,
+            &mut room_for_version_information,
             self.ledger.work(),
         );
+        if room_for_version_information.left_some_out() {
+            self.limit_reached_silently(Limit::RegeneratedReadingMemory);
+        }
+        drop(room_for_version_information);
         self.ending_archive_left_unproved(ending_archive_search)?;
         if let Some(holds_the_mark) = watched.holds_the_mark() {
             self.current_mut().holds_the_mark_ending_archives = Some(holds_the_mark);

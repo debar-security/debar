@@ -8,12 +8,12 @@ use std::ops::{ControlFlow, Range};
 
 use debar_image::{
     AnchorBytes, AnchorCase, AnchorTables, AnchoredProgram, ArmedAnchor, Category, Displacement,
-    ExecutableAnchor, GroupMalformed, HeldStarts, Image, ImageError, Indicator, KindsMalformed,
-    LONG_ANCHOR_LENGTH, LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable,
-    MatchingCounts, MatchingPass, NameId, ObjectKind, ObjectKinds, OffsetAction, PartMemory,
-    PatternGroup, PatternSignatureId, PatternSignatureRecord, Placement, PlugInSubsignatures,
-    ProgramHeader, ProgramId, ProgramView, RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH,
-    SelectionFilter, SelectionShape, ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter,
+    GroupMalformed, HeldStarts, Image, ImageError, Indicator, KindsMalformed, LONG_ANCHOR_LENGTH,
+    LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable, MatchingCounts,
+    MatchingPass, NameId, ObjectKind, ObjectKinds, OffsetAction, PartMemory, PatternGroup,
+    PatternSignatureId, PatternSignatureRecord, Placement, PlugInSubsignatures, ProgramHeader,
+    ProgramId, ProgramView, RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH, SelectionFilter,
+    SelectionShape, ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter,
     ShortAnchorSearch, SignatureGroup, ascii_lowercase,
 };
 
@@ -24,7 +24,7 @@ use crate::awake_programs::{
 };
 use crate::backtracking_search::BacktrackingBound;
 use crate::executable_layout::{
-    ExecutableLayout, LayoutState, VersionInformationNeed, placed_starts,
+    ExecutableLayout, LayoutState, VersionInformationNeed, placed_range, version_information_of,
 };
 use crate::far_reaching::{FarReaching, Waits};
 use crate::first_part_starts::FirstPartStarts;
@@ -36,6 +36,7 @@ use crate::logical_state::{
 };
 use crate::matching_bounds::MatchingBounds;
 use crate::part_ends::RememberedEnds;
+use crate::places_marked::PlacesMarked;
 use crate::plug_in_matching::{PlugInRequest, RegularExpressions, match_plug_ins};
 use crate::released_bytes::{
     ObjectSource, Reach, each_window_of_released, each_window_of_starts, starts_held,
@@ -570,6 +571,30 @@ impl Ordered for Candidate {
             .cmp(&other.anchor)
             .then_with(|| self.order().cmp(&other.order()))
     }
+}
+
+struct PlacedCandidates {
+    once: Vec<Candidate>,
+    at_each_key: Vec<PlacedAtEachKey>,
+    at_the_keys: u64,
+}
+
+const _: () = assert!(size_of::<PlacedAtEachKey>() <= size_of::<Candidate>());
+
+struct PlacedAtEachKey {
+    group: usize,
+    program: ProgramId,
+    turn: Turn,
+    shortest: u32,
+    reach: u64,
+}
+
+#[derive(Default)]
+struct AtEachKey {
+    placed: Vec<PlacedAtEachKey>,
+    next: usize,
+    key: Option<u64>,
+    waiting: Option<(u64, FoundAs)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1796,6 +1821,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     positional_placed: bool,
     placed: usize,
     positional: VecDeque<Candidate>,
+    at_each_key: AtEachKey,
     beyond_probed: KeptInOrder<Candidate>,
     queue: KeptInOrder<Candidate>,
     arriving_far: KeptInOrder<Candidate>,
@@ -2001,6 +2027,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             positional_placed: false,
             placed: 0,
             positional: VecDeque::new(),
+            at_each_key: AtEachKey::default(),
             beyond_probed: KeptInOrder::default(),
             arriving_far: KeptInOrder::default(),
             far_reaching: FarReaching::default(),
@@ -2295,6 +2322,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self.fed = 0;
         self.probed_to = 0;
         self.positional.clear();
+        self.at_each_key = AtEachKey::default();
         self.beyond_probed.clear();
         self.queue.clear();
         self.arriving_far.clear();
@@ -2440,7 +2468,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     fn placed_candidates(
         &self,
         start: &ObjectStart<'_>,
-    ) -> Result<Vec<Candidate>, PatternScanError> {
+    ) -> Result<PlacedCandidates, PatternScanError> {
         let layout = match self.layout_need {
             LayoutNeed::NotExecutable => LayoutState::NotExecutable,
             LayoutNeed::NeverResolved => LayoutState::Missing,
@@ -2452,8 +2480,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 }
             },
         };
-        let mut placed = Vec::with_capacity(CANDIDATES_PLACED_IN_A_SMALL_OBJECT);
-        let mut starts = Vec::new();
+        let mut placed = PlacedCandidates {
+            once: Vec::with_capacity(CANDIDATES_PLACED_IN_A_SMALL_OBJECT),
+            at_each_key: Vec::new(),
+            at_the_keys: 0,
+        };
+        let mut turns = 0usize;
         let mut anchored = Vec::new();
         for (group_index, group) in self.groups.iter().enumerate() {
             anchored.clear();
@@ -2474,44 +2506,67 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 if !self.category_is_live(record.category) {
                     continue;
                 }
-                placed_starts(record.placement, self.object_length, layout, &mut starts);
-                if starts.is_empty() {
+                let turn = Turn::after(turns);
+                if let Some(keys) = version_information_of(record.placement, layout) {
+                    let program = group.view.program_header(record.first_program)?;
+                    let candidates = self.candidates_at_each_key(program, keys)?;
+                    if candidates > 0 {
+                        turns = turns.saturating_add(1);
+                        placed.at_the_keys = placed.at_the_keys.saturating_add(candidates);
+                        placed.at_each_key.push(PlacedAtEachKey {
+                            group: group_index,
+                            program: record.first_program,
+                            turn,
+                            shortest: program.shortest.get(),
+                            reach: ready_at(program, 0),
+                        });
+                    }
                     continue;
                 }
-                if let (
-                    Some(work),
-                    Placement::InExecutable {
-                        anchor: ExecutableAnchor::VersionInformation,
-                        ..
-                    },
-                ) = (self.version_information_work.as_deref(), record.placement)
-                {
-                    work.charge_bytes_within_the_budget(
-                        ByteWork::Decoded,
-                        u64::try_from(starts.len())
-                            .unwrap_or(u64::MAX)
-                            .saturating_mul(PLACED_CANDIDATE_BYTES),
-                    )
-                    .map_err(PatternScanError::Input)?;
-                }
+                let Some((first_start, last_start)) =
+                    placed_range(record.placement, self.object_length, layout)
+                else {
+                    continue;
+                };
                 let program = group.view.program_header(record.first_program)?;
-                for (first_start, last_start) in starts.iter().copied() {
-                    if ends_past(program, first_start, self.object_length) {
-                        continue;
-                    }
-                    placed.push(Candidate {
-                        group: group_index,
-                        anchor: first_start,
-                        program: record.first_program,
-                        first_start,
-                        last_start,
-                        ready_at: ready_at(program, last_start),
-                        found_as: FoundAs::OnItsOwn { turn: Turn::FIRST },
-                    });
+                if ends_past(program, first_start, self.object_length) {
+                    continue;
                 }
+                turns = turns.saturating_add(1);
+                placed.once.push(Candidate {
+                    group: group_index,
+                    anchor: first_start,
+                    program: record.first_program,
+                    first_start,
+                    last_start,
+                    ready_at: ready_at(program, last_start),
+                    found_as: FoundAs::OnItsOwn { turn },
+                });
             }
         }
         Ok(placed)
+    }
+
+    fn candidates_at_each_key(
+        &self,
+        program: &ProgramHeader,
+        keys: &PlacesMarked,
+    ) -> Result<u64, PatternScanError> {
+        if let Some(work) = self.version_information_work.as_deref() {
+            work.charge_bytes_within_the_budget(
+                ByteWork::Decoded,
+                keys.count().saturating_mul(PLACED_CANDIDATE_BYTES),
+            )
+            .map_err(PatternScanError::Input)?;
+        }
+        let Some(last) = self
+            .object_length
+            .checked_sub(u64::from(program.shortest.get()))
+        else {
+            return Ok(0);
+        };
+        let too_late = keys.count_from(last.saturating_add(1));
+        Ok(keys.count().saturating_sub(too_late))
     }
 
     fn placed_anchors_end(&self) -> u64 {
@@ -2522,28 +2577,100 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .unwrap_or(0)
     }
 
-    fn place_positional(&mut self, mut placed: Vec<Candidate>) -> Result<(), PatternScanError> {
+    fn place_positional(&mut self, placed: PlacedCandidates) -> Result<(), PatternScanError> {
+        let PlacedCandidates {
+            mut once,
+            at_each_key,
+            at_the_keys,
+        } = placed;
         self.work
             .charge_candidates_within_the_budget(CandidateWork::Found {
-                candidates: as_count(placed.len()),
+                candidates: as_count(once.len()).saturating_add(at_the_keys),
             })
             .map_err(PatternScanError::Input)?;
-        for candidate in &placed {
-            if let Some(group) = self.groups.get_mut(candidate.group) {
-                let program = group.view.program_header(candidate.program)?;
-                group.note_candidate(program, candidate.program);
+        let each_program = once
+            .iter()
+            .map(|candidate| (candidate.group, candidate.program))
+            .chain(
+                at_each_key
+                    .iter()
+                    .map(|placed| (placed.group, placed.program)),
+            );
+        for (group, program) in each_program {
+            if let Some(group) = self.groups.get_mut(group) {
+                let header = group.view.program_header(program)?;
+                group.note_candidate(header, program);
             }
         }
-        placed.sort_by_key(|candidate| candidate.first_start);
-        for (earlier, candidate) in placed.iter_mut().enumerate() {
-            candidate.found_as = FoundAs::OnItsOwn {
-                turn: Turn::after(earlier),
-            };
-        }
-        self.placed = placed.len();
-        self.queue.make_room_to_append(placed.len());
-        self.positional = placed.into();
+        self.placed = once.len().saturating_add(at_each_key.len());
+        once.sort_by_key(|candidate| candidate.first_start);
+        self.queue.make_room_to_append(once.len());
+        self.positional = once.into();
+        self.at_each_key = AtEachKey {
+            key: (!at_each_key.is_empty())
+                .then(|| self.key_from(0))
+                .flatten(),
+            placed: at_each_key,
+            ..AtEachKey::default()
+        };
         Ok(())
+    }
+
+    fn key_from(&self, position: u64) -> Option<u64> {
+        self.executable_layout
+            .known()?
+            .version_information
+            .first_from(position)
+    }
+
+    fn admit_one_placed_at_a_key(&mut self) {
+        while self.at_each_key.waiting.is_none()
+            && let Some(key) = self.at_each_key.key.filter(|key| *key < self.probed_to)
+        {
+            let Some(placed) = self.at_each_key.placed.get(self.at_each_key.next) else {
+                self.at_each_key.next = 0;
+                self.at_each_key.key = self.key_from(key.saturating_add(1));
+                continue;
+            };
+            self.at_each_key.next = self.at_each_key.next.saturating_add(1);
+            if key.saturating_add(u64::from(placed.shortest)) > self.object_length {
+                continue;
+            }
+            let candidate = Candidate {
+                group: placed.group,
+                anchor: key,
+                program: placed.program,
+                found_as: FoundAs::OnItsOwn { turn: placed.turn },
+                first_start: key,
+                last_start: key,
+                ready_at: key.saturating_add(placed.reach),
+            };
+            self.at_each_key.waiting = Some((key, candidate.found_as));
+            self.insert_in_order(candidate);
+        }
+    }
+
+    #[inline]
+    fn admit_what_follows(&mut self, taken: &Candidate) {
+        if let Some(waiting) = self.at_each_key.waiting
+            && waiting == (taken.anchor, taken.found_as)
+        {
+            self.at_each_key.waiting = None;
+            self.admit_one_placed_at_a_key();
+        }
+    }
+
+    #[inline]
+    fn take_queued(&mut self) -> Option<Candidate> {
+        let taken = self.queue.pop_front()?;
+        self.admit_what_follows(&taken);
+        Some(taken)
+    }
+
+    fn take_far_arrival(&mut self) -> Option<Candidate> {
+        let taken = self.arriving_far.pop_front()?;
+        self.admit_what_follows(&taken);
+        Some(taken)
     }
 
     fn category_is_live(&self, category: Category) -> bool {
@@ -2686,6 +2813,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         };
         self.admit_positional_up_to(pass_end.saturating_sub(1));
         self.admit_probed_parts();
+        self.admit_one_placed_at_a_key();
         let most = self.declared_by_the_groups(PatternGroup::armed_programs);
         self.armed.expire_before(self.probed_to, most)?;
         Ok(positions_before_filling)
@@ -3117,7 +3245,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             if !complete && candidate.ready_at > self.fed {
                 return Ok(QueuedRun::Paused);
             }
-            if let Some(candidate) = self.queue.pop_front() {
+            if let Some(candidate) = self.take_queued() {
                 self.verify(&candidate)?;
             }
         }
@@ -3147,7 +3275,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .filter(|window_end| candidate.anchor >= *window_end)
         {
             if self.waits_before_the_stop(window_end) {
-                self.queue.pop_front();
+                self.take_queued();
             } else {
                 self.stopped = true;
             }
@@ -3156,7 +3284,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if !complete && candidate.ready_at > self.fed {
             return Ok(false);
         }
-        let Some(candidate) = self.queue.pop_front() else {
+        let Some(candidate) = self.take_queued() else {
             return Ok(false);
         };
         if self.rests(&candidate) {
@@ -3207,7 +3335,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     #[inline(never)]
     fn wait_arrivals_coming_next(&mut self) -> Result<(), PatternScanError> {
         while self.arrival_comes_next() && !self.far_reaching_comes_next() {
-            let Some(candidate) = self.arriving_far.pop_front() else {
+            let Some(candidate) = self.take_far_arrival() else {
                 break;
             };
             if self.rests(&candidate) || self.past_the_stop(&candidate) {

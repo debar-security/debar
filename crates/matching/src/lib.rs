@@ -25,6 +25,7 @@ mod matching_state_bound;
 mod measured_cache;
 mod part_ends;
 mod pattern_scan;
+mod places_marked;
 mod plug_in_matching;
 mod released_bytes;
 mod room_for_finds;
@@ -86,6 +87,7 @@ pub use pattern_scan::{
     TypeFound, WholeObjectEnd, scan_object, scan_object_within,
     selection_tests_picture_fingerprints,
 };
+pub use places_marked::{Marking, PlacesMarked};
 pub use released_bytes::ObjectSource;
 pub use room_for_finds::DetectionsLeftUnlisted;
 pub use scan_stop::{ScanStop, StopReason};

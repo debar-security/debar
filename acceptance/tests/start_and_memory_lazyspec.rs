@@ -69,7 +69,9 @@ mod rar_archive;
 use acceptance::image_swap_cost::{
     ImagePlacement, memory_held, memory_held_writing_a_reservation, swap_cost,
 };
-use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
+use acceptance::windows_executable::{
+    VersionResource, WindowsExecutable, WindowsSection, program_with_versions, utf16,
+};
 use acceptance::{
     CompiledImage, ScanHoldingProducedBytes, compile, instructions_to_scan_one_small_file,
     lowercase_hex, median_seconds_to_scan_one_small_file, memory_backed_directory,
@@ -1998,13 +2000,15 @@ const PROGRAMS_SHARING_ONE_ANCHOR: usize = 2_000;
 const SHARED_ANCHOR: &[u8] = b"HITS";
 const CABINET_SELF_EXTRACTING_MARK: &[u8] = b"MSCF\x00\x00\x00\x00";
 
+const SIGNATURES_PLACED_AT_VERSION_STRINGS: usize = 40;
+
 fn worst_case_databases(directory: &Path) -> PathBuf {
     let databases = directory.join("databases");
     std::fs::create_dir_all(&databases).unwrap();
     write_file(
         &databases.join("types.ftm"),
         format!(
-            "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:4d534346:CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n0:0:526172211a07:RAR:CL_TYPE_ANY:CL_TYPE_RAR\n0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF\n0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:7b5c7274:RTF:CL_TYPE_ANY:CL_TYPE_RTF\n0:0:3c68746d6c3e:HTML:CL_TYPE_ANY:CL_TYPE_HTML\n0:0:3c3f786d6c20:XML:CL_TYPE_ANY:CL_TYPE_XML_WORD\n0:2:2d6c68:LHA:CL_TYPE_ANY:CL_TYPE_LHA_LZH\n1:*:014344303031:ISO9660:CL_TYPE_ANY:CL_TYPE_ISO9660\n1:*:{}:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX\n",
+            "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:4d534346:CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n0:0:526172211a07:RAR:CL_TYPE_ANY:CL_TYPE_RAR\n0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF\n0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:7b5c7274:RTF:CL_TYPE_ANY:CL_TYPE_RTF\n0:0:3c68746d6c3e:HTML:CL_TYPE_ANY:CL_TYPE_HTML\n0:0:4d5a:MZ:CL_TYPE_ANY:CL_TYPE_MSEXE\n0:0:3c3f786d6c20:XML:CL_TYPE_ANY:CL_TYPE_XML_WORD\n0:2:2d6c68:LHA:CL_TYPE_ANY:CL_TYPE_LHA_LZH\n1:*:014344303031:ISO9660:CL_TYPE_ANY:CL_TYPE_ISO9660\n1:*:{}:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX\n",
             lowercase_hex(CABINET_SELF_EXTRACTING_MARK)
         )
         .as_bytes(),
@@ -2021,6 +2025,12 @@ fn worst_case_databases(directory: &Path) -> PathBuf {
         .unwrap();
     }
     write_file(&databases.join("shared.ndb"), signatures.as_bytes()).unwrap();
+    let mut placed_at_strings = String::new();
+    for index in 0..SIGNATURES_PLACED_AT_VERSION_STRINGS {
+        let body = lowercase_hex(&utf16(&format!("not-listed-{index}")));
+        writeln!(placed_at_strings, "Placed.At.Strings.{index}:1:VI:{body}").unwrap();
+    }
+    write_file(&databases.join("strings.ndb"), placed_at_strings.as_bytes()).unwrap();
     compile(&databases, directory, "worst-cases").unwrap().image
 }
 
@@ -2327,6 +2337,14 @@ fn worst_cases_measured_against_their_peak() -> Vec<MeasuredFile> {
     )
 }
 
+fn program_listing_version_strings(resources: usize, strings: usize) -> Vec<u8> {
+    let strings = vec![("key", ""); strings];
+    let resources: Vec<VersionResource<'_>> = (0..resources)
+        .map(|_| VersionResource::Strings(&strings))
+        .collect();
+    program_with_versions(&resources)
+}
+
 fn documents_measured_against_their_peak() -> Vec<MeasuredFile> {
     measured_with_the_worst_case_databases(
         "peak-from-settings-documents",
@@ -2360,6 +2378,11 @@ fn documents_measured_against_their_peak() -> Vec<MeasuredFile> {
                 "an ISO 9660 image of 12,000 files",
                 "files.iso",
                 a_disc_of(12_000, OrderOnTheDisc::Scattered, false),
+            ),
+            (
+                "a Windows program of 1,467,000 strings in its version information",
+                "versions.exe",
+                program_listing_version_strings(450, 3_260),
             ),
         ],
     )

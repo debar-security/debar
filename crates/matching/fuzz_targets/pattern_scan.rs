@@ -223,7 +223,7 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
                 length: 0,
             },
         ],
-        version_information: vec![2, 40],
+        version_information: [2, 40].into_iter().collect(),
     };
     let mut scan =
         PatternScan::new(image, request, object, || Ok(Some(layout))).expect("the scan starts");

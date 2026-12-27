@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
+use std::collections::VecDeque;
 
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -9,11 +8,13 @@ use crate::executable_layout::version_information::AddressMap;
 const PAGE_BYTES: u64 = 4096;
 const ADDRESS_LOOKUP_BYTES: u64 = 16;
 const KEY_RECORD_BYTES: u64 = 8;
+const PAGES_KEPT: usize = 32;
 
 pub struct ResourcePages<'o> {
     object: &'o dyn ObjectBytes,
     work: &'o WorkMeter,
-    pages: BTreeMap<u64, Vec<u8>>,
+    pages: VecDeque<(u64, Vec<u8>)>,
+    left_to_read_in_whole_pages: u64,
 }
 
 impl<'o> ResourcePages<'o> {
@@ -21,7 +22,8 @@ impl<'o> ResourcePages<'o> {
         Self {
             object,
             work,
-            pages: BTreeMap::new(),
+            pages: VecDeque::with_capacity(PAGES_KEPT),
+            left_to_read_in_whole_pages: object.length().saturating_add(PAGE_BYTES),
         }
     }
 
@@ -45,7 +47,13 @@ impl<'o> ResourcePages<'o> {
                 .checked_div(PAGE_BYTES)
                 .unwrap_or(0)
                 .saturating_mul(PAGE_BYTES);
-            let page = self.page(page_start)?;
+            let Some(page) = self.page(page_start)? else {
+                let read = bytes.len();
+                bytes.resize(usize::try_from(length).unwrap_or(read), 0);
+                let unread = bytes.get_mut(read..).unwrap_or_default();
+                self.object.read_at(position, unread)?;
+                return Ok(Some(bytes));
+            };
             let page_end = page_start.saturating_add(u64::try_from(page.len()).unwrap_or(0));
             let wanted_end = end.min(page_end);
             let from = usize::try_from(position.saturating_sub(page_start)).unwrap_or(0);
@@ -72,13 +80,9 @@ impl<'o> ResourcePages<'o> {
         Ok(addresses.file_offset(address).map(u64::from))
     }
 
-    pub fn charge_keys(&self, keys: usize) -> Result<(), InputError> {
-        self.work.charge_bytes_within_the_budget(
-            ByteWork::Decoded,
-            u64::try_from(keys)
-                .unwrap_or(u64::MAX)
-                .saturating_mul(KEY_RECORD_BYTES),
-        )
+    pub fn charge_a_key(&self) -> Result<(), InputError> {
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::Decoded, KEY_RECORD_BYTES)
     }
 
     pub fn u16_at(&mut self, at: u64) -> Result<Option<u16>, InputError> {
@@ -95,16 +99,39 @@ impl<'o> ResourcePages<'o> {
             .map(u32::from_le_bytes))
     }
 
-    fn page(&mut self, page_start: u64) -> Result<&[u8], InputError> {
-        let object = self.object;
-        match self.pages.entry(page_start) {
-            Entry::Occupied(read) => Ok(read.into_mut()),
-            Entry::Vacant(unread) => {
-                let page_length = object.length().saturating_sub(page_start).min(PAGE_BYTES);
-                let mut contents = vec![0u8; usize::try_from(page_length).unwrap_or(0)];
-                object.read_at(page_start, &mut contents)?;
-                Ok(unread.insert(contents))
+    fn page(&mut self, page_start: u64) -> Result<Option<&[u8]>, InputError> {
+        let kept = self
+            .pages
+            .iter()
+            .rposition(|(start, _)| *start == page_start);
+        let kept = match kept {
+            Some(kept) => kept,
+            None => {
+                let page_length = self
+                    .object
+                    .length()
+                    .saturating_sub(page_start)
+                    .min(PAGE_BYTES);
+                let Some(left) = self.left_to_read_in_whole_pages.checked_sub(page_length) else {
+                    return Ok(None);
+                };
+                self.left_to_read_in_whole_pages = left;
+                let mut contents = if self.pages.len() < PAGES_KEPT {
+                    Vec::new()
+                } else {
+                    self.pages
+                        .pop_front()
+                        .map_or_else(Vec::new, |(_, contents)| contents)
+                };
+                contents.resize(usize::try_from(page_length).unwrap_or(0), 0);
+                self.object.read_at(page_start, &mut contents)?;
+                self.pages.push_back((page_start, contents));
+                self.pages.len().saturating_sub(1)
             }
-        }
+        };
+        Ok(self
+            .pages
+            .get(kept)
+            .map(|(_, contents)| contents.as_slice()))
     }
 }

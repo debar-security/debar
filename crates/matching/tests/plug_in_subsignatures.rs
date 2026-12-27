@@ -1746,7 +1746,7 @@ fn a_regular_expression_placed_in_the_version_information_searches_the_whole_exe
             != 0
     };
     let with_a_key_elsewhere = ExecutableLayout {
-        version_information: vec![4],
+        version_information: [4].into_iter().collect(),
         ..ExecutableLayout::default()
     };
 

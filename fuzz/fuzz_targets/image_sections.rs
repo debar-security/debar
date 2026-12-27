@@ -13,7 +13,7 @@ use debar_image::{
     X86InstructionRecord,
 };
 use debar_matching::{
-    ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
+    ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest, PlacesMarked,
     PatternScan, PatternSettings, UnwantedCategories,
 };
 use debar_platform::input::ObjectBytes;
@@ -362,7 +362,7 @@ fn fuzzed(data: &[u8]) {
                 start: 4,
                 length: 9,
             }],
-            version_information: Vec::new(),
+            version_information: PlacesMarked::default(),
         }))
     };
     if let Ok(mut scan) = PatternScan::new(&image, request, OBJECT, layout) {

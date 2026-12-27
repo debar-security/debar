@@ -39,6 +39,9 @@ mod rar_archive;
 #[path = "../../../acceptance/tests/builders/udf_image.rs"]
 #[allow(dead_code)]
 mod udf_image;
+#[path = "../../../acceptance/src/windows_executable.rs"]
+#[allow(dead_code)]
+mod windows_executable;
 #[path = "../../../acceptance/src/xar_archive.rs"]
 #[allow(dead_code)]
 mod xar_archive;

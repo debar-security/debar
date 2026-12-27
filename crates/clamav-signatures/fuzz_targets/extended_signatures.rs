@@ -85,7 +85,7 @@ fn compiled_and_matched(name: &str, database: &[u8], object: &[u8]) {
                 length: 40,
             },
         ],
-        version_information: vec![3],
+        version_information: [3].into_iter().collect(),
     };
     for kind in [
         ObjectKind::Untyped,

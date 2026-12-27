@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use debar_formats::executable_layout;
+use debar_formats::{BoundedMemory, RoomForVersionInformation, executable_layout};
 use debar_image::{
     DECLARED_LENGTH_PREFIX_BYTES, Image, KindCondition, LogicalOutcome, LogicalSignatureId,
     ObjectKind, SignatureGroup, SignatureProgramId, declared_image_length,
@@ -183,6 +183,7 @@ fn matched_facts(
                 &object,
                 &WorkMeter::unlimited(),
                 VersionInformationNeed::NotWanted,
+                &mut RoomForVersionInformation::within(&BoundedMemory::default()),
             )
         },
         object,
