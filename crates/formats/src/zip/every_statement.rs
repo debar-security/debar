@@ -326,6 +326,33 @@ mod tests {
     }
 
     #[test]
+    fn a_listing_is_borne_out_only_where_its_header_tells_the_same() {
+        let listing = ToldOfItsContent {
+            check: Some(CONTENT.check),
+            real_size: CONTENT.length,
+            modified_at: [0; 2],
+            is_understood: true,
+        };
+        for (told_in_the_header, is_borne_out) in
+            [(CONTENT.check, true), (CONTENT.check ^ 1, false)]
+        {
+            let header = [header_telling(told_in_the_header, 9), b"n".to_vec()].concat();
+            let record = Record {
+                header_length: u64::try_from(header.len()).unwrap(),
+                compressed_size: 21,
+                real_size: 9,
+                flags: 1,
+                encrypted: true,
+                ..Record::UNREAD
+            };
+            let archive = Object::held([header, vec![0; 21]].concat(), WorkMeter::unlimited());
+            let every =
+                EveryStatement::a_member_is_judged_by(&record, &archive, Some(&[listing])).unwrap();
+            assert_eq!(borne_out_by_the_content(&every), is_borne_out);
+        }
+    }
+
+    #[test]
     fn contents_bear_out_a_statement_only_with_its_check_and_its_length() {
         let archive = Object::held(Vec::new(), WorkMeter::unlimited());
         for (check, length, is_borne_out) in [

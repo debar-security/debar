@@ -116,14 +116,14 @@ mod tests {
         length: 6,
     };
 
-    fn proof_of(listings: &[Content], is_understood: bool) -> Proof {
+    fn proof_of(listings: &[(Content, bool)]) -> Proof {
         let told: Vec<_> = listings
             .iter()
-            .map(|content| ToldOfItsContent {
+            .map(|(content, is_understood)| ToldOfItsContent {
                 check: Some(content.check),
                 real_size: content.length,
                 modified_at: [0x3300; 2],
-                is_understood,
+                is_understood: *is_understood,
             })
             .collect();
         let archive = Object::held(Vec::new(), WorkMeter::unlimited());
@@ -134,20 +134,21 @@ mod tests {
 
     #[test]
     fn a_member_is_borne_out_once_every_listing_of_it_is() {
-        let mut proof = proof_of(&[FIRST, SECOND, FIRST], true);
+        let mut proof = proof_of(&[(FIRST, true), (SECOND, true), (FIRST, true)]);
         assert_eq!(proof.borne_out_with(FIRST), None);
         assert_eq!(proof.borne_out_with(FIRST), None);
         assert!(!proof.is_furthered_by(FIRST) && proof.is_furthered_by(SECOND));
         assert!(proof.borne_out_with(SECOND).is_some());
 
-        let mut proof = proof_of(&[FIRST], false);
-        assert!(proof.some_tells_the_check_of(FIRST));
+        let mut proof = proof_of(&[(FIRST, true), (SECOND, false)]);
+        assert!(proof.some_tells_the_check_of(SECOND));
+        assert!(proof.is_furthered_by(FIRST) && !proof.is_furthered_by(SECOND));
         assert_eq!(proof.borne_out_with(FIRST), None);
     }
 
     #[test]
     fn a_password_is_checked_by_a_byte_of_any_check_or_time_told() {
-        let proof = proof_of(&[FIRST, SECOND], true);
+        let proof = proof_of(&[(FIRST, true), (SECOND, true)]);
         let checking: Vec<u8> = (0..=u8::MAX)
             .filter(|byte| proof.may_be_a_password_ending_its_header_with(*byte))
             .collect();
