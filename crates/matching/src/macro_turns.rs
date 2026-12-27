@@ -63,6 +63,13 @@ pub(crate) struct TurnsTaken {
     pub seen: TurnsSeen,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnsToTake {
+    PastTheMostWaiting,
+    Before(u64),
+    Every,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Turn {
     window: u64,
@@ -211,7 +218,7 @@ impl<'m> MacroTurns<'m> {
         &mut self,
         body: MacroBodyId,
         matched: &Range<u64>,
-    ) -> Result<TurnsTaken, MacrosMalformed> {
+    ) -> Result<(), MacrosMalformed> {
         self.waiting.insert(Turn {
             window: report_window(self.windows, matched.end),
             met_at: place_met(self.macros.run_of(body)?, matched),
@@ -219,11 +226,7 @@ impl<'m> MacroTurns<'m> {
             start: matched.start,
             end: matched.end,
         });
-        let mut taken = TurnsTaken::default();
-        while as_u64(self.waiting.len()) > self.waiting_at_most() {
-            self.take_the_first_turn(&mut taken)?;
-        }
-        Ok(taken)
+        Ok(())
     }
 
     fn waiting_at_most(&self) -> u64 {
@@ -276,27 +279,28 @@ impl<'m> MacroTurns<'m> {
             .or_insert(met);
     }
 
-    pub(crate) fn take_turns_before(&mut self, anchor: u64) -> Result<TurnsTaken, MacrosMalformed> {
-        let reached =
-            anchor.saturating_sub(latest_verified_after(u64::from(self.macros.match_reach())));
-        let window = report_window(self.windows, reached);
-        let mut taken = TurnsTaken::default();
-        while self
-            .waiting
-            .first()
-            .is_some_and(|turn| (turn.window, turn.met_at) < (window, reached))
-        {
-            self.take_the_first_turn(&mut taken)?;
+    pub(crate) fn take_one_of(
+        &mut self,
+        turns: TurnsToTake,
+    ) -> Result<Option<TurnsTaken>, MacrosMalformed> {
+        let Some(first) = self.waiting.first() else {
+            return Ok(None);
+        };
+        let is_to_be_taken = match turns {
+            TurnsToTake::PastTheMostWaiting => as_u64(self.waiting.len()) > self.waiting_at_most(),
+            TurnsToTake::Before(anchor) => {
+                let reach = latest_verified_after(u64::from(self.macros.match_reach()));
+                let reached = anchor.saturating_sub(reach);
+                (first.window, first.met_at) < (report_window(self.windows, reached), reached)
+            }
+            TurnsToTake::Every => true,
+        };
+        if !is_to_be_taken {
+            return Ok(None);
         }
-        Ok(taken)
-    }
-
-    pub(crate) fn take_every_turn(&mut self) -> Result<TurnsTaken, MacrosMalformed> {
         let mut taken = TurnsTaken::default();
-        while !self.waiting.is_empty() {
-            self.take_the_first_turn(&mut taken)?;
-        }
-        Ok(taken)
+        self.take_the_first_turn(&mut taken)?;
+        Ok(Some(taken))
     }
 
     fn take_the_first_turn(&mut self, taken: &mut TurnsTaken) -> Result<(), MacrosMalformed> {

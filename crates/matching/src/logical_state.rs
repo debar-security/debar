@@ -13,7 +13,7 @@ use crate::executable_layout::LayoutState;
 use crate::held_lists::{
     HELD_BESIDE_EACH_ALLOCATION, ROOM_A_GROWN_LIST_TAKES, list_bytes, widened,
 };
-use crate::macro_turns::{MacroTurns, PartsMatched, TurnsSeen, TurnsTaken};
+use crate::macro_turns::{MacroTurns, PartsMatched, TurnsSeen, TurnsToTake};
 use crate::pattern_scan::{PatternDetection, PatternScanError, PatternSettings};
 use crate::room_for_finds::{DetectionsLeftUnlisted, RoomForFinds};
 use crate::work_meter::{CandidateWork, WorkMeter};
@@ -506,10 +506,14 @@ impl<'m> LogicalState<'m> {
         matches: &[Range<u64>],
         work: &WorkMeter,
     ) -> Result<TurnsSeen, PatternScanError> {
-        let mut seen =
-            self.take_turns_of_macros(|macros| macros.take_turns_before(anchor), work)?;
+        let mut seen = self.take_turns_of_macros(TurnsToTake::Before(anchor), work)?;
         for matched in matches {
-            seen = seen.and(self.take_turns_of_macros(|macros| macros.meet(body, matched), work)?);
+            if let Some(macros) = self.macros.as_deref_mut() {
+                macros
+                    .meet(body, matched)
+                    .map_err(|reason| self.macros_malformed(reason))?;
+            }
+            seen = seen.and(self.take_turns_of_macros(TurnsToTake::PastTheMostWaiting, work)?);
         }
         Ok(seen)
     }
@@ -518,34 +522,41 @@ impl<'m> LogicalState<'m> {
         &mut self,
         work: &WorkMeter,
     ) -> Result<TurnsSeen, PatternScanError> {
-        self.take_turns_of_macros(MacroTurns::take_every_turn, work)
+        self.take_turns_of_macros(TurnsToTake::Every, work)
     }
 
     fn take_turns_of_macros(
         &mut self,
-        take: impl FnOnce(&mut MacroTurns<'m>) -> Result<TurnsTaken, MacrosMalformed>,
+        turns: TurnsToTake,
         work: &WorkMeter,
     ) -> Result<TurnsSeen, PatternScanError> {
-        let Some(macros) = self.macros.as_deref_mut() else {
-            return Ok(TurnsSeen::default());
-        };
-        let taken = take(macros).map_err(|reason| self.macros_malformed(reason))?;
-        for body in taken.completed {
-            let matches = match body.parts {
-                PartsMatched::One => CountedMatches::EachStart(vec![body.start]),
-                PartsMatched::Many => CountedMatches::Completion {
-                    first_part_start: Some(body.start),
-                },
-            };
-            self.count(
-                body.signature,
-                body.index,
-                &matches,
-                MatchingPass::Main,
-                work,
-            )?;
+        let mut seen = TurnsSeen::default();
+        while let Some(taken) = self
+            .macros
+            .as_deref_mut()
+            .map(|macros| macros.take_one_of(turns))
+            .transpose()
+            .map_err(|reason| self.macros_malformed(reason))?
+            .flatten()
+        {
+            for body in taken.completed {
+                let matches = match body.parts {
+                    PartsMatched::One => CountedMatches::EachStart(vec![body.start]),
+                    PartsMatched::Many => CountedMatches::Completion {
+                        first_part_start: Some(body.start),
+                    },
+                };
+                self.count(
+                    body.signature,
+                    body.index,
+                    &matches,
+                    MatchingPass::Main,
+                    work,
+                )?;
+            }
+            seen = seen.and(taken.seen);
         }
-        Ok(taken.seen)
+        Ok(seen)
     }
 
     pub(crate) fn a_macro_follows(&self, id: LogicalSignatureId, index: u16) -> bool {
