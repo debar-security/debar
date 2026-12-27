@@ -91,7 +91,7 @@ pub use indicator_documents::DocumentDamage;
 pub use logical_expression::MalformedExpression;
 pub use logical_lines::{MalformedLogicalLine, MalformedSubsignature};
 pub use posix_expression_syntax::MalformedPosixExpression;
-pub use program_text::MalformedProgram;
+pub use program_text::{BeyondThisDebar, MalformedProgram};
 pub use regular_expression_subsignatures::MalformedRegularExpressionSubsignature;
 pub use regular_expression_syntax::{MalformedRegularExpression, UnsupportedConstruct};
 pub use url_lines::MalformedUrlLine;

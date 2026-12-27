@@ -16,7 +16,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.ldb`, `.ldu` | logical signatures, but for what the next section lists |
 | `.cdb` | signatures on the entries of archives and other containers |
 | `.zmd`, `.rmd` | archive entry signatures: on the entries of a ZIP, or of a RAR, by name, sizes, encryption, CRC-32 and position |
-| `.cbc` | signature programs; one you supply runs only with `matching.unsigned-programs` on |
+| `.cbc` | signature programs, but for what the next section lists; one you supply runs only with `matching.unsigned-programs` on |
 | `.crb`, `.idb` | certificate rules; icons that logical signatures name |
 | `.fp`, `.sfp`, `.ign`, `.ign2` | false positives, signatures to leave out |
 | `.pdb`, `.gdb`, `.wdb` | monitored and allowed addresses, which the links in mail are checked against |
@@ -48,12 +48,15 @@ Databases free of these agreed with that scanner in every comparison made. No si
 | `.cat` | security catalogues |
 | in a `.ldb` or `.ldu` file | a regular expression with a recursion or subroutine call (`(?1)`, `\g<1>`), a conditional group, `\K`, `\G`, `\R`, `\X`, a Unicode property, a control verb or anything else written `(*...)`, a callout, a quantified assertion, or an inline option other than `i`, `m`, `s`, `x`, `xx` and `U` |
 | a line in a `.cfg` file | one turning on a check that is off by default and that Debar does not make: `PE` bit `0x80` or `OTHER` bit `0x40` |
+| in a `.cbc` file | not yet: a program that uses a call Debar does not answer yet or an operation it does not support yet; one attached to anything but a trigger or a Windows executable: a PDF, an ELF or Mach-O executable, every file before its kind is known, or the loading of the databases. A program of a format, or that declares calls or engine values, beyond those this Debar knows. Also one whose trigger holds what this table lists for a `.ldb` file. A program proven to do nothing is accepted anywhere |
 
-A scanner without these would call a file clean that they would detect. So a compile that meets one of yours is refused, naming each file, and `debar update` leaves the image in use as it was. To go on without them, remove them, or accept the loss with `--skip-unsupported-signatures` for `debar-compiler` or `update.skip-unsupported-signatures = true` for `debar update`.
+A scanner without these would call a file clean that they would detect. So a compile that meets one of yours is refused, naming each file, and for a signature program the calls and places not built yet that it needs, and `debar update` leaves the image in use as it was. To go on without them, remove them, or accept the loss with `--skip-unsupported-signatures` for `debar-compiler` or `update.skip-unsupported-signatures = true` for `debar update`.
 
 Every scan result then says so in `signatures_left_out`, whatever its verdict: how many files and lines were left out, and the first three files. The full list is in the account written when the image was compiled, under the same name: the file `debar-compiler --account` names, or `compiled/account.json` in the published generation's folder, under `generations` in `update.directory`.
 
-A signature the publisher signed never refuses a compile, since you cannot remove it and refusing would stop every later update. If one is ever not supported, the update warns, naming it, and exits 2, as does each later update that finds nothing new, and every scan result counts it. None is today.
+A signature program of yours that Debar cannot run yet refuses the compile whether `matching.unsigned-programs` is on or off: that setting belongs to a scan, and may be turned on after the image is compiled. With the loss accepted, a scan also names the program, as a `signature-program` not scanned, on each file where it would have run, and such a file is `incomplete`, not `clean`.
+
+A signature the publisher signed never refuses a compile, since you cannot remove it and refusing would stop every later update. If one is ever not supported, or a program it signed needs a call or a place that is not built yet, the update warns, naming it, the database that holds it and what the program needs, and exits 2, as does each later update that finds nothing new, and every scan result counts it. None is today.
 
 ## A database signed with an expired certificate
 

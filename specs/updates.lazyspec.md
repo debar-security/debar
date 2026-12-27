@@ -142,11 +142,18 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 ## An Own Signature Debar Does Not Support Refuses The Update Unless update.skip-unsupported-signatures Is On
 
-- An update whose `update.own-databases` holds a database Debar does not support is refused, naming it, and `image.path` keeps the image it had.
+- An update whose `update.own-databases` holds a database Debar does not support, or a signature program it cannot run yet, is refused, naming it and what the program needs, and `image.path` keeps the image it had.
 - With `update.skip-unsupported-signatures` on, the update publishes, the other own signatures detect, and every scan result says what was left out.
 - An image of another layout version compiled from such an own database is not replaced: the update is refused in the same way.
 - With the setting turned off again and nothing else changed, the next update is refused, naming the database, and once it is gone the update publishes.
 - The refusal is told in the compiler's words on one line, without the unfinished files the update has already removed.
+
+## An Update Whose Publisher Signed A Program Debar Cannot Run Yet Warns, Names It And Exits 2
+
+- The update publishes. Its warning names the program, the database that holds it and what the program waits for, such as a call Debar does not know, and it exits 2.
+- Each later update that finds nothing new warns in the same way and exits 2.
+- Every scan result counts the program in `signatures_left_out`.
+- `update.skip-unsupported-signatures` changes none of this.
 
 ## An Update Refuses A Database Signed With An Expired Certificate Unless update.allow-expired-database-certificates Is On
 
