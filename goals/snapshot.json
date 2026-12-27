@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T12:16:52Z",
+ "generatedAt": "2026-12-27T12:18:29Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -326,7 +326,7 @@
    "label": "goal: Detection: PDF",
    "state": "active",
    "counts": {
-    "open": 2,
+    "open": 1,
     "closed14d": 3,
     "active": 1,
     "waiting": 0
@@ -339,9 +339,20 @@
      "url": "https://github.com/debar-security/debar/issues/756",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1166,
+      "title": "Decipher PDF streams that name their own crypt filter",
+      "url": "https://github.com/debar-security/debar/pull/1166",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 749,
@@ -374,20 +385,7 @@
      "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 1166,
-     "title": "Decipher PDF streams that name their own crypt filter",
-     "url": "https://github.com/debar-security/debar/pull/1166",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pending",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-archives",
@@ -796,34 +794,13 @@
    "label": "goal: Detection: pictures",
    "state": "active",
    "counts": {
-    "open": 3,
-    "closed14d": 2,
-    "active": 2,
-    "waiting": 1
+    "open": 1,
+    "closed14d": 3,
+    "active": 1,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 879,
-     "title": "Some small undamaged GIFs get no fingerprint",
-     "url": "https://github.com/debar-security/debar/issues/879",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1162,
-      "title": "Find bodies from every part in reach, read what PDFs, ActiveMime and Flash files hold further, and charge certificates and address rules for what they cost",
-      "url": "https://github.com/debar-security/debar/pull/1162",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
     {
      "number": 707,
      "title": "Fingerprint the largest pictures the reference fingerprints within a memory.picture that fits a serverless function",
@@ -843,6 +820,16 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 879,
+     "title": "Some small undamaged GIFs get no fingerprint",
+     "url": "https://github.com/debar-security/debar/issues/879",
+     "state": "closed",
+     "closedAt": "2026-12-27T12:17:28Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
@@ -851,23 +838,11 @@
      "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
      "url": "https://github.com/debar-security/debar/pull/744",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "fail",
       "review": "pending",
       "harness": "none"
-     }
-    },
-    {
-     "number": 1134,
-     "title": "Fingerprint every GIF whose rows end inside a code",
-     "url": "https://github.com/debar-security/debar/pull/1134",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass-merges",
-      "harness": "pending"
      }
     }
    ]
@@ -956,10 +931,10 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 17,
-    "closed14d": 13,
-    "active": 12,
-    "waiting": 1
+    "open": 14,
+    "closed14d": 14,
+    "active": 10,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1013,27 +988,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 1101,
-     "title": "Detect a body whose parts stand at a bounded distance whichever occurrence of a part is near enough",
-     "url": "https://github.com/debar-security/debar/issues/1101",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1162,
-      "title": "Find bodies from every part in reach, read what PDFs, ActiveMime and Flash files hold further, and charge certificates and address rules for what they cost",
-      "url": "https://github.com/debar-security/debar/pull/1162",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 1118,
@@ -1102,8 +1056,8 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
-       "review": "pass",
+       "ci": "none",
+       "review": "pass-merges",
        "harness": "pending"
       }
      }
@@ -1258,6 +1212,16 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1101,
+     "title": "Detect a body whose parts stand at a bounded distance whichever occurrence of a part is near enough",
+     "url": "https://github.com/debar-security/debar/issues/1101",
+     "state": "closed",
+     "closedAt": "2026-12-27T12:17:27Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
@@ -1282,30 +1246,6 @@
      "gates": {
       "ci": "pending",
       "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1107,
-     "title": "Detect a body from every occurrence of a part the next part can reach",
-     "url": "https://github.com/debar-security/debar/pull/1107",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1108,
-     "title": "Read regular expressions as the signature format means them",
-     "url": "https://github.com/debar-security/debar/pull/1108",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass-merges",
       "harness": "pending"
      }
     },
@@ -1364,10 +1304,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 8,
-    "closed14d": 40,
-    "active": 7,
-    "waiting": 1
+    "open": 4,
+    "closed14d": 41,
+    "active": 4,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1393,27 +1333,6 @@
      }
     },
     {
-     "number": 1091,
-     "title": "Name encrypted PDFs whose encryption settings the format reads otherwise than Debar",
-     "url": "https://github.com/debar-security/debar/issues/1091",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1162,
-      "title": "Find bodies from every part in reach, read what PDFs, ActiveMime and Flash files hold further, and charge certificates and address rules for what they cost",
-      "url": "https://github.com/debar-security/debar/pull/1162",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 1144,
      "title": "A file stated to be an attached message can stay unopened and unnamed",
      "url": "https://github.com/debar-security/debar/issues/1144",
@@ -1428,8 +1347,8 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
-       "review": "pass",
+       "ci": "none",
+       "review": "pass-merges",
        "harness": "pending"
       }
      }
@@ -1833,21 +1752,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1091,
+     "title": "Name encrypted PDFs whose encryption settings the format reads otherwise than Debar",
+     "url": "https://github.com/debar-security/debar/issues/1091",
+     "state": "closed",
+     "closedAt": "2026-12-27T12:17:27Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
-    {
-     "number": 1103,
-     "title": "Scan what an ActiveMime file packs and a Flash file carries",
-     "url": "https://github.com/debar-security/debar/pull/1103",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
     {
      "number": 1110,
      "title": "Match files typed as never scanned as data",
@@ -1857,30 +1774,6 @@
      "gates": {
       "ci": "pending",
       "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1126,
-     "title": "Name encrypted PDFs whose settings the format reads otherwise",
-     "url": "https://github.com/debar-security/debar/pull/1126",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "stale",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1129,
-     "title": "Read every object of a PDF, however many it has",
-     "url": "https://github.com/debar-security/debar/pull/1129",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "none",
       "harness": "pending"
      }
     },
@@ -1914,10 +1807,10 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 9,
-    "closed14d": 21,
-    "active": 4,
-    "waiting": 1
+    "open": 6,
+    "closed14d": 22,
+    "active": 2,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1930,27 +1823,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 1062,
-     "title": "Some formats hold memory between the parts of a file that one scan's stated peak does not count",
-     "url": "https://github.com/debar-security/debar/issues/1062",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1162,
-      "title": "Find bodies from every part in reach, read what PDFs, ActiveMime and Flash files hold further, and charge certificates and address rules for what they cost",
-      "url": "https://github.com/debar-security/debar/pull/1162",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 1121,
@@ -2233,34 +2105,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
-    }
-   ],
-   "pullRequests": [
-    {
-     "number": 1092,
-     "title": "Count what formats keep in memory between the parts of a file",
-     "url": "https://github.com/debar-security/debar/pull/1092",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "stale",
-      "harness": "pending"
-     }
     },
     {
-     "number": 1105,
-     "title": "Charge certificates, version information, unpacking and address rules for what they cost",
-     "url": "https://github.com/debar-security/debar/pull/1105",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
+     "number": 1062,
+     "title": "Some formats hold memory between the parts of a file that one scan's stated peak does not count",
+     "url": "https://github.com/debar-security/debar/issues/1062",
+     "state": "closed",
+     "closedAt": "2026-12-27T12:17:28Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
-   ]
+   ],
+   "pullRequests": []
   },
   {
    "id": "confinement",
@@ -2537,10 +2394,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "30b76d12d9b6bbaaf043d8eee6d6dfa7a5a7881f",
-     "committedAt": "2026-12-27T00:55:40Z",
+     "sha": "4a62dad716f2a2b7e12f97fc801fcf7a9a6e6322",
+     "committedAt": "2026-12-27T10:43:51Z",
      "commitsBehindMain": 1,
-     "mainHead": "34623abfa6b825a17df0ea4743c55fcecee3b90f"
+     "mainHead": "ae52ecdc0a276ad525ddc3475e3426d1eee1950c"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2565,9 +2422,9 @@
    "label": "goal: Serverless deployment",
    "state": "active",
    "counts": {
-    "open": 4,
+    "open": 3,
     "closed14d": 5,
-    "active": 2,
+    "active": 3,
     "waiting": 0
    },
    "measurement": null,
@@ -2578,9 +2435,20 @@
      "url": "https://github.com/debar-security/debar/issues/694",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1153,
+      "title": "One scan at the default settings fits a function of 1 GiB",
+      "url": "https://github.com/debar-security/debar/pull/1153",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 709,
@@ -2595,7 +2463,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -2609,9 +2477,20 @@
      "url": "https://github.com/debar-security/debar/issues/725",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1153,
+      "title": "One scan at the default settings fits a function of 1 GiB",
+      "url": "https://github.com/debar-security/debar/pull/1153",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 163,
@@ -2664,20 +2543,7 @@
      "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 1153,
-     "title": "One scan at the default settings fits a function of 1 GiB",
-     "url": "https://github.com/debar-security/debar/pull/1153",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "none",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "update-swap",
@@ -2693,34 +2559,13 @@
    "label": "goal: Updates and live swap",
    "state": "active",
    "counts": {
-    "open": 6,
-    "closed14d": 4,
-    "active": 4,
-    "waiting": 1
+    "open": 3,
+    "closed14d": 5,
+    "active": 3,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 911,
-     "title": "A database's detached signature file is decoded without a size limit of its own before it is verified",
-     "url": "https://github.com/debar-security/debar/issues/911",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1162,
-      "title": "Find bodies from every part in reach, read what PDFs, ActiveMime and Flash files hold further, and charge certificates and address rules for what they cost",
-      "url": "https://github.com/debar-security/debar/pull/1162",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
     {
      "number": 1141,
      "title": "Compiling databases that repeat an entry takes time that grows with the square of their size",
@@ -2769,9 +2614,20 @@
      "url": "https://github.com/debar-security/debar/issues/1172",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1176,
+      "title": "Refuse a database whose signature rests on a certificate used against a limit it states",
+      "url": "https://github.com/debar-security/debar/pull/1176",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pass-merges",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 381,
@@ -2812,34 +2668,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
-    }
-   ],
-   "pullRequests": [
-    {
-     "number": 1086,
-     "title": "Refuse a detached signature file past 64 KiB wherever it is read, and bound the work of one within it",
-     "url": "https://github.com/debar-security/debar/pull/1086",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "none"
-     }
     },
     {
-     "number": 1176,
-     "title": "Refuse a database whose signature rests on a certificate used against a limit it states",
-     "url": "https://github.com/debar-security/debar/pull/1176",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "none"
-     }
+     "number": 911,
+     "title": "A database's detached signature file is decoded without a size limit of its own before it is verified",
+     "url": "https://github.com/debar-security/debar/issues/911",
+     "state": "closed",
+     "closedAt": "2026-12-27T12:17:27Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
-   ]
+   ],
+   "pullRequests": []
   },
   {
    "id": "docs",
@@ -2962,9 +2803,9 @@
    "label": "goal: Release gates",
    "state": "active",
    "counts": {
-    "open": 7,
+    "open": 5,
     "closed14d": 6,
-    "active": 3,
+    "active": 1,
     "waiting": 0
    },
    "measurement": null,
@@ -3080,30 +2921,6 @@
      "gates": {
       "ci": "pending",
       "review": "none",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 1116,
-     "title": "Refuse an update whose own-databases folder holds no database, and say which own databases an image is published without",
-     "url": "https://github.com/debar-security/debar/pull/1116",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 1165,
-     "title": "Compare the work itself where a fuzzed scan stops sooner for reading the spill",
-     "url": "https://github.com/debar-security/debar/pull/1165",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
       "harness": "none"
      }
     }
@@ -3286,10 +3103,10 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 205,
-    "closed14d": 0,
+    "open": 203,
+    "closed14d": 1,
     "active": 14,
-    "waiting": 1
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -4273,9 +4090,20 @@
      "url": "https://github.com/debar-security/debar/issues/708",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1153,
+      "title": "One scan at the default settings fits a function of 1 GiB",
+      "url": "https://github.com/debar-security/debar/pull/1153",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 715,
@@ -4303,7 +4131,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4444,7 +4272,7 @@
       "title": "Scan the page text and objects held in PDF streams the reference misreads",
       "url": "https://github.com/debar-security/debar/pull/867",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4549,7 +4377,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4934,7 +4762,7 @@
       "title": "Take a file for Debar's own only where its owner's number stands for one user",
       "url": "https://github.com/debar-security/debar/pull/1058",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -5101,9 +4929,9 @@
      "progress": "In Progress",
      "claim": null,
      "pr": {
-      "number": 1129,
-      "title": "Read every object of a PDF, however many it has",
-      "url": "https://github.com/debar-security/debar/pull/1129",
+      "number": 1167,
+      "title": "Compare the whole of what an object of a PDF is extracted as",
+      "url": "https://github.com/debar-security/debar/pull/1167",
       "draft": true,
       "conflicts": false,
       "gates": {
@@ -5365,27 +5193,6 @@
      "pr": null
     },
     {
-     "number": 1169,
-     "title": "Damage in a slice of a universal binary is named once more when fewer bytes are held",
-     "url": "https://github.com/debar-security/debar/issues/1169",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1162,
-      "title": "Find bodies from every part in reach, read what PDFs, ActiveMime and Flash files hold further, and charge certificates and address rules for what they cost",
-      "url": "https://github.com/debar-security/debar/pull/1162",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 1180,
      "title": "Reading many macros of a Word 6 or 95 document takes more time than its size explains",
      "url": "https://github.com/debar-security/debar/issues/1180",
@@ -5434,6 +5241,16 @@
      "progress": "Open",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1169,
+     "title": "Damage in a slice of a universal binary is named once more when fewer bytes are held",
+     "url": "https://github.com/debar-security/debar/issues/1169",
+     "state": "closed",
+     "closedAt": "2026-12-27T12:17:27Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
@@ -5442,7 +5259,7 @@
      "title": "Refuse an update whose folders another user's symbolic link leads to",
      "url": "https://github.com/debar-security/debar/pull/1102",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -5458,18 +5275,6 @@
      "gates": {
       "ci": "pending",
       "review": "pending",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1167,
-     "title": "Compare the whole of what an object of a PDF is extracted as",
-     "url": "https://github.com/debar-security/debar/pull/1167",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "none",
       "harness": "pending"
      }
     }
