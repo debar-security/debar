@@ -4439,20 +4439,22 @@ fn what_does_not_fit_the_memory_for_reading_again_is_named(
     directory: &Path,
     image: &Path,
 ) {
-    const NO_ROOM_FOR_WHAT_IS_KEPT_OF_THE_OBJECTS_BEFORE_THE_COUNT: &str =
-        "--memory.container-reading=9088KiB";
-    const ROOM_FOR_LITTLE_MORE_THAN_THE_COUNT: &str = "--memory.container-reading=12MiB";
+    const KIB_THAT_ABOUT_HOLD_THE_OBJECTS_BEFORE_THE_COUNT: std::ops::RangeInclusive<u32> =
+        8_576..=9_600;
+    const LESS_THAN_WHAT_IS_KEPT_OF_THEM_TAKES_IN_KIB: usize = 64;
+    const ROOM_FOR_LITTLE_MORE_THAN_THE_COUNT_IN_KIB: u32 = 12 * 1024;
     let document = laid(
         &[(1, b"<< /Type /Catalog >>")],
         FAR,
         &[(5, HEX_SCRIPT.as_bytes())],
     );
-    for room in [
-        NO_ROOM_FOR_WHAT_IS_KEPT_OF_THE_OBJECTS_BEFORE_THE_COUNT,
-        ROOM_FOR_LITTLE_MORE_THAN_THE_COUNT,
-    ] {
+    for kib in KIB_THAT_ABOUT_HOLD_THE_OBJECTS_BEFORE_THE_COUNT
+        .step_by(LESS_THAN_WHAT_IS_KEPT_OF_THEM_TAKES_IN_KIB)
+        .chain([ROOM_FOR_LITTLE_MORE_THAN_THE_COUNT_IN_KIB])
+    {
+        let room = format!("--memory.container-reading={kib}KiB");
         let bounded =
-            acceptance::native_scan::native_scan(directory, image, &document, &[room]).unwrap();
+            acceptance::native_scan::native_scan(directory, image, &document, &[&room]).unwrap();
         assert_eq!(
             bounded.verdict, "incomplete",
             "{requirement}: {room}: {bounded:?}"
@@ -4627,6 +4629,9 @@ fn documents_whose_lengths_cross_the_count() -> Vec<(&'static str, DocumentAcros
         "/Type/ObjStm /N {} /First {}",
         members.members, members.first
     );
+    let compressed_layout = format!("{layout} /Filter /FlateDecode");
+    let compressed_members = zlib(&members.text);
+    let compressed_members_length = compressed_members.len().to_string().into_bytes();
     let length_in_a_member = object_stream_ending_with(5, 0, &[&STREAM_BODY.len().to_string()]);
     let holding_the_length = flated(&length_in_a_member);
     vec![
@@ -4686,6 +4691,20 @@ fn documents_whose_lengths_cross_the_count() -> Vec<(&'static str, DocumentAcros
             Box::new(move |between| {
                 let measured = stream_whose_length_is_object(5, &layout, &members.text);
                 laid(&[(4, &measured)], between, &[(5, &members_length)])
+            }),
+        ),
+        (
+            "a compressed object stream whose length stands later, and another behind it",
+            Box::new(move |between| {
+                let measured =
+                    stream_whose_length_is_object(5, &compressed_layout, &compressed_members);
+                let another_script = "<< /S /JavaScript /JS <616e6f74686572> >>";
+                let another = flated(&object_stream_ending_with(30, 0, &[another_script]));
+                laid(
+                    &[(4, &measured), (6, &another)],
+                    between,
+                    &[(5, &compressed_members_length)],
+                )
             }),
         ),
     ]

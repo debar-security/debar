@@ -10,7 +10,7 @@ use crate::pdf::searchable::Searchable;
 use crate::pdf::stream_length::declared_length;
 
 const DIGEST_BYTES: usize = 32;
-const MOST_PADDING_OF_A_DIGEST: u64 = 72;
+const BYTES_A_DIGEST_IS_PADDED_WITH: u64 = 72;
 
 const DUMPED_FOR: [Mark; 9] = [
     Mark::Contents,
@@ -200,7 +200,9 @@ impl PartOfAnObject {
         };
         self.hash(&mut digesting);
         work.charge_decoding(DecodingWork::CheckedBySha256 {
-            bytes: digesting.bytes.saturating_add(MOST_PADDING_OF_A_DIGEST),
+            bytes: digesting
+                .bytes
+                .saturating_add(BYTES_A_DIGEST_IS_PADDED_WITH),
         });
         Some(DigestOfAPart(digesting.sha256.finalize().into()))
     }
