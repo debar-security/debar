@@ -156,7 +156,7 @@ pub use accounts::{
 };
 pub use after_an_archives_end::{BehindTheBlanks, behind_the_blanks, what_stands_behind};
 pub use alz::{ALZ_ARCHIVES, AlzArchives};
-pub use authenticode::HELD_CERTIFICATE_BYTES;
+pub use authenticode::{HELD_CERTIFICATE_BYTES, TrustMemory};
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,

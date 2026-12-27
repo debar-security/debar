@@ -5,11 +5,11 @@ mod encoded_elements;
 mod rsa;
 mod signed_data;
 mod signer_info;
+mod trust_memory;
 mod trust_store;
 mod validity_times;
 
-use debar_image::SecondsSinceTheEpoch;
-use debar_matching::{TrustingRules, WorkMeter};
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::authenticode::algorithms::known_digest_algorithm;
@@ -21,7 +21,9 @@ use crate::authenticode::signed_data::{SignedData, signed_data};
 use crate::authenticode::signer_info::{
     SignerJudgement, a_signer_could_be_in_date, signer_verifies,
 };
+pub use crate::authenticode::trust_memory::TrustMemory;
 pub use crate::authenticode::trust_store::{HELD_CERTIFICATE_BYTES, HeldCertificate, TrustStore};
+use crate::context::SignatureTrust;
 use crate::executable_layout::{CertificateTableEntry, certificate_table_entry};
 use crate::little_endian::{Fields, read_within};
 
@@ -134,12 +136,11 @@ impl CertificateList {
         object: &dyn ObjectBytes,
         work: &WorkMeter,
         held: &[HeldCertificate],
-        rules: &TrustingRules,
-        moment: Option<SecondsSinceTheEpoch>,
+        trust: &SignatureTrust,
         room: &dyn RoomToHold,
     ) -> Result<Judgement, InputError> {
         let encoded = Encoded::holding_within(object, work, room);
-        match self.signature.judged(&encoded, held, rules, moment) {
+        match self.signature.judged(&encoded, held, trust) {
             Ok(judgement) => Ok(judgement),
             Err(Unread::Structure) => Ok(Judgement::NotTrusted),
             Err(Unread::Input(error)) => Err(error),
@@ -152,18 +153,23 @@ impl Signature {
         &self,
         encoded: &Encoded<'_>,
         held: &[HeldCertificate],
-        rules: &TrustingRules,
-        moment: Option<SecondsSinceTheEpoch>,
+        trust: &SignatureTrust,
     ) -> Reading<Judgement> {
         if !self.table_holds_only_the_signature(encoded)?
-            || !a_signer_could_be_in_date(encoded, &self.signed, held, moment)?
+            || !a_signer_could_be_in_date(encoded, &self.signed, held, trust.moment)?
         {
             return Ok(Judgement::NotTrusted);
         }
-        let store = TrustStore::built(rules, held, encoded, self.signed.certificates)?;
+        let store = TrustStore::built(
+            &trust.rules,
+            held,
+            encoded,
+            self.signed.certificates,
+            &trust.memory,
+        )?;
         let held_content = encoded.held(self.signed.indirect_data)?;
         let content = encoded.reading_only(&held_content);
-        if signer_verifies(encoded, &content, &self.signed, &store, moment)?
+        if signer_verifies(encoded, &content, &self.signed, &store, trust.moment)?
             == SignerJudgement::NotVerified
         {
             return Ok(Judgement::NotTrusted);

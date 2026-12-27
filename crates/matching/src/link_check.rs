@@ -1,24 +1,27 @@
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use debar_image::{
     AutomatonMalformed, Image, ImageError, RecordedUrlPattern, SectionKind, TopLevelDomains,
-    UrlList, UrlVerdict, automaton_in_place, compile_text,
+    UrlList, UrlVerdict, automaton_in_place, compile_text_for_one_search,
 };
 use debar_platform::input::InputError;
 use regex_automata::Input;
 use regex_automata::dfa::Automaton;
-use regex_automata::meta::Regex;
+use regex_automata::hybrid::dfa::DFA;
 use zerocopy::IntoBytes;
 
+use crate::expression_search::{ExpressionSearchFailure, HeldSubject, matches_lazily_again};
 use crate::link_addresses::{
     AddressIs, Host, NULL_BYTE_MARK, ReadAs, SchemesTaken, ShownAddress, host_of, opened_address,
     read_as_an_address, registered_domain, shown_address,
 };
 use crate::link_digests::CanonicalAddress;
+use crate::measured_cache::MeasuredCache;
 use crate::plug_in_matching::aligned_copy;
-use crate::work_meter::{SetupWork, WorkMeter};
+use crate::searched_work::SearchedWork;
+use crate::work_meter::{ExpressionWork, SetupWork, WorkMeter};
 
 const SECURE_SCHEME: &[u8] = b"https:";
 const SHORTEST_ADDRESSES_LOOKED_UP: usize = 3;
@@ -73,6 +76,15 @@ impl From<AutomatonMalformed> for LinkCheckError {
     }
 }
 
+impl From<ExpressionSearchFailure> for LinkCheckError {
+    fn from(failure: ExpressionSearchFailure) -> Self {
+        match failure {
+            ExpressionSearchFailure::Unsearchable => AutomatonMalformed.into(),
+            ExpressionSearchFailure::Input(error) => Self::Input(error),
+        }
+    }
+}
+
 #[derive(Default)]
 struct AddressList<'m> {
     fixed: BTreeSet<&'m [u8]>,
@@ -84,7 +96,35 @@ struct AddressList<'m> {
 struct AddressExpression<'m> {
     text: &'m str,
     automaton: Option<&'m [u8]>,
-    compiled: OnceCell<Regex>,
+    compiled: OnceCell<CompiledText>,
+}
+
+struct CompiledText {
+    expression: DFA,
+    cache: RefCell<MeasuredCache>,
+}
+
+impl CompiledText {
+    fn of(text: &str, meter: &WorkMeter) -> Result<Self, LinkCheckError> {
+        meter.charge_expression_within_the_budget(ExpressionWork::TextParsed {
+            bytes: text.len(),
+        })?;
+        let expression = compile_text_for_one_search(text)?;
+        meter.charge_expression_within_the_budget(ExpressionWork::TextCompiled {
+            states: u32::try_from(expression.get_nfa().states().len()).unwrap_or(u32::MAX),
+        })?;
+        let cache = RefCell::new(MeasuredCache::that_goes_on(&expression));
+        Ok(Self { expression, cache })
+    }
+
+    fn matches(&self, looked_up: &[u8], meter: &WorkMeter) -> Result<bool, LinkCheckError> {
+        Ok(matches_lazily_again(
+            &self.expression,
+            &mut self.cache.borrow_mut(),
+            &mut HeldSubject(looked_up),
+            &SearchedWork::charging(meter),
+        )?)
+    }
 }
 
 pub struct LinkRules<'i, 'm> {
@@ -95,15 +135,25 @@ pub struct LinkRules<'i, 'm> {
     digests: BTreeMap<&'m [u8], UrlVerdict>,
 }
 
-#[derive(Default)]
-struct WorkOnALink {
+struct WorkOnALink<'w> {
+    meter: &'w WorkMeter,
     bytes_cleaned: u64,
     expressions_tried: u64,
     bytes_searched: u64,
     bytes_digested: u64,
 }
 
-impl WorkOnALink {
+impl<'w> WorkOnALink<'w> {
+    const fn charged_to(meter: &'w WorkMeter) -> Self {
+        Self {
+            meter,
+            bytes_cleaned: 0,
+            expressions_tried: 0,
+            bytes_searched: 0,
+            bytes_digested: 0,
+        }
+    }
+
     fn searched(&mut self, bytes: usize) {
         self.bytes_searched = self
             .bytes_searched
@@ -174,7 +224,7 @@ impl<'i, 'm> LinkRules<'i, 'm> {
         link: &Link,
         meter: &WorkMeter,
     ) -> Result<Option<LinkFinding>, LinkCheckError> {
-        let mut work = WorkOnALink::default();
+        let mut work = WorkOnALink::charged_to(meter);
         work.cleaned(link.goes_to.len());
         work.cleaned(link.shows.len());
         let found = self.judged(link, &mut work);
@@ -190,7 +240,7 @@ impl<'i, 'm> LinkRules<'i, 'm> {
     fn judged(
         &self,
         link: &Link,
-        work: &mut WorkOnALink,
+        work: &mut WorkOnALink<'_>,
     ) -> Result<Option<LinkFinding>, LinkCheckError> {
         let goes_to: &[u8] = &link.goes_to;
         work.cleaned(goes_to.len());
@@ -222,7 +272,7 @@ impl<'i, 'm> LinkRules<'i, 'm> {
     fn listed_by_its_digest(
         &self,
         address: &CanonicalAddress,
-        work: &mut WorkOnALink,
+        work: &mut WorkOnALink<'_>,
     ) -> Option<LinkFinding> {
         for (digest, bytes) in address.listed_forms() {
             work.bytes_digested = work
@@ -248,7 +298,7 @@ impl<'i, 'm> LinkRules<'i, 'm> {
         link: &Link,
         all_shown: &[u8],
         shown: &ShownAddress,
-        work: &mut WorkOnALink,
+        work: &mut WorkOnALink<'_>,
     ) -> Result<Option<LinkFinding>, LinkCheckError> {
         work.cleaned(shown.text.len());
         let Some(shown_host) = host_of(&shown.text, AddressIs::Shown) else {
@@ -303,7 +353,7 @@ impl<'i, 'm> LinkRules<'i, 'm> {
         &self,
         shown: &ShownAddress,
         host: &Host,
-        work: &mut WorkOnALink,
+        work: &mut WorkOnALink<'_>,
     ) -> Result<Option<Vec<u8>>, LinkCheckError> {
         let name = host.name.as_slice();
         let mut looked_up = name.to_vec();
@@ -363,7 +413,7 @@ fn looked_up_together(opened: &[u8], shown: &[u8]) -> Vec<u8> {
 }
 
 impl AddressList<'_> {
-    fn may_hold_one_shown_as(&self, shown: &[u8], work: &mut WorkOnALink) -> bool {
+    fn may_hold_one_shown_as(&self, shown: &[u8], work: &mut WorkOnALink<'_>) -> bool {
         !self.expressions.is_empty()
             || self.fixed_for_both_addresses
             || self.fixed_ends(&looked_up_together(b"", shown), work)
@@ -373,7 +423,7 @@ impl AddressList<'_> {
         &self,
         image: &Image<'_>,
         looked_up: &[u8],
-        work: &mut WorkOnALink,
+        work: &mut WorkOnALink<'_>,
     ) -> Result<bool, LinkCheckError> {
         if looked_up.len() < SHORTEST_ADDRESSES_LOOKED_UP {
             return Ok(false);
@@ -381,7 +431,7 @@ impl AddressList<'_> {
         Ok(self.fixed_ends(looked_up, work) || self.expression_matches(image, looked_up, work)?)
     }
 
-    fn fixed_ends(&self, looked_up: &[u8], work: &mut WorkOnALink) -> bool {
+    fn fixed_ends(&self, looked_up: &[u8], work: &mut WorkOnALink<'_>) -> bool {
         work.cleaned(looked_up.len());
         let starts = looked_up
             .iter()
@@ -405,12 +455,10 @@ impl AddressList<'_> {
         &self,
         image: &Image<'_>,
         looked_up: &[u8],
-        work: &mut WorkOnALink,
+        work: &mut WorkOnALink<'_>,
     ) -> Result<bool, LinkCheckError> {
         for expression in &self.expressions {
-            work.expressions_tried = work.expressions_tried.saturating_add(1);
-            work.searched(looked_up.len());
-            if expression.matches(image, looked_up)? {
+            if expression.matches(image, looked_up, work)? {
                 return Ok(true);
             }
         }
@@ -419,16 +467,23 @@ impl AddressList<'_> {
 }
 
 impl AddressExpression<'_> {
-    fn matches(&self, image: &Image<'_>, looked_up: &[u8]) -> Result<bool, AutomatonMalformed> {
+    fn matches(
+        &self,
+        image: &Image<'_>,
+        looked_up: &[u8],
+        work: &mut WorkOnALink<'_>,
+    ) -> Result<bool, LinkCheckError> {
+        work.expressions_tried = work.expressions_tried.saturating_add(1);
         let Some(bytes) = self.automaton else {
             let compiled = if let Some(compiled) = self.compiled.get() {
                 compiled
             } else {
-                let compiled = compile_text(self.text)?;
+                let compiled = CompiledText::of(self.text, work.meter)?;
                 self.compiled.get_or_init(|| compiled)
             };
-            return Ok(compiled.is_match(looked_up));
+            return compiled.matches(looked_up, work.meter);
         };
+        work.searched(looked_up.len());
         let input = Input::new(looked_up).earliest(true);
         let found = if let Ok(automaton) = image.validated_automaton(bytes) {
             automaton.try_search_fwd(&input)
@@ -438,7 +493,7 @@ impl AddressExpression<'_> {
         };
         found
             .map(|found| found.is_some())
-            .map_err(|_| AutomatonMalformed)
+            .map_err(|_| AutomatonMalformed.into())
     }
 }
 
@@ -493,5 +548,47 @@ impl DisplayedText {
             .get(after.saturating_sub(1))
             .copied()
             .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+mod tests {
+    use super::*;
+
+    const LEAST_UNITS_FOR_A_STATE: u64 = 30;
+
+    #[test]
+    fn every_state_an_address_expression_compiles_to_is_charged() {
+        let units_to_compile = |text: &str| {
+            let meter = WorkMeter::unlimited();
+            CompiledText::of(text, &meter).unwrap();
+            meter.spent()
+        };
+        let (fewer, more) = (
+            units_to_compile("(abcd){100}"),
+            units_to_compile("(abcd){200}"),
+        );
+        assert!(
+            more >= fewer + 4 * 100 * LEAST_UNITS_FOR_A_STATE,
+            "{fewer} units, and {more} for 400 states more"
+        );
+    }
+
+    #[test]
+    fn an_address_like_one_looked_up_before_costs_less_to_look_up() {
+        let text = format!("[ab]*a[ab]{{12}}bank{}", "[ab]".repeat(8));
+        let expression = CompiledText::of(&text, &WorkMeter::unlimited()).unwrap();
+        let address = b"abbaabab".repeat(100);
+        let looked_up = || {
+            let meter = WorkMeter::unlimited();
+            assert!(!expression.matches(&address, &meter).unwrap());
+            meter.spent()
+        };
+        let (first, again) = (looked_up(), looked_up());
+        assert!(
+            2 * again < first,
+            "{again} units after {first} units for the same address"
+        );
     }
 }
