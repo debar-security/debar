@@ -7,6 +7,7 @@ from xml.etree import ElementTree
 LISTED = "listed.json"
 RAN = "junit.xml"
 SECONDS_WORTH_A_LINE = 1
+LISTS = 2
 
 
 class NotAll(Exception):
@@ -50,6 +51,8 @@ def every_test_ran_once(shares):
             if tests != others and tests & others:
                 raise NotAll(f"{share.name} and {first} list different tests")
         lists.setdefault(tests, share.name)
+    if len(lists) != LISTS:
+        raise NotAll(f"the shares hold {len(lists)} lists of tests, not that of acceptance and that of all the others")
     whole = frozenset().union(*lists)
     seconds = [test for share in shares for test in ran(share)]
     times = Counter(name for name, _ in seconds)
