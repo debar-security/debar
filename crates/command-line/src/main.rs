@@ -661,6 +661,9 @@ fn update_command(options: &[OsString]) -> ExitCode {
             if let UpdateOutcome::Published(publication)
             | UpdateOutcome::PublishedWithWarnings { publication, .. } = &outcome
             {
+                for warning in &publication.compiler_warnings {
+                    warn(warning);
+                }
                 report.extend(
                     publication
                         .indicators_not_read

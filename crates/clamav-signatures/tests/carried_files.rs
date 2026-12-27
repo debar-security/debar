@@ -25,9 +25,9 @@ use debar_image::{
 };
 
 use signature_program_text::{
-    A_CALL_NO_DEBAR_KNOWS, A_CALL_NOT_BUILT_YET, PLACES_NOT_BUILT_YET, TRIGGERED,
-    for_a_later_functionality_level, that_stops_what_runs_it, using_a_call_no_debar_knows,
-    using_a_call_not_built_yet,
+    A_CALL_NO_DEBAR_KNOWS, A_CALL_NOT_BUILT_YET, METADATA_HOOK, PLACES_NOT_BUILT_YET, START_UP,
+    TRIGGERED, for_a_later_functionality_level, that_stops_what_runs_it,
+    using_a_call_no_debar_knows, using_a_call_not_built_yet,
 };
 
 struct Compiled {
@@ -963,6 +963,163 @@ fn a_program_debar_cannot_run_yet_is_left_out_with_what_it_needs() {
     let runnable = that_stops_what_runs_it(TRIGGERED, TRIGGER, None);
     let compiled = compile_files(&[("own.cbc", runnable.as_bytes())]).unwrap();
     assert_eq!(compiled.account.signatures_left_out(), Vec::new());
+}
+
+#[test]
+fn a_program_of_a_kind_that_never_runs_is_accepted_whatever_it_needs() {
+    const TRIGGER_NOT_MATCHED_YET: &str = "Own;Engine:51-255,Target:0;0&1;41424344;0/(?(?=a)b|c)/";
+    let beside = that_stops_what_runs_it(TRIGGERED, TRIGGER, None);
+    for (kind, readiness) in [
+        (METADATA_HOOK, ProgramReadiness::NeverRuns),
+        (START_UP, ProgramReadiness::NotObeyed),
+    ] {
+        let attached = |trigger, call| that_stops_what_runs_it(kind, trigger, call);
+        for (case, program) in [
+            ("alone", attached("", None)),
+            ("with a trigger", attached(TRIGGER, None)),
+            (
+                "with a trigger not matched yet",
+                attached(TRIGGER_NOT_MATCHED_YET, None),
+            ),
+            (
+                "with a call not built yet",
+                attached("", Some(&A_CALL_NOT_BUILT_YET)),
+            ),
+            (
+                "with a call beyond those known",
+                attached("", Some(&A_CALL_NO_DEBAR_KNOWS)),
+            ),
+            (
+                "with a value beyond those known",
+                attached("", None).replacen(
+                    &format!("\nG{}", number(0)),
+                    &format!("\nG{}", number(0x9000)),
+                    1,
+                ),
+            ),
+        ] {
+            let case = format!("kind {kind} {case}");
+            let files = [
+                ("beside.cbc", beside.as_bytes()),
+                ("first.cbc", program.as_bytes()),
+                ("second.cbc", program.as_bytes()),
+            ];
+
+            let compiled = compile_files(&files).unwrap();
+
+            assert_eq!(compiled.account.signatures_left_out(), Vec::new(), "{case}");
+            for file in ["first.cbc", "second.cbc"] {
+                assert!(
+                    outcomes(&compiled, file)
+                        .iter()
+                        .all(|outcome| *outcome == LineOutcome::NeverReports),
+                    "{case}"
+                );
+                let listed: Vec<_> = compiled
+                    .account
+                    .programs
+                    .iter()
+                    .filter(|program| program.identifier == file)
+                    .collect();
+                assert_eq!(listed.len(), 1, "{case}");
+                assert_eq!(listed[0].readiness, readiness, "{case}");
+                assert_eq!(listed[0].image_program, None, "{case}");
+            }
+            assert_eq!(
+                compiled.image,
+                compile_files(&files[..1]).unwrap().image,
+                "{case}: the image is the one without it"
+            );
+            assert!(!holds_a_signature(&files[1..]), "{case}");
+        }
+        let of_an_unknown_format =
+            compile_files(&[("own.cbc", of_format_9(&attached("", None)).as_bytes())]).unwrap();
+        assert!(
+            matches!(
+                of_an_unknown_format.account.programs[0].readiness,
+                ProgramReadiness::NotYetRunnable(_)
+            ),
+            "kind {kind}: what a program of an unknown format says of its kind is not known"
+        );
+        let malformed = attached("", None).replacen("\nA", "\nX", 1);
+        assert!(
+            matches!(
+                compile_files(&[("own.cbc", malformed.as_bytes())]),
+                Err(DatabaseError::MalformedProgram { .. })
+            ),
+            "kind {kind}"
+        );
+        let later = attached("", None).replacen(
+            &format!("{}{}", number(kind), number(51)),
+            &format!("{}{}", number(kind), number(1_000)),
+            1,
+        );
+        let compiled = compile_files(&[("own.cbc", later.as_bytes())]).unwrap();
+        assert_eq!(compiled.account.programs, Vec::new(), "kind {kind}");
+    }
+}
+
+#[test]
+fn only_a_program_on_metadata_or_on_the_loading_of_the_databases_is_one_that_never_runs() {
+    for (kind, trigger, never_runs) in [
+        (START_UP, "", Some(ProgramReadiness::NotObeyed)),
+        (TRIGGERED, TRIGGER, None),
+        (257, "", None),
+        (258, "", None),
+        (259, "", None),
+        (METADATA_HOOK, "", Some(ProgramReadiness::NeverRuns)),
+        (261, "", None),
+        (262, "", None),
+    ] {
+        let program = that_stops_what_runs_it(kind, trigger, None);
+
+        let compiled = compile_files(&[("own.cbc", program.as_bytes())]).unwrap();
+
+        let readiness = &compiled.account.programs[0].readiness;
+        match never_runs {
+            Some(expected) => assert_eq!(*readiness, expected, "kind {kind}"),
+            None => assert!(
+                !matches!(
+                    readiness,
+                    ProgramReadiness::NeverRuns | ProgramReadiness::NotObeyed
+                ) && !outcomes(&compiled, "own.cbc").contains(&LineOutcome::NeverReports),
+                "kind {kind}: {readiness:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn the_trigger_of_a_program_that_never_runs_is_read_like_any_other() {
+    const LACKS_A_SUBSIGNATURE: &str = "Test.Program;Engine:51-255,Target:0;0&1;41424344";
+    for kind in [TRIGGERED, START_UP, METADATA_HOOK] {
+        let program = that_stops_what_runs_it(kind, LACKS_A_SUBSIGNATURE, None);
+
+        let compiled = compile_files(&[("own.cbc", program.as_bytes())]);
+
+        assert!(compiled.is_err(), "kind {kind}");
+    }
+}
+
+#[test]
+fn a_program_that_never_runs_whose_name_is_ignored_is_ignored() {
+    for kind in [START_UP, METADATA_HOOK] {
+        let program = that_stops_what_runs_it(kind, TRIGGER, None);
+
+        let compiled = compile_files(&[
+            ("own.cbc", program.as_bytes()),
+            ("own.ign2", b"Test.Program\n"),
+        ])
+        .unwrap();
+
+        assert!(
+            outcomes(&compiled, "own.cbc")
+                .iter()
+                .all(|outcome| *outcome == LineOutcome::Ignored),
+            "kind {kind}"
+        );
+        assert_eq!(compiled.account.programs, Vec::new(), "kind {kind}");
+    }
 }
 
 #[test]

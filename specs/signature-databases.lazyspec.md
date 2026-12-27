@@ -67,9 +67,9 @@ What becomes of the databases a user loads: every line accounted for, and the im
 ## An Operator's Own Signature That Debar Does Not Support Fails The Compile
 
 - A database of a kind Debar does not support, such as YARA rules, fails the compile, and so does a signature in a supported database that uses something Debar does not support, such as a conditional group in a regular expression.
-- So does a signature program that uses a call Debar does not answer yet or an operation it does not support yet, that is attached to a place Debar runs no program at yet (a PDF, any file before its kind is known, or the loading of the databases), or whose trigger Debar does not match yet, in a file of its own or in an unsigned container. It does so whether `matching.unsigned-programs` is on or off, since a setting of a scan does not change what an image holds.
+- So does a signature program that uses a call Debar does not answer yet or an operation it does not support yet, that is attached to a place Debar runs no program at yet (a PDF), or whose trigger Debar does not match yet, in a file of its own or in an unsigned container. It does so whether `matching.unsigned-programs` is on or off, since a setting of a scan does not change what an image holds.
 - So does a signature program of a format, or that declares calls or values of the engine, beyond those Debar knows.
-- A signature program outside the functionality level, or proven inert, does not.
+- A signature program outside the functionality level, proven inert or of a kind that never runs does not.
 - The refusal names each such file, what it holds, how many lines are concerned and, for a signature program, the calls and places not built yet that it needs.
 - No image is written.
 - With `--skip-unsupported-signatures` the image is compiled without them, and the compiler names each such file and its account lists it in `signatures_left_out`.
@@ -78,6 +78,24 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - With it, databases that hold no other signature still fail the compile.
 - An `.ioc` file in an encoding Debar does not read is such a file.
 - A YARA file that holds only comments leaves nothing out and does not fail the compile.
+
+## A Signature Program Of A Kind That Never Runs Is Accepted And Takes Nothing From A Scan
+
+- Two kinds of signature program never run: those attached to the metadata of a file, which the signature format runs only with an option that is off by default and that Debar has not, and those attached to the loading of the databases, which can only turn other programs off.
+- Such a program compiles, alone or beside others of its kind, in a file of its own or in a container, whatever call or value it needs and whatever its trigger asks for. One that is malformed fails the compile, and one of a format Debar does not know waits, since its kind is not known.
+- The image is the one compiled without it. No scan result counts it in `signatures_left_out`, and no file is `incomplete` because of it.
+- Every other signature program runs as it would without it, so one attached to the loading of the databases turns none off.
+- The account counts the first kind in `never_runs` and the second in `not_obeyed`, and its entry in `programs` gives `state` `never runs` or `not obeyed`, `container`, `identifier` and `place`, `metadata` or `start-up`. Their lines are counted as never reported.
+- The compiler warns of those attached to the loading of the databases, naming each, whatever it asks for. It gives no warning of the others.
+- The compiler names each file, and each container, that holds only programs that never run.
+- A folder that holds no other signature holds none.
+
+## An Operator's Own Signature Program Is Compiled Whether It May Run Or Not, And Named Where It Is Passed Over
+
+- A signature program in a file of its own or in an unsigned container compiles, and the compile does not know whether `matching.unsigned-programs` will be on.
+- With the setting on, a scan runs it where its trigger matches or its place is reached, and reports what it names.
+- With it off, a scan names it there, with the setting, and the file is `incomplete`, never `clean`. The other signatures of the folder detect either way.
+- A folder that holds nothing else compiles, and the compiler names the setting.
 
 ## A Signature The Signature Format Loads But Never Reports Does Not Fail The Compile
 

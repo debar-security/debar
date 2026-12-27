@@ -376,7 +376,7 @@ const FILE_KINDS: [(&str, FileKind); 38] = [
     ("zmd", FileKind::ArchiveEntries(ObjectKind::Zip)),
 ];
 
-const NOT_SIGNATURES: &str = "not signatures";
+pub(crate) const NOT_SIGNATURES: &str = "not signatures";
 const YARA_RULES: &str = "YARA rules";
 const INDICATORS_IN_ANOTHER_ENCODING: &str =
     "indicators of compromise in an encoding Debar does not read";
@@ -583,7 +583,6 @@ struct Loader<'i> {
     certificate_rules: CertificateRulesInForce,
     icon_groups: Option<IconGroups>,
     url_rules: UrlRulesInForce,
-    startup_program_loaded: bool,
     proof_steps: BTreeMap<String, DatabaseProofSteps>,
     proof_bounds: ProgramProofBounds,
     dates: CertificateDatesRule,
@@ -628,7 +627,6 @@ impl<'i> Loader<'i> {
             certificate_rules: CertificateRulesInForce::default(),
             icon_groups: None,
             url_rules: UrlRulesInForce::default(),
-            startup_program_loaded: false,
             proof_steps: BTreeMap::new(),
             proof_bounds,
             dates,
@@ -1558,40 +1556,58 @@ impl<'i> Loader<'i> {
         };
         let parsed = match read_program(contents, source.member.is_some()).map_err(malformed)? {
             ReadProgram::Skipped(skip) => {
-                let (outcome, needs) = match skip {
-                    ProgramSkip::FunctionalityLevel => {
-                        (LineOutcome::OutsideFunctionalityLevel, Vec::new())
+                match skip {
+                    ProgramSkip::FunctionalityLevel => self.record_every_line(
+                        source,
+                        kind,
+                        contents,
+                        LineOutcome::OutsideFunctionalityLevel,
+                    ),
+                    ProgramSkip::BeyondThisDebar {
+                        beyond,
+                        kind: attached_to,
+                    } => {
+                        let loaded = self.account_for_a_program_not_in_the_image(
+                            source,
+                            attached_to,
+                            ProgramNeed::BeyondThisDebar(beyond),
+                        );
+                        self.record_program(source, kind, contents, loaded);
                     }
-                    ProgramSkip::BeyondThisDebar(beyond) => {
-                        let needs = vec![ProgramNeed::BeyondThisDebar(beyond)];
-                        self.account_for_a_program_not_in_the_image(source, &needs);
-                        (LineOutcome::NotYetCompiled, needs)
-                    }
-                };
-                let lines = lines(contents).map(|_| outcome).collect();
-                self.record_needing(source, Some(kind), lines, needs);
+                }
                 return Ok(());
             }
             ReadProgram::Program(parsed) => parsed,
         };
-        if parsed.kind == ProgramKind::Startup {
-            if self.startup_program_loaded {
-                return Err(malformed(MalformedProgram::SecondStartupProgram));
+        let loaded = match (
+            parsed.trigger,
+            ProgramReadiness::whatever_it_needs(parsed.kind),
+        ) {
+            (Some(trigger), _) => self.load_program_trigger(source, &parsed, trigger)?,
+            (None, Some(readiness)) => {
+                self.account_for_a_program_that_never_runs(source, readiness)
             }
-            self.startup_program_loaded = true;
-        }
-        let loaded = match parsed.trigger {
-            None => self.add_program(source, &parsed, false)?.1,
-            Some(trigger) => self.load_program_trigger(source, &parsed, trigger)?,
+            (None, None) => self.add_program(source, &parsed, false)?.1,
         };
+        self.record_program(source, kind, contents, loaded);
+        Ok(())
+    }
+
+    fn record_program(
+        &mut self,
+        source: &Source<'_>,
+        kind: FileKind,
+        contents: &[u8],
+        loaded: LoadedProgram,
+    ) {
         let (outcome, needs) = match loaded {
             LoadedProgram::Compiled => (LineOutcome::Compiled, Vec::new()),
             LoadedProgram::Ignored => (LineOutcome::Ignored, Vec::new()),
             LoadedProgram::Needing(needs) => (LineOutcome::NotYetCompiled, needs),
+            LoadedProgram::NeverRun => (LineOutcome::NeverReports, Vec::new()),
         };
         let lines = lines(contents).map(|_| outcome).collect();
         self.record_needing(source, Some(kind), lines, needs);
-        Ok(())
     }
 
     fn add_program(
@@ -1608,14 +1624,27 @@ impl<'i> Loader<'i> {
         let proven_inert =
             program_inertness::proven_inert(parsed, self.proof_bounds, database_steps);
         let whether_it_ends_matters = parsed.kind.hook_objects() != HookObjects::None;
-        let (body, readiness) = if proven_inert && !whether_it_ends_matters {
-            (None, ProgramReadiness::Inert)
+        let (body, readiness, loaded) = if proven_inert && !whether_it_ends_matters {
+            (None, ProgramReadiness::Inert, LoadedProgram::Compiled)
         } else {
             match program_lowering::lower(parsed, triggered) {
-                Lowering::Runnable(body) if proven_inert => (Some(body), ProgramReadiness::Inert),
-                Lowering::Runnable(body) => (Some(body), ProgramReadiness::Runnable),
-                Lowering::NotYetRunnable(_) if proven_inert => (None, ProgramReadiness::Inert),
-                Lowering::NotYetRunnable(needs) => (None, ProgramReadiness::NotYetRunnable(needs)),
+                Lowering::Runnable(body) => (
+                    Some(body),
+                    if proven_inert {
+                        ProgramReadiness::Inert
+                    } else {
+                        ProgramReadiness::Runnable
+                    },
+                    LoadedProgram::Compiled,
+                ),
+                Lowering::NotYetRunnable(_) if proven_inert => {
+                    (None, ProgramReadiness::Inert, LoadedProgram::Compiled)
+                }
+                Lowering::NotYetRunnable(needs) => (
+                    None,
+                    ProgramReadiness::NotYetRunnable(needs.clone()),
+                    LoadedProgram::Needing(needs),
+                ),
             }
         };
         self.image
@@ -1631,10 +1660,6 @@ impl<'i> Loader<'i> {
                 body,
             })
             .map_err(DatabaseError::Image)?;
-        let loaded = match &readiness {
-            ProgramReadiness::Runnable | ProgramReadiness::Inert => LoadedProgram::Compiled,
-            ProgramReadiness::NotYetRunnable(needs) => LoadedProgram::Needing(needs.clone()),
-        };
         self.account.programs.push(ProgramAccount {
             container: source.file_name(),
             identifier,
@@ -1647,13 +1672,32 @@ impl<'i> Loader<'i> {
     fn account_for_a_program_not_in_the_image(
         &mut self,
         source: &Source<'_>,
-        needs: &[ProgramNeed],
-    ) {
+        kind: Option<ProgramKind>,
+        need: ProgramNeed,
+    ) -> LoadedProgram {
+        if let Some(readiness) = kind.and_then(ProgramReadiness::whatever_it_needs) {
+            return self.account_for_a_program_that_never_runs(source, readiness);
+        }
+        let needs = vec![need];
+        self.account_without_the_image(source, ProgramReadiness::NotYetRunnable(needs.clone()));
+        LoadedProgram::Needing(needs)
+    }
+
+    fn account_for_a_program_that_never_runs(
+        &mut self,
+        source: &Source<'_>,
+        readiness: ProgramReadiness,
+    ) -> LoadedProgram {
+        self.account_without_the_image(source, readiness);
+        LoadedProgram::NeverRun
+    }
+
+    fn account_without_the_image(&mut self, source: &Source<'_>, readiness: ProgramReadiness) {
         self.account.programs.push(ProgramAccount {
             container: source.file_name(),
             identifier: source.member.unwrap_or(source.file).to_owned(),
             image_program: None,
-            readiness: ProgramReadiness::NotYetRunnable(needs.to_vec()),
+            readiness,
         });
     }
 
@@ -1674,9 +1718,11 @@ impl<'i> Loader<'i> {
         let signature = match read {
             ReadLogicalLine::Ignored => return Ok(LoadedProgram::Ignored),
             ReadLogicalLine::NotYetCompiled { .. } => {
-                let needs = vec![ProgramNeed::TriggerForm];
-                self.account_for_a_program_not_in_the_image(source, &needs);
-                return Ok(LoadedProgram::Needing(needs));
+                return Ok(self.account_for_a_program_not_in_the_image(
+                    source,
+                    Some(parsed.kind),
+                    ProgramNeed::TriggerForm,
+                ));
             }
             ReadLogicalLine::Comment
             | ReadLogicalLine::NameNotText(_)
@@ -1690,6 +1736,9 @@ impl<'i> Loader<'i> {
             }
             ReadLogicalLine::Signature(signature) => signature,
         };
+        if let Some(readiness) = ProgramReadiness::whatever_it_needs(parsed.kind) {
+            return Ok(self.account_for_a_program_that_never_runs(source, readiness));
+        }
         let (program, loaded) = self.add_program(source, parsed, true)?;
         let outcome = if parsed.kind == ProgramKind::Logical {
             LogicalOutcome::RunProgram(program)
@@ -1810,6 +1859,7 @@ enum LoadedProgram {
     Compiled,
     Ignored,
     Needing(Vec<ProgramNeed>),
+    NeverRun,
 }
 
 fn feature_needed_by(signature: &LogicalLine<'_>) -> Option<EngineFeature> {
@@ -1864,8 +1914,13 @@ fn member_kind(member: &Member) -> Option<FileKind> {
 }
 
 #[cfg(test)]
+#[path = "../../../acceptance/tests/builders/signature_program_text.rs"]
+#[allow(dead_code, clippy::unwrap_used, clippy::indexing_slicing)]
+mod signature_program_text;
+
+#[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use debar_clamav_update_rules::DATABASE_EXTENSIONS;
     use debar_image::{DigestAlgorithm, Image, PartitionKey};
@@ -1881,6 +1936,44 @@ mod tests {
         compiled.sort_unstable();
         named.sort_unstable();
         assert_eq!(compiled, named);
+    }
+
+    #[test]
+    fn a_program_its_publisher_signed_that_never_runs_is_no_loss_to_warn_of() {
+        for (kind, readiness) in [
+            (
+                signature_program_text::METADATA_HOOK,
+                ProgramReadiness::NeverRuns,
+            ),
+            (
+                signature_program_text::START_UP,
+                ProgramReadiness::NotObeyed,
+            ),
+        ] {
+            let program = signature_program_text::that_turns_every_program_off(kind, "");
+            let mut image = ImageBuilder::new();
+            let source = Source {
+                file: "bytecode.cvd",
+                member: Some("new.cbc"),
+                official: true,
+                signed: true,
+            };
+            let mut loader = Loader::new(
+                &mut image,
+                Account::default(),
+                ProgramProofBounds::DEFAULT,
+                CertificateDatesRule::NO_CERTIFICATE_IS_VALID,
+            );
+
+            loader
+                .load_program(&source, FileKind::Programs, program.as_bytes())
+                .unwrap();
+
+            assert_eq!(loader.account.programs.len(), 1);
+            assert_eq!(loader.account.programs[0].readiness, readiness);
+            assert_eq!(loader.account.programs[0].image_program, None);
+            assert_eq!(loader.account.signatures_left_out(), Vec::new());
+        }
     }
 
     const DIGEST_BYTES: [u8; 16] = [

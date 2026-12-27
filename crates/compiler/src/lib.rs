@@ -26,6 +26,8 @@ pub use debar_image::ProgramProofBounds;
 
 pub const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
 pub const INDICATORS_LINE_PREFIX: &str = "indicators: ";
+pub const WARNING_LINE_PREFIX: &str = "warning: ";
+pub const NEVER_RUN_LINE_PREFIX: &str = "only programs that never run: ";
 pub const OUTPUTS_LEFT: &str = "its unfinished outputs are left for whoever ran it to remove: ";
 pub const MOST_FILES_NAMED: usize = 10;
 

@@ -1,5 +1,8 @@
 pub const TRIGGERED: u64 = 256;
 pub const PDF_HOOK: u64 = 258;
+pub const ELF_HOOK: u64 = 261;
+pub const START_UP: u64 = 1;
+pub const METADATA_HOOK: u64 = 260;
 
 pub struct Unbuilt {
     pub number: u64,
@@ -16,20 +19,10 @@ pub const A_CALL_NO_DEBAR_KNOWS: Unbuilt = Unbuilt {
     needs: "calls up to number 200, where this Debar knows 107",
 };
 
-pub const PLACES_NOT_BUILT_YET: [Unbuilt; 3] = [
-    Unbuilt {
-        number: 1,
-        needs: "running programs when the databases are loaded",
-    },
-    Unbuilt {
-        number: PDF_HOOK,
-        needs: "running programs on PDF documents",
-    },
-    Unbuilt {
-        number: 260,
-        needs: "running programs on every file before its kind is known",
-    },
-];
+pub const PLACES_NOT_BUILT_YET: [Unbuilt; 1] = [Unbuilt {
+    number: PDF_HOOK,
+    needs: "running programs on PDF documents",
+}];
 
 const FIRST_LEVEL_WITH_PROGRAMS: u64 = 51;
 const LEVEL_LATER_THAN_DEBARS: u64 = 1_000;
@@ -42,6 +35,13 @@ const JUMP: u64 = 18;
 const RETURN: u64 = 19;
 const I32: u64 = 32;
 const RESULT_THAT_STOPS: u64 = 0x000c_ea5e;
+const ARRAY_TYPE: u64 = 4;
+const BYTE: u64 = 8;
+const POINTER_TO_BYTES: u64 = 65;
+const NO_TYPE: u64 = 0;
+const CALL_THE_SCANNER: u64 = 33;
+const NAME_A_DETECTION: u64 = 5;
+const TURN_PROGRAMS_OFF: u64 = 73;
 
 fn number(value: u64) -> String {
     let mut nibbles = String::new();
@@ -166,6 +166,113 @@ fn stopping_what_runs_it(
             number(1)
         ),
         returning(RESULT_THAT_STOPS),
+        "S source".to_owned(),
+    ])
+}
+
+pub fn that_names(kind: u64, trigger: &str, name: &str) -> String {
+    giving_a_text_to(kind, trigger, NAME_A_DETECTION, name, &[])
+}
+
+pub fn that_turns_every_program_off(kind: u64, trigger: &str) -> String {
+    giving_a_text_to(kind, trigger, TURN_PROGRAMS_OFF, "why", &[1])
+}
+
+fn giving_a_text_to(
+    kind: u64,
+    trigger: &str,
+    call: u64,
+    given: &str,
+    further_numbers: &[u64],
+) -> String {
+    let held = u64::try_from(given.len()).unwrap();
+    let shape = [I32, POINTER_TO_BYTES, I32]
+        .into_iter()
+        .chain(further_numbers.iter().map(|_| I32));
+    let array_type = FIRST_DEFINED_TYPE.wrapping_add(1);
+    let function_type = [
+        fixed(FUNCTION_TYPE, 1),
+        number(u64::try_from(shape.clone().count()).unwrap()),
+        shape.map(number).collect(),
+    ]
+    .concat();
+    let bare = |value| {
+        let constant = constant(value, 0);
+        constant
+            .chars()
+            .take(constant.len().wrapping_sub(1))
+            .collect::<String>()
+    };
+    let text_bytes: String = given.bytes().map(|byte| bare(u64::from(byte))).collect();
+    let numbers: String = [held]
+        .iter()
+        .chain(further_numbers)
+        .map(|value| constant(*value, 4))
+        .collect();
+    text(&[
+        header(kind, FIRST_LEVEL_WITH_PROGRAMS, 2),
+        trigger.to_owned(),
+        [
+            "T".to_owned(),
+            fixed(FIRST_DEFINED_TYPE, 2),
+            function_type,
+            fixed(ARRAY_TYPE, 1),
+            number(held),
+            number(BYTE),
+        ]
+        .concat(),
+        [
+            "E".to_owned(),
+            number(HIGHEST_CALL_OF_THE_FORMAT),
+            number(1),
+            number(call),
+            number(FIRST_DEFINED_TYPE),
+            empty_string(),
+        ]
+        .concat(),
+        [
+            "G".to_owned(),
+            number(0),
+            number(3),
+            number(NO_TYPE),
+            "@`".to_owned(),
+            number(array_type),
+            text_bytes,
+            number(0),
+            number(POINTER_TO_BYTES),
+            bare(0),
+            bare(1),
+            number(0),
+        ]
+        .concat(),
+        [
+            "A".to_owned(),
+            fixed(0, 1),
+            number(I32),
+            "L".to_owned(),
+            number(1),
+            number(I32),
+            fixed(0, 1),
+            "F".to_owned(),
+            number(2),
+            number(1),
+        ]
+        .concat(),
+        [
+            "B".to_owned(),
+            number(I32),
+            number(0),
+            fixed(CALL_THE_SCANNER, 2),
+            fixed(
+                u64::try_from(further_numbers.len().wrapping_add(2)).unwrap(),
+                1,
+            ),
+            number(call),
+            constant(2, 0),
+            numbers,
+            returning(0).chars().skip(1).collect(),
+        ]
+        .concat(),
         "S source".to_owned(),
     ])
 }

@@ -28,10 +28,10 @@ use rar_archive::{Checksum, Entry, Format, rar_archive};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use signature_program_text::{
-    A_CALL_NO_DEBAR_KNOWS, A_CALL_NOT_BUILT_YET, PLACES_NOT_BUILT_YET, TRIGGERED,
-    for_a_later_functionality_level, that_stops_what_runs_it,
-    triggerless_pdf_hook_copying_into_one_more_value_in_each_of, using_a_call_no_debar_knows,
-    using_a_call_not_built_yet,
+    A_CALL_NO_DEBAR_KNOWS, A_CALL_NOT_BUILT_YET, ELF_HOOK, METADATA_HOOK, PLACES_NOT_BUILT_YET,
+    START_UP, TRIGGERED, for_a_later_functionality_level, that_names, that_stops_what_runs_it,
+    that_turns_every_program_off, triggerless_pdf_hook_copying_into_one_more_value_in_each_of,
+    using_a_call_no_debar_knows, using_a_call_not_built_yet,
 };
 
 const HASH_LINE_OUTCOMES: [&str; 5] = [
@@ -945,6 +945,326 @@ fn a_program_debar_runs_or_that_does_nothing_does_not_fail_the_compile() {
             serde_json::json!([]),
             "{REQUIREMENT}: {case}"
         );
+    }
+}
+
+fn scanned_with_unsigned_programs(
+    allowed: bool,
+    image: &std::path::Path,
+    file: &std::path::Path,
+) -> Value {
+    let output = std::process::Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg(format!("--matching.unsigned-programs={allowed}"))
+        .arg(file)
+        .output()
+        .unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn names_detected(record: &Value) -> Vec<&str> {
+    record["detections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|detection| detection["name"].as_str().unwrap())
+        .collect()
+}
+
+fn assert_a_scan_takes_the_rest_whole(
+    image: &std::path::Path,
+    (asking, detected): (&std::path::Path, &str),
+    other: &std::path::Path,
+    case: &str,
+) {
+    let found = scanned_with_unsigned_programs(true, image, asking);
+    assert_eq!(names_detected(&found), [detected], "{case}: {found}");
+    let clean = scanned_with_unsigned_programs(true, image, other);
+    assert_eq!(clean["verdict"], "clean", "{case}: {clean}");
+    for record in [found, clean] {
+        assert!(
+            record.get("signatures_left_out").is_none()
+                && !record.to_string().contains("not-scanned"),
+            "{case}: {record}"
+        );
+    }
+}
+
+fn assert_the_account_names_both_as_never_run(
+    account: &Value,
+    (form, state, place): (&str, &str, &str),
+    case: &str,
+) {
+    let nothing = serde_json::json!([]);
+    assert_eq!(account["signatures_left_out"], nothing, "{case}");
+    let programs = &account["signature_programs"];
+    let of_state = |wanted: &str| if state == wanted { 2 } else { 0 };
+    for (counted, expected) in [
+        ("runnable", 1),
+        ("not_yet_runnable", 0),
+        ("inert", 0),
+        ("never_runs", of_state("never runs")),
+        ("not_obeyed", of_state("not obeyed")),
+    ] {
+        assert_eq!(programs[counted], expected, "{case}: {counted}");
+    }
+    let listed: Vec<&Value> = programs["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|program| program["identifier"] != "beside.cbc")
+        .collect();
+    let expected = ["first.cbc", "second.cbc"].map(|identifier| {
+        serde_json::json!({
+            "container": if form == "files" { identifier } else { "own.cud" },
+            "identifier": identifier,
+            "state": state,
+            "place": place,
+            "code_in_image": false,
+        })
+    });
+    assert_eq!(listed, expected.iter().collect::<Vec<_>>(), "{case}");
+}
+
+fn assert_what_the_compiler_says(
+    compiled: &std::process::Output,
+    (form, obeyed_warning): (&str, bool),
+    case: &str,
+) {
+    let said = String::from_utf8_lossy(&compiled.stderr);
+    let (named, holding_only_them) = if form == "files" {
+        ("first.cbc, second.cbc", vec!["first.cbc", "second.cbc"])
+    } else {
+        (
+            "first.cbc in own.cud, second.cbc in own.cud",
+            vec!["own.cud"],
+        )
+    };
+    assert_eq!(
+        said.contains(&format!("not obeyed: {named};")),
+        obeyed_warning,
+        "{case}: {said}"
+    );
+    assert_eq!(
+        said.lines()
+            .filter_map(|line| line.strip_prefix("debar-compiler: only programs that never run: "))
+            .collect::<Vec<_>>(),
+        holding_only_them,
+        "{case}: {said}"
+    );
+    assert!(
+        !said.contains("compiled without") && !said.contains("not built"),
+        "{case}: {said}"
+    );
+}
+
+#[test]
+fn a_signature_program_of_a_kind_that_never_runs_is_accepted_and_takes_nothing_from_a_scan() {
+    const REQUIREMENT: &str =
+        "A Signature Program Of A Kind That Never Runs Is Accepted And Takes Nothing From A Scan";
+    const DETECTED: &str = "Own.Named";
+    let directory = scratch_directory("programs-that-never-run").unwrap();
+    let input = directory.join("input.txt");
+    write_file(&input, b"a PROGRAM is asked for\n").unwrap();
+    let other = directory.join("other.txt");
+    write_file(&other, b"nothing any signature looks for\n").unwrap();
+    let beside = that_names(TRIGGERED, PROGRAM_TRIGGER, DETECTED);
+    let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+    for (kind, state, place, obeyed_warning) in [
+        (METADATA_HOOK, "never runs", "metadata", false),
+        (START_UP, "not obeyed", "start-up", true),
+    ] {
+        for (needing, program) in [
+            ("nothing", that_turns_every_program_off(kind, "")),
+            (
+                "a-trigger",
+                that_turns_every_program_off(kind, PROGRAM_TRIGGER),
+            ),
+            (
+                "a-call",
+                that_stops_what_runs_it(kind, "", Some(&A_CALL_NOT_BUILT_YET)),
+            ),
+            (
+                "an-unknown-call",
+                that_stops_what_runs_it(kind, "", Some(&A_CALL_NO_DEBAR_KNOWS)),
+            ),
+        ] {
+            let contained = unsigned_container(
+                "own",
+                1,
+                &[
+                    ("first.cbc", program.as_bytes()),
+                    ("second.cbc", program.as_bytes()),
+                ],
+                0,
+            );
+            for (form, files) in [
+                (
+                    "files",
+                    vec![
+                        ("first.cbc", program.as_bytes()),
+                        ("second.cbc", program.as_bytes()),
+                    ],
+                ),
+                ("container", vec![("own.cud", contained.as_slice())]),
+            ] {
+                let case = format!("kind-{kind}-needing-{needing}-{form}");
+                let together = [&[good, ("beside.cbc", beside.as_bytes())][..], &files].concat();
+                let databases = folder_of(&directory, &case, &together);
+
+                let compiled = compiled_with(&[], &databases, &directory, &case);
+
+                assert!(
+                    compiled.status.success(),
+                    "{REQUIREMENT}: {case}: {compiled:?}"
+                );
+                assert_what_the_compiler_says(
+                    &compiled,
+                    (form, obeyed_warning),
+                    &format!("{REQUIREMENT}: {case}"),
+                );
+                let account: Value = serde_json::from_slice(
+                    &std::fs::read(directory.join(format!("{case}.account.json"))).unwrap(),
+                )
+                .unwrap();
+                assert_the_account_names_both_as_never_run(
+                    &account,
+                    (form, state, place),
+                    &format!("{REQUIREMENT}: {case}"),
+                );
+
+                assert_a_scan_takes_the_rest_whole(
+                    &directory.join(format!("{case}.image")),
+                    (&input, DETECTED),
+                    &other,
+                    &format!("{REQUIREMENT}: {case}"),
+                );
+            }
+        }
+        let program = that_turns_every_program_off(kind, "");
+        let case = format!("kind-{kind}-alone");
+        let alone = folder_of(&directory, &case, &[("own.cbc", program.as_bytes())]);
+        let refused = compile(&alone, &directory, "alone").err().unwrap().0;
+        assert!(
+            refused.contains("holds no signature"),
+            "{REQUIREMENT}: {refused}"
+        );
+    }
+    assert_the_warning_names_ten_and_counts_the_rest(&directory, good, REQUIREMENT);
+}
+
+fn assert_the_warning_names_ten_and_counts_the_rest(
+    directory: &std::path::Path,
+    good: (&str, &[u8]),
+    requirement: &str,
+) {
+    let program = that_turns_every_program_off(START_UP, "");
+    let names: Vec<String> = (10..22).map(|number| format!("{number}.cbc")).collect();
+    let mut files = vec![good];
+    files.extend(names.iter().map(|name| (name.as_str(), program.as_bytes())));
+    let case = "twelve-start-up-programs";
+    let databases = folder_of(directory, case, &files);
+
+    let compiled = compiled_with(&[], &databases, directory, case);
+
+    let said = String::from_utf8_lossy(&compiled.stderr);
+    let warned = format!("not obeyed: {} and 2 more;", names[..10].join(", "));
+    assert!(said.contains(&warned), "{requirement}: {said}");
+}
+
+#[test]
+fn an_operators_own_signature_program_is_compiled_whatever_the_setting_and_named_where_it_is_passed_over()
+ {
+    const REQUIREMENT: &str = "An Operator's Own Signature Program Is Compiled Whether It May Run Or Not, And Named Where It Is Passed Over";
+    let directory = scratch_directory("unsigned-programs-of-each-form").unwrap();
+    let triggering = directory.join("triggering.txt");
+    write_file(&triggering, b"a PROGRAM is asked for\n").unwrap();
+    let elf = directory.join("file.elf");
+    write_file(
+        &elf,
+        &[b"\x7fELF\x01\x01\x01".as_slice(), &[0; 300]].concat(),
+    )
+    .unwrap();
+    let other = directory.join("other.txt");
+    write_file(&other, b"nothing any signature looks for\n").unwrap();
+    let marked = directory.join("marked.txt");
+    write_file(&marked, OWN_TEXT).unwrap();
+    let triggered = that_names(TRIGGERED, PROGRAM_TRIGGER, "Own.Triggered");
+    let attached = that_names(ELF_HOOK, "", "Own.Attached");
+    for (case, program, passed_over_on, reported) in [
+        ("triggered", &triggered, &triggering, "Own.Triggered"),
+        ("attached", &attached, &elf, "Own.Attached"),
+    ] {
+        let contained = unsigned_container("own", 1, &[("own.cbc", program.as_bytes())], 0);
+        for (form, file, contents) in [
+            ("file", "own.cbc", program.as_bytes()),
+            ("container", "own.cud", contained.as_slice()),
+        ] {
+            let case = format!("{case}-{form}");
+            let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+            let databases = folder_of(&directory, &case, &[good, (file, contents)]);
+            let compiled = compile(&databases, &directory, &case).unwrap();
+            assert_eq!(
+                compiled.account["signature_programs"]["runnable"], 1,
+                "{REQUIREMENT}: {case}"
+            );
+            assert_eq!(
+                compiled.account["signatures_left_out"],
+                serde_json::json!([]),
+                "{REQUIREMENT}: {case}"
+            );
+            let scanned =
+                |allowed, file| scanned_with_unsigned_programs(allowed, &compiled.image, file);
+
+            let run = scanned(true, passed_over_on);
+            assert_eq!(run["verdict"], "detected", "{REQUIREMENT}: {case}: {run}");
+            assert_eq!(names_detected(&run), [reported], "{REQUIREMENT}: {case}");
+
+            let passed_over = scanned(false, passed_over_on);
+            assert_eq!(
+                passed_over["verdict"], "incomplete",
+                "{REQUIREMENT}: {case}: {passed_over}"
+            );
+            let findings = passed_over["findings"].as_array().unwrap();
+            assert_eq!(findings.len(), 1, "{REQUIREMENT}: {case}: {passed_over}");
+            for (field, value) in [
+                ("kind", "not-scanned"),
+                ("what", "signature-program"),
+                ("program", "own.cbc"),
+                ("cause", "setting"),
+                ("setting", "matching.unsigned-programs"),
+            ] {
+                assert_eq!(
+                    findings[0][field], value,
+                    "{REQUIREMENT}: {case}: {passed_over}"
+                );
+            }
+
+            for allowed in [true, false] {
+                assert_eq!(
+                    scanned(allowed, &other)["verdict"],
+                    "clean",
+                    "{REQUIREMENT}: {case}: {allowed}: no program would run on it"
+                );
+                assert_eq!(
+                    scanned(allowed, &marked)["verdict"],
+                    "detected",
+                    "{REQUIREMENT}: {case}: {allowed}: the other signatures detect"
+                );
+            }
+
+            let alone = folder_of(&directory, &format!("{case}-alone"), &[(file, contents)]);
+            let said = compiled_with(&[], &alone, &directory, &format!("{case}-alone"));
+            assert!(
+                said.status.success()
+                    && String::from_utf8_lossy(&said.stderr)
+                        .contains("every signature needs matching.unsigned-programs turned on"),
+                "{REQUIREMENT}: {case}: {said:?}"
+            );
+        }
     }
 }
 

@@ -81,7 +81,6 @@ pub enum MalformedProgram {
     MissingTerminator { line: usize },
     MissingTrigger,
     UnhandledKind(u64),
-    SecondStartupProgram,
     NotPrepared(&'static str),
 }
 
@@ -94,7 +93,10 @@ impl fmt::Display for MalformedProgram {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramSkip {
     FunctionalityLevel,
-    BeyondThisDebar(BeyondThisDebar),
+    BeyondThisDebar {
+        beyond: BeyondThisDebar,
+        kind: Option<ProgramKind>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -285,9 +287,10 @@ fn read_header(line: &[u8]) -> Result<ReadHeader, MalformedProgram> {
         return Ok(ReadHeader::Skipped(ProgramSkip::FunctionalityLevel));
     }
     if !is_a_known_format {
-        return Ok(ReadHeader::Skipped(ProgramSkip::BeyondThisDebar(
-            BeyondThisDebar::FormatLevel(format),
-        )));
+        return Ok(ReadHeader::Skipped(ProgramSkip::BeyondThisDebar {
+            beyond: BeyondThisDebar::FormatLevel(format),
+            kind: None,
+        }));
     }
     let (kind, _, _) = header.map_err(|_| MalformedProgram::InvalidHeader)?;
     let counts = (|| -> Result<(u64, u64), MalformedProgram> {
@@ -527,21 +530,24 @@ pub fn read_program(
     };
     let (number, types_line) = lines.next("types")?;
     read_types(&mut program, &mut Cursor::new(types_line, number))?;
+    let kind = program_kind(header.kind, trigger.is_some());
+    let skipped_for = |beyond| {
+        Ok(ReadProgram::Skipped(ProgramSkip::BeyondThisDebar {
+            beyond,
+            kind: kind.as_ref().ok().copied(),
+        }))
+    };
     let (number, apis_line) = lines.next("interface functions")?;
     let apis = match read_apis(&mut program, &mut Cursor::new(apis_line, number))? {
         Declared::Known(apis) => apis,
-        Declared::Beyond(beyond) => {
-            return Ok(ReadProgram::Skipped(ProgramSkip::BeyondThisDebar(beyond)));
-        }
+        Declared::Beyond(beyond) => return skipped_for(beyond),
     };
     let (number, globals_line) = lines.next("globals")?;
     let globals = match read_globals(&program, &mut Cursor::new(globals_line, number))? {
         Declared::Known(globals) => globals,
-        Declared::Beyond(beyond) => {
-            return Ok(ReadProgram::Skipped(ProgramSkip::BeyondThisDebar(beyond)));
-        }
+        Declared::Beyond(beyond) => return skipped_for(beyond),
     };
-    let kind = program_kind(header.kind, trigger.is_some())?;
+    let kind = kind?;
     let functions = read_functions(&program, &mut lines, header.function_count)?;
     prepare(&program, &globals, &functions)?;
     Ok(ReadProgram::Program(ParsedProgram {

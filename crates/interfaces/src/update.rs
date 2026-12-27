@@ -115,6 +115,7 @@ pub struct Publication {
     pub replaced_unreadable_image: Option<String>,
     pub own_files_not_read: Vec<String>,
     pub indicators_not_read: Vec<String>,
+    pub compiler_warnings: Vec<String>,
     pub switched_off: Vec<String>,
     pub allowed_out_of_date: Vec<String>,
 }
@@ -219,6 +220,7 @@ impl Publication {
             replaced_unreadable_image: publication.replaced_unreadable_image,
             own_files_not_read: publication.own_files_not_read,
             indicators_not_read: publication.indicators_not_read,
+            compiler_warnings: publication.compiler_warnings,
             switched_off: publication.switched_off,
             allowed_out_of_date: publication.allowed_out_of_date,
         }

@@ -155,6 +155,19 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - Every scan result counts the program in `signatures_left_out`.
 - `update.skip-unsupported-signatures` changes none of this.
 
+## An Update Warns Of Each Start-Up Program It Does Not Obey And Exits 0
+
+- An update that publishes with a signature program attached to the loading of the databases warns, naming each such program, whatever it asks for, and the database that holds it, and exits 0, whoever signed it.
+- More than one of them is no reason to refuse.
+- The other programs run, those of the publisher among them, and no scan result says that signatures were left out.
+- A program attached to a file's metadata is accepted without a warning; the account names it.
+- An update that finds nothing new exits 0 and does not say it again.
+
+## An Update Takes An Own Signature Program Whether It May Run Or Not
+
+- A signature program in `update.own-databases`, in a file of its own or in an unsigned container, is published whether `matching.unsigned-programs` is on or off, and the setting changes nothing of the image.
+- A scan with the setting on runs it. A scan with it off names it on each file where it would have run, and that file is `incomplete`.
+
 ## An Update Refuses A Database Signed With An Expired Certificate Unless update.allow-expired-database-certificates Is On
 
 - A database whose certificate, or any above it, has expired or is not valid yet at the moment of the update is refused, naming the file, the dates, the time the clock gave and the setting, and `image.path` is left as it was: the same file, or none.
@@ -187,6 +200,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - An update that publishes an image without a database the generation in use holds a copy of from `update.own-databases` says so in a warning and exits 2, whether the file was taken out, renamed or missing, or the setting was left out.
 - The next update that finds nothing new exits 0 and does not say it again.
 - Changed contents under the same name, a file that is no database gone, and the same files in another folder are not warned of.
+- A file, or a container, that held only signature programs of a kind that never runs detected nothing, and is not warned of when gone. One that also held a signature that detects is.
 
 ## An Update Names Every Own Database That Is Gone Before The New Image Is In Place
 

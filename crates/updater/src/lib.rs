@@ -79,6 +79,7 @@ pub struct Publication {
     pub replaced_unreadable_image: Option<String>,
     pub own_files_not_read: Vec<String>,
     pub indicators_not_read: Vec<String>,
+    pub compiler_warnings: Vec<String>,
     pub switched_off: Vec<String>,
     pub allowed_out_of_date: Vec<String>,
 }
@@ -355,6 +356,7 @@ fn update_through(
         replaced_unreadable_image: held.why_unreadable(),
         own_files_not_read: own_databases.not_read(),
         indicators_not_read: finished.indicators_not_read().to_vec(),
+        compiler_warnings: finished.compiler_warnings().to_vec(),
         switched_off: finished.lines_switching_off(),
         allowed_out_of_date: finished.allowed_out_of_date().to_vec(),
     };

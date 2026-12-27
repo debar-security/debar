@@ -138,7 +138,7 @@ const fn when_it_runs(kind: ProgramKind) -> &'static str {
         ProgramKind::ExecutableUnpacker => "on packed Windows executables",
         ProgramKind::Pdf => "on PDF documents",
         ProgramKind::EveryExecutable => "on Windows executables",
-        ProgramKind::BeforeClassification => "on every file before its kind is known",
+        ProgramKind::BeforeClassification => "on the metadata of files",
         ProgramKind::ElfUnpacker => "on ELF executables",
         ProgramKind::MachOUnpacker => "on Mach-O executables",
         ProgramKind::Startup => "when the databases are loaded",
