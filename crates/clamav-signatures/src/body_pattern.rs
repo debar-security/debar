@@ -241,7 +241,7 @@ fn read_body_at_least(
         if prefiltered && !a_prefilter_is_made_from(&edges.inner, written_with) {
             return Err(MalformedBody::NoPrefilterInPart);
         }
-        ask_for_bytes_before_the_run(&mut edges.inner, written_with);
+        hold_no_bytes_only_behind_the_run(&mut edges.inner, written_with);
         elements.extend(part.gap_before);
         elements.extend(edges.into_elements()?);
     }
@@ -417,10 +417,12 @@ fn validate_part(inner: &[Token]) -> Result<(), MalformedBody> {
     Ok(())
 }
 
-fn ask_for_bytes_before_the_run(inner: &mut [Token], written_with: WrittenWith) {
+fn hold_no_bytes_only_behind_the_run(inner: &mut [Token], written_with: WrittenWith) {
     let run_at = start_of_the_run_searched_by(inner, written_with);
-    for token in inner.iter_mut().take(run_at) {
-        if let Token::Choice { strings, .. } = token {
+    for (index, token) in inner.iter_mut().enumerate() {
+        if let Token::Choice { strings, .. } = token
+            && (index < run_at || strings.iter().all(Vec::is_empty))
+        {
             strings.retain(|string| !string.is_empty());
         }
     }
@@ -734,14 +736,14 @@ impl<'t> Reader<'t> {
             return Ok(Token::Class { name, negated });
         }
         let branches = self.branches(started, 1)?;
+        if matches!(branches.as_slice(), [only] if only.is_empty()) {
+            return Err(MalformedBody::Empty);
+        }
         let has_nested = branches
             .iter()
             .flatten()
             .any(|branch| matches!(branch, Branch::Group(_)));
         let strings = expand(&branches, started)?;
-        if matches!(strings.as_slice(), [only] if only.is_empty()) {
-            return Err(MalformedBody::Empty);
-        }
         if !negated {
             return Ok(Token::Choice {
                 strings,
@@ -752,6 +754,7 @@ impl<'t> Reader<'t> {
         }
         let width = strings.first().map_or(0, Vec::len);
         let generic = has_nested
+            || width == 0
             || strings.iter().any(|string| string.len() != width)
             || strings.iter().flatten().any(|byte| !byte.is_exact());
         if generic {
@@ -1056,6 +1059,21 @@ mod tests {
     fn alternatives_may_hold_no_bytes_only_behind_the_run_a_part_is_found_by() {
         let (kept, asked) = (true, false);
         for (body, as_written, in_either_case) in [
+            ("616263(|)6465", vec![asked], vec![asked]),
+            ("616263(())6465", vec![asked], vec![asked]),
+            ("616263(||)6465", vec![asked], vec![asked]),
+            ("616263((|))6465", vec![asked], vec![asked]),
+            (
+                "6162(63|)6465(66|)0000",
+                vec![kept, kept],
+                vec![asked, asked],
+            ),
+            ("000061(62|)636465", vec![kept], vec![kept]),
+            (
+                "6162(63|)646566(67|)68696a",
+                vec![asked, kept],
+                vec![asked, kept],
+            ),
             ("616263(64|)65", vec![kept], vec![kept]),
             ("6162(63|)646566", vec![asked], vec![asked]),
             ("6162(63|)6465", vec![asked], vec![asked]),
