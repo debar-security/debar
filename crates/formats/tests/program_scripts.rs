@@ -367,6 +367,24 @@ fn a_script_reads_what_a_pointer_changed_and_leaves_the_bytes_where_they_are() {
 }
 
 #[test]
+fn a_number_whose_point_stands_before_an_end_of_what_is_offered_keeps_its_whole_part() {
+    for (before, after, number) in [
+        (&b"a=1.5"[..], &b"7;"[..], "1;"),
+        (b"a=1.", b"57;", "1;"),
+        (b"a=1", b".57;", "1.57;"),
+        (b"a=12", b"34;", "1234;"),
+        (b"a=1.5", b".25;", "1.5;"),
+        (b"a=1.5e+", b"3;", "1;"),
+    ] {
+        assert_eq!(
+            normalised_in_pieces(&[before, after]),
+            format!("<script>a={number}</script>")
+        );
+    }
+    assert_eq!(normalised(b"x;dF('b1');3.75"), "<script>x;3</script>");
+}
+
+#[test]
 fn a_long_object_is_read_as_much_as_a_pipe_offers_at_a_time() {
     let script = b"a;".repeat(MOST_OFFERED);
     let steps = [

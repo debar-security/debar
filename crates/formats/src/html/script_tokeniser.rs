@@ -314,7 +314,9 @@ impl Tokeniser {
             self.reading = Reading::BetweenTokens;
             return at;
         }
-        self.reading = Reading::Number { float };
+        self.reading = Reading::Number {
+            float: float && at < text.len(),
+        };
         at
     }
 
