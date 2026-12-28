@@ -27,11 +27,12 @@ use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::read_ahead_memory::{DEFAULT_READ_AHEAD_BYTES, pages_and_bookkeeping_kept_open};
 use acceptance::signed_executable::{
     Certificate, CertificateTableHeader, EC_PUBLIC_KEY, FIRST_CONTEXT, GENERALIZED_TIME,
-    INDIRECT_DATA, INTEGER, MD2_WITH_RSA, OBJECT_ID, OCTET_STRING, RSA_ENCRYPTION, SEQUENCE, SET,
-    SHA1_WITH_RSA, SHA512_WITH_RSA, SIGNED_DATA, SignedData, UNKNOWN_SIGNATURE_ALGORITHM, UTC_TIME,
-    algorithm, authenticode_sha256, certificate_table, element, element_with_four_length_bytes,
-    executable_signed_by, name_contents, set_security_directory, signed_executable,
-    signed_executable_whose_digest_matches, unsigned_executable, with_certificate_table,
+    INDIRECT_DATA, INTEGER, MD2_WITH_RSA, MD5_WITH_RSA, OBJECT_ID, OCTET_STRING, RSA_ENCRYPTION,
+    SEQUENCE, SET, SHA1_WITH_RSA, SHA512_WITH_RSA, SIGNED_DATA, SignedData,
+    UNKNOWN_SIGNATURE_ALGORITHM, UTC_TIME, algorithm, authenticode_sha256, certificate_table,
+    element, element_with_four_length_bytes, executable_signed_by, name_contents,
+    set_security_directory, signed_executable, signed_executable_whose_digest_matches,
+    unsigned_executable, with_certificate_table,
 };
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
@@ -1572,6 +1573,7 @@ fn issued_only_by_an_authority(requirement: &str, directory: &Path, image: &Path
     }
     a_root_the_rule_names_need_not_name_itself_an_authority(requirement, directory, image, chain);
     a_root_signs_only_as_the_rule_that_names_it_allows(requirement, chain);
+    signed_as_the_programs_of_2007_are(requirement, chain);
 }
 
 fn root_as_embedded(extensions: Vec<Vec<u8>>, key: TestKey) -> Certificate {
@@ -1660,6 +1662,107 @@ fn a_root_the_rule_names_need_not_name_itself_an_authority(
             trusted_with_its_root_embedded(directory, image, chain, &root),
             trusts,
             "{requirement}: a chain that embeds a root of the rule's subject that {case}"
+        );
+    }
+}
+
+fn signed_as_the_programs_of_2007_are(requirement: &str, chain: &Chain) {
+    let valid = |certificate: Certificate, not_before, not_after| Certificate {
+        not_before: (UTC_TIME, not_before),
+        not_after: (UTC_TIME, not_after),
+        inner_algorithm: SHA1_WITH_RSA,
+        outer_algorithm: SHA1_WITH_RSA,
+        ..certificate
+    };
+    let root = Certificate {
+        inner_algorithm: MD5_WITH_RSA,
+        outer_algorithm: MD5_WITH_RSA,
+        ..valid(
+            root_as_embedded(of_unstated_authority(), ROOT_KEY),
+            "970110070000Z",
+            "201231070000Z",
+        )
+    };
+    let authority_for = |purpose, subject| {
+        signed_certificate(
+            subject,
+            "Debar Test Root CA",
+            INTERMEDIATE_KEY,
+            ROOT_KEY,
+            vec![
+                extended_key_usage(&[purpose]),
+                extension(AUTHORITY_KEY_IDENTIFIER_OF_1996, &[]),
+                basic_constraints(true),
+                key_usage(KEY_CERTIFICATE_SIGNING),
+            ],
+        )
+    };
+    let signing_authority = valid(
+        authority_for(CODE_SIGNING, "Debar Test Intermediate"),
+        "070822223102Z",
+        "120825070000Z",
+    );
+    let stamping_authority = valid(
+        authority_for(TIME_STAMPING, "Debar Test Stamping Authority"),
+        "060916010447Z",
+        "190915070000Z",
+    );
+    let signer = valid(chain.leaf.clone(), "070823002313Z", "090223003313Z");
+    let stamper = valid(
+        signed_certificate(
+            "Debar Test Stamper",
+            "Debar Test Stamping Authority",
+            STAMPING_KEY,
+            INTERMEDIATE_KEY,
+            vec![
+                extended_key_usage(&[TIME_STAMPING]),
+                key_usage(DIGITAL_SIGNATURE),
+            ],
+        ),
+        "070612235451Z",
+        "120613000451Z",
+    );
+    let signed_beside = |root: &Certificate| {
+        signed_with(
+            &[
+                root,
+                root,
+                &signing_authority,
+                &signer,
+                &stamper,
+                &stamper,
+                &stamping_authority,
+            ],
+            &Signing {
+                countersigning: Some(Countersigning::by(
+                    &stamper,
+                    STAMPING_KEY,
+                    (UTC_TIME, "071107160125Z"),
+                )),
+                ..Signing::by(&signer, LEAF_KEY)
+            },
+        )
+    };
+    let (directory, compiled) = trust_databases(
+        "executable-signatures-trust-signed-in-2007",
+        &trusting_line("Test.Trust.Root", &root, "1;1;1"),
+        Some(BUILT_WHILE_VALID),
+    );
+    for (root, trusts, case) in [
+        (root.clone(), true, "the root the rule names"),
+        (
+            Certificate {
+                modulus: STAMPING_KEY.modulus_integer(),
+                ..root
+            },
+            false,
+            "a root of that name under another key",
+        ),
+    ] {
+        assert_eq!(
+            trusted(&directory, &compiled.image, &signed_beside(&root)),
+            trusts,
+            "{requirement}: a program signed and countersigned in 2007, its certificates since expired, that embeds {case} twice"
         );
     }
 }
