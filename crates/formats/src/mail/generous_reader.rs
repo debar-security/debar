@@ -24,7 +24,8 @@ use crate::mail::encoded_blocks::{
 use crate::mail::generous_headers::{
     AS_WRITTEN, BINHEX_FILE, ENCRYPTED_PART, EncodingNames, Encodings, HeadersRead, Stated,
     StatedType, changes_how_what_follows_is_read, has_blanks_before_its_colon, is_a_content_header,
-    is_a_header, states_a_type_or_an_encoding, states_an_encoding,
+    is_a_header, states_a_number_of_bits, states_a_type_or_an_encoding, states_an_encoding,
+    states_plain_text,
 };
 use crate::mail::handed_on::{HandedOn, Reading};
 use crate::mail::line_work::{charge_a_header_line, charge_a_part};
@@ -251,7 +252,8 @@ struct PlaceItMayStart {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FirstBytesThere {
     ShowAFile,
-    ShowText,
+    ShowTextBelowTheHeader,
+    ShowTextTheTextAboveHolds,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -616,6 +618,8 @@ impl<'o> GenerousReader<'o> {
             }
             BrokenOff::BeforeTheNextBlankLine => {
                 changes_how_what_follows_is_read(&line.text, &self.memory)
+                    && !(states_a_number_of_bits(&line.text, &self.memory)
+                        && self.header_goes_on_above_text(line))
             }
         };
         if goes_on_after_all || !self.places_the_text_may_start_at_are_kept(line, context)? {
@@ -732,8 +736,12 @@ impl<'o> GenerousReader<'o> {
             return Ok(true);
         }
         if is_a_content_header(&line.text) {
-            content.header_above = HeaderAbove::Ended;
-            return Ok(false);
+            if states_a_number_of_bits(&line.text, &self.memory) {
+                content.base64 = Base64::BesideANumberOfBitsFromAnotherPlace;
+            } else if !states_plain_text(&line.text) {
+                content.header_above = HeaderAbove::Ended;
+                return Ok(false);
+            }
         }
         let blank = line.text.trim_ascii().is_empty();
         let ends_the_header = if blank {
@@ -759,13 +767,18 @@ impl<'o> GenerousReader<'o> {
         let first_bytes = if self.a_file_is_known_at(at, line, context)? {
             FirstBytesThere::ShowAFile
         } else if blank {
-            FirstBytesThere::ShowText
+            FirstBytesThere::ShowTextBelowTheHeader
         } else {
-            return Ok(true);
+            FirstBytesThere::ShowTextTheTextAboveHolds
         };
         let At::Content(content) = &mut self.at else {
             return Ok(true);
         };
+        if first_bytes == FirstBytesThere::ShowTextTheTextAboveHolds
+            && content.base64 != Base64::BesideANumberOfBitsFromAnotherPlace
+        {
+            return Ok(true);
+        }
         let fits = u32::try_from(content.may_start_at.len())
             .is_ok_and(|places| places < self.deepest_level);
         if fits {
@@ -1756,15 +1769,19 @@ impl<'o> GenerousReader<'o> {
         }
         for place in part.may_start_at.iter().filter(|place| place.at < to) {
             let found = from(place.at, Decoded::AsWritten);
-            let scanned = match place.first_bytes {
-                FirstBytesThere::ShowAFile
-                    if part.irregular.another_reading_of(Reading::AsWritten) =>
-                {
-                    None
+            let is_text_the_text_above_holds = match place.first_bytes {
+                FirstBytesThere::ShowAFile => false,
+                FirstBytesThere::ShowTextBelowTheHeader => {
+                    self.handed_on.a_text_was_given_from(place.at)
                 }
-                FirstBytesThere::ShowAFile | FirstBytesThere::ShowText => {
-                    AlreadyScanned::in_a_part_handed_on(&self.handed_on, &found, place.at)
-                }
+                FirstBytesThere::ShowTextTheTextAboveHolds => true,
+            };
+            let scanned = if is_text_the_text_above_holds {
+                AlreadyScanned::as_the_text_of_the_object(&self.object, &found)
+            } else if part.irregular.another_reading_of(Reading::AsWritten) {
+                None
+            } else {
+                AlreadyScanned::in_a_part_handed_on(&self.handed_on, &found, place.at)
             };
             self.account_for(found, scanned, context)?;
             if is_decoded_from_each {

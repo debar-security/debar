@@ -3047,10 +3047,13 @@ fn a_catalogue_whose_translations_follow_its_header_at_once_is_clean() {
     ] {
         for translations in &texts {
             for line_end in ["\n", "\r\n"] {
-                let catalogue = a_catalogue_in(encoding, translations).replace('\n', line_end);
-                let found = found_in(&image, catalogue.as_bytes());
-                if found != Found::Clean {
-                    wrong.push(format!("{found:?}: {catalogue:?}"));
+                let catalogue = a_catalogue_in(encoding, translations);
+                for above in ["", "From: a@b.c\nNo picture\nNo memory\n"] {
+                    let catalogue = format!("{above}{catalogue}").replace('\n', line_end);
+                    let found = found_in(&image, catalogue.as_bytes());
+                    if found != Found::Clean {
+                        wrong.push(format!("{found:?}: {catalogue:?}"));
+                    }
                 }
             }
         }
@@ -3130,13 +3133,19 @@ fn a_header_that_breaks_off_is_named_where_what_follows_may_be_read_in_another_w
         ),
     ] {
         for line_end in ["\n", "\r\n"] {
-            let message = a_catalogue_in(encoding, &below).replace('\n', line_end);
-            let found = found_in(&image, message.as_bytes());
-            if !matches!(found, Found::Named | Found::DetectedAndNamed) {
-                unnamed.push(format!(
-                    "{found:?}: {:?}",
-                    &message[..300.min(message.len())]
-                ));
+            for above in ["", "From: a@b.c\nNo picture\nNo memory\n"] {
+                if !above.is_empty() && !matches!(encoding, "8-bit" | "16bit") {
+                    continue;
+                }
+                let message =
+                    format!("{above}{}", a_catalogue_in(encoding, &below)).replace('\n', line_end);
+                let found = found_in(&image, message.as_bytes());
+                if !matches!(found, Found::Named | Found::DetectedAndNamed) {
+                    unnamed.push(format!(
+                        "{found:?}: {:?}",
+                        &message[..300.min(message.len())]
+                    ));
+                }
             }
         }
     }

@@ -22,6 +22,7 @@ const MESSAGE_SUBTYPES_THAT_CARRY_NO_MESSAGE: [&[u8]; 4] = [
     b"rfc822-headers",
 ];
 const CONTENT_TYPE: &[u8] = b"content-type";
+const PLAIN_TEXT: &[u8] = b"text/plain";
 const CONTENT_ENCODING: &[u8] = b"content-transfer-encoding";
 const CONTENT_HEADER_START: &[u8] = b"content-";
 const BOUNDARY: &[u8] = b"boundary";
@@ -374,7 +375,7 @@ impl Stated {
     }
 
     pub fn states_only_a_number_of_bits(&self) -> bool {
-        self.encodings.is_some() && !self.any_encoding_is_more_than_a_number_of_bits
+        self.readings().is_encoded() && !self.any_encoding_is_more_than_a_number_of_bits
     }
 
     pub fn readings_within(&self, section: Encodings) -> Encodings {
@@ -530,6 +531,23 @@ pub fn changes_how_what_follows_is_read(line: &[u8], memory: &BoundedMemory) -> 
     let folds_before_its_type =
         starts_with_ignoring_case(line, CONTENT_TYPE) && stated.says_no_type();
     stated.holds_other_parts() || stated.readings().is_encoded() || folds_before_its_type
+}
+
+pub fn states_a_number_of_bits(line: &[u8], memory: &BoundedMemory) -> bool {
+    if !states_an_encoding(line) {
+        return false;
+    }
+    let mut read = HeadersRead::within(memory, EncodingNames::WhereverTheyStand);
+    read.starts(line);
+    read.finished().states_only_a_number_of_bits()
+}
+
+pub fn states_plain_text(line: &[u8]) -> bool {
+    name_and_value(line).is_some_and(|(name, value)| {
+        let media = value.split(|byte| *byte == b';').next().unwrap_or_default();
+        name.eq_ignore_ascii_case(CONTENT_TYPE)
+            && media.trim_ascii().eq_ignore_ascii_case(PLAIN_TEXT)
+    })
 }
 
 pub fn states_a_type_or_an_encoding(line: &[u8]) -> bool {
