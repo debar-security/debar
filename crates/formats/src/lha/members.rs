@@ -459,7 +459,7 @@ fn content_beyond_the_reference(
             }
             Extraction::Unpacked(file) => read = read.or(Some(file)),
             Extraction::LeftOutUnder(limit) => {
-                return Ok(Beyond::LeftOutUnder(limit.of_extra_content()));
+                return Ok(Beyond::LeftOutUnder(context.limit_of_extra_content(limit)));
             }
         }
     }

@@ -443,7 +443,7 @@ fn part_beyond_the_reference<'o>(
     let extracted = match extracted(archive, member, method, FoundBy::DebarAlone, context)? {
         Extraction::Done(extracted) => extracted,
         Extraction::LeftOutUnder(limit) => {
-            return Ok(Beyond::LeftOutUnder(limit.of_extra_content()));
+            return Ok(Beyond::LeftOutUnder(context.limit_of_extra_content(limit)));
         }
     };
     let mut lies = WhereItLies::noted_in(context.accounts());

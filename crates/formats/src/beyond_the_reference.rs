@@ -66,7 +66,9 @@ pub fn contained_beyond_the_reference<T>(
     }
     let limit = match read {
         Ok(read) => return Ok(Some(read)),
-        Err(ModuleError::Store(StoreError::Refused(limit))) => limit.of_extra_content(),
+        Err(ModuleError::Store(StoreError::Refused(limit))) => {
+            context.limit_of_extra_content(limit)
+        }
         Err(ModuleError::Input(failure)) if failure.ends_only_the_object_read() => {
             Limit::ExtraContentFailed
         }

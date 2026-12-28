@@ -421,7 +421,7 @@ impl Members<'_> {
                     Some(MemberDecoded {
                         refused: Some(limit),
                         ..
-                    }) => limit.of_extra_content(),
+                    }) => context.limit_of_extra_content(limit),
                     Some(read) => {
                         if !read.is_proved {
                             context.reached_beyond_the_reference(Limit::DamagedStructure);

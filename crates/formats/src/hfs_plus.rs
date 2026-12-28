@@ -189,7 +189,7 @@ impl<'o> PartSource<'o> for VolumeOpened<'o> {
             Ok(next) => Ok(next),
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
                 self.phase = Phase::Finished;
-                context.reached_beyond_the_reference(limit.of_extra_content());
+                context.reached_beyond_the_reference(context.limit_of_extra_content(limit));
                 Ok(None)
             }
             Err(error) => {

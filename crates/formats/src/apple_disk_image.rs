@@ -531,7 +531,7 @@ impl<'o> DiskImage<'o> {
         context.name_what_was_left_out_of(beyond);
         match read {
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
-                context.reached_beyond_the_reference(limit.of_extra_content());
+                context.reached_beyond_the_reference(context.limit_of_extra_content(limit));
                 Ok(())
             }
             Err(error) => context.left_out_for_want_of_work(error),

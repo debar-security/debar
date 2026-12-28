@@ -24,10 +24,6 @@ impl ExtraWork {
         self.meter.get().map_or(0, WorkMeter::spent)
     }
 
-    pub(crate) fn ran_out(&self) -> bool {
-        self.meter.get().is_some_and(WorkMeter::ran_out)
-    }
-
     pub(crate) fn refused_some_work(&self) -> bool {
         self.meter.get().is_some_and(WorkMeter::refused_some_work)
     }

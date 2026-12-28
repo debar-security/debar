@@ -27,6 +27,7 @@ struct PlacesFound {
 
 pub(crate) struct EndingArchiveSearch {
     work: WorkMeter,
+    work_of_the_scan: WorkMeter,
     proved: Cell<bool>,
     cut_short: RefCell<Option<Result<Limit, ScanFailure>>>,
     kinds_left_unopened: RefCell<Vec<ObjectKind>>,
@@ -34,9 +35,10 @@ pub(crate) struct EndingArchiveSearch {
 }
 
 impl EndingArchiveSearch {
-    pub(crate) fn charged_to(work: WorkMeter) -> Self {
+    pub(crate) fn charged_to(work: WorkMeter, work_of_the_scan: WorkMeter) -> Self {
         Self {
             work,
+            work_of_the_scan,
             proved: Cell::default(),
             cut_short: RefCell::default(),
             kinds_left_unopened: RefCell::default(),
@@ -84,6 +86,7 @@ impl EndingArchiveSearch {
             Err(error) => self.cut_short_by(extra_content_left_out_by(
                 ScanFailure::Input(error),
                 &self.work,
+                &self.work_of_the_scan,
             )),
         }
     }
@@ -130,6 +133,7 @@ impl EndingArchiveSearch {
                 self.cut_short_by(extra_content_left_out_by(
                     ScanFailure::Input(error),
                     &self.work,
+                    &self.work_of_the_scan,
                 ));
                 false
             }

@@ -14,8 +14,8 @@ use debar_image::{
     PatternSignature, Placement, RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, ExtraContentLimits, Facts, FormatModules, Limits, Matching, ScanSettings,
-    ScanTime, Verdict, scan_with_modules,
+    DeepestLevel, Facts, FormatModules, Limits, Matching, ScanSettings, ScanTime, Verdict,
+    scan_with_modules,
 };
 
 #[global_allocator]

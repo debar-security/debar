@@ -193,7 +193,7 @@ pub use held_bytes::{
     bytes_held_by,
 };
 pub use iso_9660::{ISO_9660_IMAGES, Iso9660Images};
-pub use limits::{Limit, Reached, Room};
+pub use limits::{Limit, Reached, Room, TheWorkSpent};
 pub use lines_read::{AlreadyRead, Decoded, LinesRead, OpenedMessage, ReadBecause};
 pub use lzfse::Lzfse;
 pub use lzma_decoder::{

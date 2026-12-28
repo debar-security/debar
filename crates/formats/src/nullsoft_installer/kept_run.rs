@@ -192,7 +192,7 @@ impl<'o> KeptRun<'o> {
             RunIs::Required => context.reached_silently(limit),
             RunIs::Extra => context.reached_beyond_the_reference(match limit {
                 Limit::RegeneratedReadingMemory => Limit::ExtraSize,
-                limit => limit.of_extra_content(),
+                limit => context.limit_of_extra_content(limit),
             }),
         }
     }

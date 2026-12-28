@@ -102,9 +102,7 @@ impl<'o> DiskOpened<'o> {
             self.tables_read
                 .hands_on_as_the_reference_reads(before, &self.memory);
             if !self.handed_on.pushed(before) {
-                context.reached_beyond_the_reference(
-                    Limit::RegeneratedReadingMemory.of_extra_content(),
-                );
+                context.reached_beyond_the_reference(Limit::RegeneratedReadingMemory);
             }
         }
         while let Some(walk) = &mut self.walk {
@@ -342,7 +340,7 @@ impl<'o> PartSource<'o> for DiskOpened<'o> {
             Ok(next) => Ok(next),
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
                 self.then = Then::Finish;
-                context.reached_beyond_the_reference(limit.of_extra_content());
+                context.reached_beyond_the_reference(context.limit_of_extra_content(limit));
                 Ok(None)
             }
             Err(error) => {

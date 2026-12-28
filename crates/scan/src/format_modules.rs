@@ -210,9 +210,6 @@ fn one_ends_with_an_archive<'r>(
         match module.ends_with_an_archive_found_beyond_the_reference(object) {
             Ok(true) => return Ok(true),
             Ok(false) => {}
-            Err(ModuleError::Input(InputError::WorkSpent)) => {
-                return Err(ScanFailure::Input(InputError::WorkSpent));
-            }
             Err(
                 ModuleError::Damaged { .. }
                 | ModuleError::Input(_)

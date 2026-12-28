@@ -19,7 +19,7 @@ use crate::held_bytes::{
     BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
 use crate::html::ScriptBounds;
-use crate::limits::{Limit, Reached, Room};
+use crate::limits::{Limit, Reached, Room, TheWorkSpent};
 use crate::lines_read::{AlreadyRead, LinesRead, OpenedMessage};
 use crate::mail::MessagesOpened;
 use crate::module::{ModuleError, ToldByItsListing};
@@ -819,7 +819,7 @@ impl<'s> ModuleContext<'s> {
                 | Reached::BeyondTheReference(limit) => {
                     self.reached_beyond_the_reference(match limit {
                         Limit::RegeneratedReadingMemory => Limit::ExtraSize,
-                        limit => limit.of_extra_content(),
+                        limit => self.limit_of_extra_content(limit),
                     });
                 }
                 Reached::ByTheReferenceAlone(_) => {}
@@ -837,19 +837,22 @@ impl<'s> ModuleContext<'s> {
         Ok(())
     }
 
+    pub(crate) fn limit_of_extra_content(&self, limit: Limit) -> Limit {
+        limit.of_extra_content(TheWorkSpent::told_by(
+            self.work_beyond_the_reference().as_ref(),
+        ))
+    }
+
     pub(crate) fn limit_leaving_out_for_want_of_work(
         &self,
         error: ModuleError,
     ) -> Result<Limit, ModuleError> {
-        let extra_content_is_left_out = matches!(error, ModuleError::Input(InputError::WorkSpent))
-            && !self.scan_stopped()
-            && self
-                .work_beyond_the_reference()
-                .is_some_and(|work| work.ran_out());
-        if extra_content_is_left_out {
-            Ok(Limit::AddedScanTime)
-        } else {
-            Err(error)
+        if !matches!(error, ModuleError::Input(InputError::WorkSpent)) || self.scan_stopped() {
+            return Err(error);
+        }
+        match self.limit_of_extra_content(Limit::ScanTime) {
+            Limit::ScanTime if self.work.ran_out() => Err(error),
+            spent => Ok(spent),
         }
     }
 
@@ -1047,6 +1050,10 @@ impl<'s> ModuleContext<'s> {
     }
 
     pub fn reached_beyond_the_reference(&mut self, limit: Limit) {
+        let limit = match limit {
+            Limit::ScanTime => self.limit_of_extra_content(limit),
+            limit => limit,
+        };
         self.record(Reached::BeyondTheReference(limit));
     }
 
