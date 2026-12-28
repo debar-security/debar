@@ -4290,6 +4290,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         Ok(CountedMatches::CompletionsAt {
             places: places.into_iter().collect(),
             form,
+            longest: header.longest.get(),
             first_part_start: self.first_part_start(candidate.group, header.signature.get()),
         })
     }

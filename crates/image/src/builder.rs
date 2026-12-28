@@ -22,7 +22,7 @@ use crate::logical_expression::{
 };
 use crate::logical_group::{
     self, LogicalGroup, LogicalGroupNotBuilt, LogicalSignatureId, MatchingPass,
-    PendingLogicalSignature, PendingSubsignature,
+    PendingLogicalSignature, PendingSubsignature, place_bytes_of_the_forms,
 };
 use crate::macro_subsignatures::{
     self, BodyNotSeen, MacroBodyId, MacroSubsignatures, NewBody, PendingBodyId, PendingMacros,
@@ -641,11 +641,7 @@ impl ImageBuilder {
                 continue;
             }
             let in_gate = gate.as_ref().is_none_or(|gate| gate.contains(&index));
-            let pass = if in_gate || content.placement != Placement::Anywhere {
-                MatchingPass::Main
-            } else {
-                MatchingPass::Second
-            };
+            let pass = pass_of(in_gate, content.placement);
             let pattern = PatternSignatureId(
                 u32::try_from(group.patterns.len()).map_err(|_| BuildError::TooManySignatures)?,
             );
@@ -653,6 +649,7 @@ impl ImageBuilder {
                 .ok()
                 .filter(|forms| usize::from(*forms) <= MOST_FORMS_OF_A_BODY)
                 .ok_or_else(|| BuildError::TooManyForms(signature.name.to_owned()))?;
+            let place_bytes = place_bytes_of(&patterns);
             for segments in patterns {
                 group.patterns.push(PendingPattern {
                     outcome: PendingOutcome::Subsignature { logical, index },
@@ -668,6 +665,7 @@ impl ImageBuilder {
                 pattern_count,
                 ceiling,
                 pass,
+                place_bytes,
             });
         }
         group.logical.push(PendingLogical {
@@ -1337,6 +1335,25 @@ fn sections_of_kind(sections: &[Section], kind: SectionKind) -> BTreeMap<Signatu
         .filter(|section| section.kind == kind)
         .map(|section| (SignatureGroup(section.qualifier), section.bytes.as_slice()))
         .collect()
+}
+
+fn pass_of(in_gate: bool, placement: Placement) -> MatchingPass {
+    if in_gate || placement != Placement::Anywhere {
+        MatchingPass::Main
+    } else {
+        MatchingPass::Second
+    }
+}
+
+fn place_bytes_of(patterns: &[Vec<Segment>]) -> u64 {
+    place_bytes_of_the_forms(
+        patterns
+            .iter()
+            .filter(|segments| segments.len() > 1)
+            .filter_map(|segments| segments.last())
+            .filter(|last| last.shortest != last.longest)
+            .map(|last| last.longest),
+    )
 }
 
 fn matching_counts_of_groups(
