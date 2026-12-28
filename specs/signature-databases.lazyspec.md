@@ -110,6 +110,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 ## A Malformed Logical Signature Line Fails The Compile
 
 - A line with too few fields, a malformed expression, a subsignature count that disagrees with the expression, a malformed attribute, no target or a malformed subsignature fails the compile, naming the file and line.
+- Negated alternatives, `!(aa|bb)`, in a body with a modifier are malformed. A negated boundary, such as `!(B)`, is not.
 - No image is written.
 
 ## Every Container Signature Line In The Pinned Databases Is Accounted For In The Image

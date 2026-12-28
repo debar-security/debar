@@ -51,6 +51,17 @@ Test.FewerThanTwo;Target:0;0&1<2;31323334;35363738
 Test.Block;Target:0;(0|1)>2,2;696a6b6c;6d6e6f70
 ";
 
+const BYTES_OR_NONE: &str = "\
+Test.Behind;Target:0;0;2d2d2d(41|)42434445
+Test.BehindTwice;Target:0;0=2;2d2d2d(41|)42434445
+Test.BeforeOnce;Target:0;0=1;2b2b(2b|)46474849
+Test.BeforeAbsent;Target:0;0=0&1;2b2b(2b|)46474849;5a5a5a5a
+Test.BehindInEitherCase;Target:0;0=1;4c4c(41|)::i
+Test.BeforeZerosInEitherCase;Target:0;0=1;4d4d(41|)000000(4e|)50::i
+Test.NoBytesAtAll;Target:0;0;515253(|)5455::i
+Test.NoBytesAtAllAbsent;Target:0;0=0&1;515253((|))5455;58585858
+";
+
 #[test]
 fn a_file_is_detected_under_a_logical_signatures_name_exactly_when_its_expression_holds() {
     const REQUIREMENT: &str =
@@ -110,6 +121,32 @@ fn a_file_is_detected_under_a_logical_signatures_name_exactly_when_its_expressio
         Vec::<String>::new(),
         "{REQUIREMENT}: two distinct subsignatures are asked for"
     );
+    let (directory, bytes_or_none) =
+        loose_databases("logical-bytes-or-none", &[("local.ldb", BYTES_OR_NONE)]);
+    for (contents, expected) in [
+        (&b"..---BCDE.."[..], &["Behind"][..]),
+        (b"..---ABCDE..---BCDE..", &["Behind", "BehindTwice"]),
+        (b"..++++FGHI..", &["BeforeOnce"]),
+        (b"..++FGHI..ZZZZ..", &["BeforeAbsent"]),
+        (b"..lL..", &["BehindInEitherCase"]),
+        (b"..mMa\0\0\0p..", &["BeforeZerosInEitherCase"]),
+        (b"..mM\0\0\0p..", &[]),
+        (b"..QRSTU..", &[]),
+        (b"..QRSTU..XXXX..", &["NoBytesAtAllAbsent"]),
+    ] {
+        let expected: BTreeSet<String> = expected
+            .iter()
+            .map(|name| format!("Test.{name}.UNOFFICIAL"))
+            .collect();
+        assert_eq!(
+            scanned(&directory, &bytes_or_none.image, &[], contents)
+                .into_iter()
+                .collect::<BTreeSet<String>>(),
+            expected,
+            "{REQUIREMENT}: {}",
+            contents.escape_ascii()
+        );
+    }
     let input = directory.join("input");
     write_file(&input, &file_with(&[b"ABCDEF", b"GHIJ"])).unwrap();
     assert_eq!(
@@ -117,6 +154,72 @@ fn a_file_is_detected_under_a_logical_signatures_name_exactly_when_its_expressio
         "strong_indicator",
         "{REQUIREMENT}"
     );
+}
+
+fn counted_up_to_three(name: &str, body: &str) -> String {
+    [1, 2, 3]
+        .map(|count| format!("Test.{name}.{count};Target:0;0={count};{body}\n"))
+        .concat()
+}
+
+#[test]
+fn a_body_in_several_parts_is_counted_once_for_each_match_of_its_last_part() {
+    const REQUIREMENT: &str =
+        "A Body In Several Parts Is Counted Once For Each Match Of Its Last Part";
+    let signatures = [
+        counted_up_to_three("Repeats", "4142*4344(45|4646)5d5d5d5d5d5d5d5d"),
+        counted_up_to_three("Begins", "4748*(49|4a4b)4c4d4e"),
+        counted_up_to_three("ByStart", "5051*525354(55|555656)565656"),
+        counted_up_to_three("ByEnd", "6162*6364(65|656666)666666"),
+        counted_up_to_three("Ends", "7879*7a77(74|747575)"),
+        counted_up_to_three("OneEnd", "3031*(32|3332)343536"),
+        counted_up_to_three("Between", "2122*(23|24)252627(28|2829)"),
+        counted_up_to_three("Fewer", "5859*61(61|62)6161(6161|61)62"),
+        counted_up_to_three("Zeros", "2a2b*000000(2c|002c)2d2e2f"),
+        counted_up_to_three("LoneByte", "3c3d*61[1-3]000041(4141|41)414141"),
+        counted_up_to_three("ZerosFirst", "3e3f*00000000(0000|00)410000::i"),
+        counted_up_to_three("ZerosBefore", "4041*000000(2c|002c)2d2e2f::i"),
+        counted_up_to_three("BothForms", "6869*6162(41|4242)610062::wa"),
+        counted_up_to_three("BothForLetters", "6a6b*6162(41|4242)610062::iwa"),
+        counted_up_to_three("BoundaryAndLone", "6e6f*61[0-2](W)000041(4141|41)414141"),
+        counted_up_to_three("RestFailsOnce", "7071*616161(62|6362)5d5d5d5d5d5d"),
+        counted_up_to_three("RestHoldsTwice", "7072*616161(62|6162)5d5d5d5d5d5d"),
+        counted_up_to_three("BesideABoundary", "7073*(B)616161(62|6162)5d5d5d5d5d5d"),
+    ]
+    .concat();
+    let (directory, compiled) = loose_databases("logical-counts", &[("local.ldb", &signatures)]);
+    for (object, expected) in [
+        (&b"AB..CDE]]]]]]]]]]]]."[..], "Repeats.1"),
+        (b"AB..CDFF]]]]]]]]]]]].", "Repeats.1"),
+        (b"AB..CDE]]]]]]]]]]]]..CDFF]]]]]]]]]].", "Repeats.2"),
+        (b"GH..ILMN.", "Begins.1"),
+        (b"GH..ILMN.JKLMN.", "Begins.2"),
+        (b"PQ..RSTUVVVVV.", "ByStart.1"),
+        (b"ab..cdefffff.", "ByEnd.2"),
+        (b"ab..cdefffff.cdefff.", "ByEnd.3"),
+        (b"xy..zwtuu.", "Ends.1"),
+        (b"01..32456.", "OneEnd.1"),
+        (b"!\"..#%&'().", "Between.1"),
+        (b"!\"..#%&'()..$%&'().", "Between.2"),
+        (b"XY.aaaaaab.", "Fewer.2"),
+        (b"*+\0\0\0\0,-./.", "Zeros.1"),
+        (b"<=.a.\0\0AAAAAAA.", "LoneByte.1"),
+        (b">?\0\0\0\0\0\0A\0\0.", "ZerosFirst.2"),
+        (b"@A\0\0\0\0,-./.", "ZerosBefore.2"),
+        (b"h\0i\0hiabAa\0b\0A\0a\0\0\0b\0.", "BothForms.2"),
+        (b"j\0k\0jkabAa\0b\0A\0a\0\0\0b\0.", "BothForLetters.2"),
+        (b"no.a.\0\0AAAAAAA.", "BoundaryAndLone.1"),
+        (b"pq..aaaab]]]]]].", "RestFailsOnce.1"),
+        (b"pr..aaaab]]]]]].", "RestHoldsTwice.2"),
+        (b"ps..aaaab]]]]]].", "BesideABoundary.1"),
+    ] {
+        assert_eq!(
+            detected(&directory, &compiled.image, &[object]),
+            [format!("Test.{expected}.UNOFFICIAL")],
+            "{REQUIREMENT}: {}",
+            object.escape_ascii()
+        );
+    }
 }
 
 #[test]

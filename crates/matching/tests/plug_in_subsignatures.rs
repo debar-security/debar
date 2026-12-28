@@ -45,6 +45,7 @@ fn hir(pattern: &str) -> Hir {
 
 fn content(bytes: &[u8]) -> Subsignature {
     Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![Pattern {
             before: None,
