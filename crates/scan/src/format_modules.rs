@@ -233,3 +233,6 @@ impl<'r> FormatModules<'r> {
             .filter(move |module| module.claims(kind))
     }
 }
+
+#[cfg(test)]
+mod tests;

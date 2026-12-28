@@ -6822,6 +6822,12 @@ fn what_lies_in_a_free_sector_of_a_cabinet_is_named(
     };
     let only_random = || vec![File::new("random.bin", &random)];
     let stored = holding(CabinetCompression::Stored, only_random());
+    let stating = |length: usize| {
+        let mut stating = stored.clone();
+        stating[8..12].copy_from_slice(&u32::try_from(length).unwrap().to_le_bytes());
+        stating
+    };
+    let one_byte_short = stating(stored.len() + 1);
     let digits = lowercase_hex(&bytes_that_do_not_compress(13_000));
     let packed = holding(
         CabinetCompression::Mszip,
@@ -6836,6 +6842,12 @@ fn what_lies_in_a_free_sector_of_a_cabinet_is_named(
     );
     for (its_cabinet, in_the_free_sector, verdict_expected, names_expected) in [
         (&stored, &[][..], "clean", vec![]),
+        (
+            &one_byte_short,
+            &[],
+            "incomplete",
+            vec!["damaged-structure"],
+        ),
         (&with_an_archive, &[], "clean", vec![]),
         (&stored, hidden, "incomplete", vec!["damaged-structure"]),
         (&packed, &archive, "incomplete", vec!["damaged-structure"]),
