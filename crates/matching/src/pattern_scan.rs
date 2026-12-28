@@ -202,6 +202,7 @@ pub struct TypeFound {
 pub enum Recording {
     WithinTheCount,
     PastTheCount,
+    PastTheCountForSeveral,
     NotRecorded,
 }
 

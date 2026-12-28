@@ -5,8 +5,8 @@ use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
 
 use super::{
-    ObjectBegun, ObjectHeldWhole, ObjectMarked, PartRead, ROOM_FOR_A_PLACE, ReadingId,
-    ReadingsOfOtherParts, UNITS_FOR_A_PLACE, WhereAPartBegins,
+    ObjectBegun, ObjectHeldWhole, ObjectMarked, PARTS_IN_THE_ROOM_OF_CONTAINERS, PartRead,
+    ROOM_FOR_A_PLACE, ReadingId, ReadingsOfOtherParts, UNITS_FOR_A_PLACE, WhereAPartBegins,
 };
 use crate::report::LayerId;
 
@@ -113,7 +113,19 @@ impl Settling {
             .unwrap()
     }
 
+    fn begins(&mut self, part: PartRead) {
+        let its_bytes = [ObjectWindow {
+            offset: part.begins.offset,
+            length: LENGTH,
+        }];
+        self.readings
+            .a_part_begins(part, &its_bytes, &self.accounts);
+    }
+
     fn holds(&mut self, part: PartRead, object: ObjectHeldWhole) {
+        if !self.readings.begun.contains_key(&part) {
+            self.begins(part);
+        }
         self.readings
             .holds_whole(part, object, LENGTH, &self.accounts);
     }
@@ -135,9 +147,8 @@ impl Settling {
 fn a_part_that_holds_the_object_whole_answers_for_what_was_read_past_it() {
     let mut settling = Settling::new();
     let found = settling.found(CABINET);
-    settling
-        .readings
-        .scanned_as_the_format_reads_it(BEGINS, &settling.accounts);
+    settling.begins(BY_THE_FORMAT);
+    settling.readings.a_part_was_scanned(BY_THE_FORMAT);
     assert!(!settling.is_answered(found));
     settling.holds(BY_THE_FORMAT, ITSELF);
     assert!(settling.is_answered(found));
@@ -149,9 +160,8 @@ fn a_part_the_format_reads_answers_for_the_reference_cutting_it_short_whatever_i
     let cut_short = settling.cut_short_by_the_reference();
     settling.holds(BY_THE_REFERENCE, ITSELF);
     assert!(!settling.is_answered(cut_short));
-    settling
-        .readings
-        .scanned_as_the_format_reads_it(BEGINS, &settling.accounts);
+    settling.begins(BY_THE_FORMAT);
+    settling.readings.a_part_was_scanned(BY_THE_FORMAT);
     assert!(settling.is_answered(cut_short));
 }
 
@@ -318,5 +328,76 @@ fn only_what_is_met_in_an_object_read_past_its_part_is_told_to_be() {
     assert_eq!(
         [found, in_the_one_found, by_the_reference, marked].map(is_told),
         [true, true, false, false]
+    );
+}
+
+#[test]
+fn neither_of_two_parts_that_begin_at_one_place_answers_for_an_object_found_there() {
+    for holds_before_the_other_begins in [true, false] {
+        let mut settling = Settling::new();
+        let found = settling.found(CABINET);
+        let marked = settling.marked(cabinet_marked_at(BEGINS.offset));
+        settling.begins(BY_THE_FORMAT);
+        settling.lies(BY_THE_FORMAT, &[(BEGINS.offset, LENGTH)]);
+        if holds_before_the_other_begins {
+            settling.holds(BY_THE_FORMAT, ITSELF);
+            assert!(settling.is_answered(found) && settling.is_answered(marked));
+        }
+        settling.begins(BY_THE_FORMAT);
+        settling.holds(BY_THE_FORMAT, ITSELF);
+        assert!(!settling.is_answered(found) && !settling.is_answered(marked));
+    }
+}
+
+#[test]
+fn a_part_is_read_by_the_format_only_once_each_that_begins_there_was_scanned() {
+    let mut settling = Settling::new();
+    let cut_short = settling.cut_short_by_the_reference();
+    settling.begins(BY_THE_FORMAT);
+    settling.begins(BY_THE_FORMAT);
+    settling.readings.a_part_was_scanned(BY_THE_FORMAT);
+    assert!(!settling.is_answered(cut_short));
+    settling.readings.a_part_was_scanned(BY_THE_FORMAT);
+    assert!(settling.is_answered(cut_short));
+}
+
+#[test]
+fn a_part_there_was_no_room_to_keep_leaves_every_reading_unanswered() {
+    let accounts = Accounts::kept_apart(BoundedMemory::default(), WorkMeter::unlimited());
+    let containers = BoundedMemory::bounded_by(Some(
+        2 * PARTS_IN_THE_ROOM_OF_CONTAINERS.get() * ROOM_FOR_A_PLACE,
+    ));
+    let readings = ReadingsOfOtherParts::kept_in(&accounts, &containers);
+    let mut settling = Settling { readings, accounts };
+    let found = settling.found(CABINET);
+    let cut_short = settling.cut_short_by_the_reference();
+    settling.holds(BY_THE_FORMAT, ITSELF);
+    settling.readings.a_part_was_scanned(BY_THE_FORMAT);
+    assert!(settling.is_answered(found) && settling.is_answered(cut_short));
+    settling.begins(PartRead {
+        begins: at(8_192),
+        ..BY_THE_FORMAT
+    });
+    assert!(!settling.is_answered(found) && !settling.is_answered(cut_short));
+}
+
+#[test]
+fn only_a_part_as_long_as_its_places_holds_what_was_scanned() {
+    let mut settling = Settling::new();
+    assert!(
+        !settling
+            .readings
+            .reads_as_many_bytes_as(BY_THE_FORMAT, LENGTH)
+    );
+    settling.begins(BY_THE_FORMAT);
+    assert!(
+        settling
+            .readings
+            .reads_as_many_bytes_as(BY_THE_FORMAT, LENGTH)
+    );
+    assert!(
+        !settling
+            .readings
+            .reads_as_many_bytes_as(BY_THE_FORMAT, LENGTH + 1)
     );
 }

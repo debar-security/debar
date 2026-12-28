@@ -1181,13 +1181,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.names_held_back.readings.scanned_by_itself(place);
         }
         if let Some((begins, read_by)) = read_from.begins() {
-            if read_by == ReadBy::TheFormat && kind.is_some() {
-                self.names_held_back
-                    .readings
-                    .scanned_as_the_format_reads_it(begins, &self.accounts);
+            let part = PartRead { begins, read_by };
+            if kind.is_some() {
+                self.names_held_back.readings.a_part_was_scanned(part);
             }
             if let (Some(kind), Some(last_part)) = (kind, last_part) {
-                self.note_the_objects_held_whole(PartRead { begins, read_by }, kind, last_part);
+                self.note_the_objects_held_whole(part, kind, last_part);
             }
         }
         if let Some(text) = text {
@@ -1202,6 +1201,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         last_part: &LastPart<'o>,
     ) {
         let read_apart = self.accounts.read_apart(&last_part.scanned_in_it.part);
+        if !self
+            .names_held_back
+            .readings
+            .reads_as_many_bytes_as(part, read_apart.length())
+        {
+            return;
+        }
         let its_own = ObjectHeldWhole { starts_at: 0, kind };
         let found = last_part.searched.objects_found.iter().map(|found| {
             let EmbeddedObjectFound {
@@ -3591,6 +3597,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let in_the_account = PartInTheAccount::taken_from(&mut part.bytes);
         if matches!(part.role, PartRole::Child { .. }) {
             let begins = self.where_a_part_begins(&in_the_account);
+            if let Some((begins, read_by)) = begins {
+                self.names_held_back.readings.a_part_begins(
+                    PartRead { begins, read_by },
+                    in_the_account.lies_in(),
+                    &self.accounts,
+                );
+            }
             places.read_from = ReadFromAContainer::read_from(places.read_from.place(), begins);
         }
         if let Some((begins, ReadBy::TheReferenceAlone)) = places.read_from.begins() {
@@ -5674,23 +5687,24 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 match found.recording {
                     Recording::NotRecorded => continue,
-                    Recording::PastTheCount if is_looked_for_to_the_end => {
+                    Recording::PastTheCount | Recording::PastTheCountForSeveral
+                        if is_looked_for_to_the_end =>
+                    {
+                        self.note_a_find_passed_over(found, action, last_taken);
                         opened.one_is_past_the_count(found.kind);
                         continue;
                     }
-                    Recording::PastTheCount => {
+                    Recording::PastTheCount | Recording::PastTheCountForSeveral => {
                         if self.would_act_on_a_find(action, &description, found.kind, passed_as) {
-                            self.find_past_the_count(found.offset, action, last_taken, opened);
+                            self.find_past_the_count(found, action, last_taken, opened);
                         }
                         continue;
                     }
                     Recording::WithinTheCount => {}
                 }
                 if found.offset <= last_taken.up_to {
-                    if !is_looked_for_to_the_end
-                        && self.would_act_on_a_find(action, &description, found.kind, passed_as)
-                    {
-                        self.note_a_find_passed_over(found.offset, action, last_taken);
+                    if self.would_act_on_a_find(action, &description, found.kind, passed_as) {
+                        self.note_a_find_passed_over(found, action, last_taken);
                     }
                     if found.offset < last_checked_end
                         && last_checked_end < found.offset.saturating_add(SHORTEST_MARK)
@@ -5754,26 +5768,26 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn find_past_the_count(
         &mut self,
-        offset: u64,
+        found: &TypeFound,
         action: OffsetAction,
         last_taken: LastTaken,
         opened: &mut OpenedStretches,
     ) {
-        if offset > last_taken.up_to {
-            self.name_a_find_past_the_count(offset, action, opened);
+        if found.offset > last_taken.up_to {
+            self.name_a_find_past_the_count(found, action, opened);
         } else {
-            self.note_a_find_passed_over(offset, action, last_taken);
+            self.note_a_find_passed_over(found, action, last_taken);
         }
     }
 
     fn name_a_find_past_the_count(
         &mut self,
-        offset: u64,
+        found: &TypeFound,
         action: OffsetAction,
         opened: &mut OpenedStretches,
     ) {
         let marked = if self.its_parts_lie_in_sectors() {
-            self.object_marked_at(offset, action)
+            self.object_marked_at(found, action)
         } else {
             None
         };
@@ -5787,34 +5801,57 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.record_left_unscanned_in(reading, OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
         } else {
             self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
-            opened.everything_is_named_from(offset);
+            opened.everything_is_named_from(found.offset);
         }
     }
 
-    fn object_marked_at(&self, offset: u64, action: OffsetAction) -> Option<ObjectMarked> {
-        let OffsetAction::Embedded(embedded) = action else {
+    fn object_marked_at(&self, found: &TypeFound, action: OffsetAction) -> Option<ObjectMarked> {
+        if found.recording == Recording::PastTheCountForSeveral {
             return None;
+        }
+        let (kind, starts_before_the_match) = match action {
+            OffsetAction::Embedded(embedded) => {
+                (embedded.scanned_as, embedded.starts_before_the_match)
+            }
+            OffsetAction::Recorded => (found.kind, 0),
+            OffsetAction::RetypesTheObject => return None,
         };
-        let starts_at = offset.checked_sub(u64::from(embedded.starts_before_the_match))?;
         Some(ObjectMarked {
             begun: ObjectBegun {
                 begins: WhereAPartBegins {
                     container: self.current().id,
-                    offset: starts_at,
+                    offset: found
+                        .offset
+                        .checked_sub(u64::from(starts_before_the_match))?,
                 },
-                kind: embedded.scanned_as,
+                kind,
             },
-            mark_ends_at: offset.saturating_add(SHORTEST_MARK),
+            mark_ends_at: found.offset.saturating_add(SHORTEST_MARK),
         })
     }
 
-    fn note_a_find_passed_over(&mut self, offset: u64, action: OffsetAction, by: LastTaken) {
-        if let Some(reading) = by.read_in
-            && let Some(marked) = self.object_marked_at(offset, action)
+    fn note_a_find_passed_over(&mut self, found: &TypeFound, action: OffsetAction, by: LastTaken) {
+        let Some(reading) = by.read_in else {
+            return;
+        };
+        if let Some(stands_unopened_in) = stands_unopened(found.kind)
+            && found.recording != Recording::PastTheCountForSeveral
         {
-            self.names_held_back
-                .readings
-                .passed_over_a_mark(reading, marked, &self.accounts);
+            let at_the_mark = ObjectWindow {
+                offset: found.offset,
+                length: 1,
+            };
+            let read_apart = self.accounts.read_apart(&self.current().bytes);
+            if matches!(stands_unopened_in(&read_apart, at_the_mark), Ok(false)) {
+                return;
+            }
+        }
+        let marked = self.object_marked_at(found, action);
+        let readings = &mut self.names_held_back.readings;
+        if let Some(marked) = marked {
+            readings.passed_over_a_mark(reading, marked, &self.accounts);
+        } else {
+            readings.is_answered_for_by_nothing(reading);
         }
     }
 

@@ -7,6 +7,10 @@
 
 mod default_password;
 
+#[path = "builders/arj_archive.rs"]
+#[allow(dead_code)]
+mod arj_archive;
+
 use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -5647,7 +5651,7 @@ fn a_module_refused_its_memory_names_it(requirement: &str, scans: &MacroScans) {
     };
     assert_eq!(within("8MiB"), whole(), "{requirement}: enough memory");
     assert_eq!(
-        within("120KiB"),
+        within("95KiB"),
         incomplete_for("container-reading"),
         "{requirement}: too little to open every module again"
     );
@@ -6488,6 +6492,7 @@ const CABINET_TYPES: &str = "\
 0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ
 0:0:4d534346:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
 1:*:4d534346:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
+1:*:60ea{7}0002:ARJ-SFX:CL_TYPE_ANY:CL_TYPE_ARJSFX
 ";
 const MINI_STREAM_CUTOFF_BYTES: usize = 4096;
 const BYTES_OF_A_FILE_PAST_THE_EXTRA_MEMORY: usize = 6 << 20;
@@ -6776,11 +6781,36 @@ fn what_a_search_of_a_documents_raw_bytes_meets_is_named_unless_a_stream_holds_i
         databases_with("ole2-raw-search", &[("cabinets.ftm", CABINET_TYPES)]);
     let scanned = |contents: &[u8]| scanned_at_the_defaults(&directory, &compiled, contents);
     let hidden = small_cabinet(MEMBER_BODY);
-    for (in_the_free_sector, verdict_expected, names_expected) in [
-        (&[][..], "clean", vec![]),
-        (&hidden, "incomplete", vec!["damaged-structure"]),
+    let archive_of = |contents: &[u8]| {
+        arj_archive::arj_archive(&[arj_archive::Entry::compressed("a.txt", 1, contents)])
+    };
+    let archive = archive_of(MEMBER_BODY);
+    let in_the_stream_too = archive_of(b"an ordinary file");
+    let random = bytes_that_do_not_compress(3 * LARGE_SECTOR_BYTES);
+    let holding = |compression: CabinetCompression, files: Vec<File>| {
+        cabinet(&[Folder::of(compression, files)]).unwrap()
+    };
+    let only_random = || vec![File::new("random.bin", &random)];
+    let stored = holding(CabinetCompression::Stored, only_random());
+    let digits = lowercase_hex(&bytes_that_do_not_compress(13_000));
+    let packed = holding(
+        CabinetCompression::Mszip,
+        vec![File::new("digits.txt", digits.as_bytes())],
+    );
+    let with_an_archive = holding(
+        CabinetCompression::Stored,
+        vec![
+            File::new("a.arj", &in_the_stream_too),
+            File::new("random.bin", &random),
+        ],
+    );
+    for (its_cabinet, in_the_free_sector, verdict_expected, names_expected) in [
+        (&stored, &[][..], "clean", vec![]),
+        (&with_an_archive, &[], "clean", vec![]),
+        (&stored, &hidden, "incomplete", vec!["damaged-structure"]),
+        (&packed, &archive, "incomplete", vec!["damaged-structure"]),
     ] {
-        let (document, starts) = installer_of(&stored_cabinet(3 * LARGE_SECTOR_BYTES));
+        let (document, starts) = installer_of(its_cabinet);
         let (verdict, _, named) = scanned(&with_a_free_sector_before_the_last(
             document,
             starts + 3,
@@ -6792,7 +6822,8 @@ fn what_a_search_of_a_documents_raw_bytes_meets_is_named_unless_a_stream_holds_i
                 verdict_expected,
                 names_expected.into_iter().map(str::to_owned).collect()
             ),
-            "{REQUIREMENT}"
+            "{REQUIREMENT}: {} bytes in the free sector",
+            in_the_free_sector.len()
         );
     }
 
@@ -6831,19 +6862,26 @@ fn what_a_search_of_a_documents_raw_bytes_meets_is_named_unless_a_stream_holds_i
         "{REQUIREMENT}"
     );
 
-    let (document, _) = ole2_document_in_sectors_of(
-        LARGE_SECTOR_BYTES,
-        &[
-            Node::stream("first", &marks(6)),
-            Node::stream("second", &marks(6)),
-            Node::stream("third", &gzip_file_with_a_field_of(&hidden)),
-        ],
-    );
-    let (verdict, _, named) = scanned(&document);
-    assert_eq!(verdict, "incomplete", "{REQUIREMENT}");
-    assert_eq!(
-        named,
-        ["object-found-past-the-recorded-count"],
-        "{REQUIREMENT}"
-    );
+    let unsearched = gzip_file_with_a_field_of(&hidden);
+    for (before, behind) in [(2, 0), (30, 30)] {
+        let streams: Vec<(String, Vec<u8>)> = (0..before)
+            .map(|_| marks(6))
+            .chain([unsearched.clone()])
+            .chain((0..behind).map(|_| marks(6)))
+            .enumerate()
+            .map(|(number, stream)| (format!("stream {number}"), stream))
+            .collect();
+        let nodes: Vec<Node> = streams
+            .iter()
+            .map(|(name, stream)| Node::stream(name, stream))
+            .collect();
+        let (document, _) = ole2_document_in_sectors_of(LARGE_SECTOR_BYTES, &nodes);
+        let (verdict, _, named) = scanned(&document);
+        assert_eq!(verdict, "incomplete", "{REQUIREMENT}");
+        assert_eq!(
+            named,
+            ["object-found-past-the-recorded-count"],
+            "{REQUIREMENT}: {before} streams before the one that is not searched, {behind} behind"
+        );
+    }
 }

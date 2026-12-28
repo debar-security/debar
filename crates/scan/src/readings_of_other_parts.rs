@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 
 use debar_formats::{Accounts, BoundedMemory, GrowingRoom, ObjectWindow, ReadBy};
 use debar_image::ObjectKind;
@@ -7,6 +8,7 @@ use crate::report::LayerId;
 
 const ROOM_FOR_A_PLACE: u64 = 128;
 const UNITS_FOR_A_PLACE: u64 = 32;
+const PARTS_IN_THE_ROOM_OF_CONTAINERS: NonZeroU64 = NonZeroU64::new(4).unwrap();
 const EITHER_READING: [ReadBy; 2] = [ReadBy::TheFormat, ReadBy::TheReferenceAlone];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -129,6 +131,13 @@ pub(crate) struct ObjectHeldWhole {
     pub(crate) kind: ObjectKind,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct PartsBegun {
+    bytes: u64,
+    begun: u32,
+    scanned: u32,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct StretchOfAPart {
     ends_at: u64,
@@ -151,7 +160,7 @@ enum ReadingOf {
     PlacesNotAllScanned(usize),
     AnObjectReadPastItsPart {
         object: ObjectBegun,
-        every_mark_it_passed_over_is_kept: bool,
+        may_be_answered_for: bool,
     },
     APartTheReferenceAloneReads(WhereAPartBegins),
     AMarkInAPart(ObjectMarked),
@@ -160,7 +169,8 @@ enum ReadingOf {
 pub(crate) struct ReadingsOfOtherParts {
     readings: Vec<Reading>,
     places_not_scanned: BTreeMap<PlaceInAContainer, ReadingId>,
-    begun_and_scanned: BTreeSet<WhereAPartBegins>,
+    begun: BTreeMap<PartRead, PartsBegun>,
+    every_part_begun_is_kept: bool,
     read_alike: BTreeSet<WhereAPartBegins>,
     stretches: BTreeMap<(ReadBy, WhereAPartBegins), StretchOfAPart>,
     held_whole: BTreeMap<(PartRead, ObjectHeldWhole), u64>,
@@ -174,13 +184,16 @@ impl ReadingsOfOtherParts {
         Self {
             readings: Vec::new(),
             places_not_scanned: BTreeMap::new(),
-            begun_and_scanned: BTreeSet::new(),
+            begun: BTreeMap::new(),
+            every_part_begun_is_kept: true,
             read_alike: BTreeSet::new(),
             stretches: BTreeMap::new(),
             held_whole: BTreeMap::new(),
             passed_over: BTreeSet::new(),
             room: accounts.memory().growing_room(),
-            room_for_parts: containers.growing_room(),
+            room_for_parts: containers
+                .up_to_one_part_in(PARTS_IN_THE_ROOM_OF_CONTAINERS)
+                .growing_room(),
         }
     }
 
@@ -237,7 +250,7 @@ impl ReadingsOfOtherParts {
         self.one_more(
             ReadingOf::AnObjectReadPastItsPart {
                 object,
-                every_mark_it_passed_over_is_kept: true,
+                may_be_answered_for: true,
             },
             inside,
             accounts,
@@ -274,19 +287,22 @@ impl ReadingsOfOtherParts {
     ) {
         if is_charged_for_one(accounts) && self.room.grown_by(ROOM_FOR_A_PLACE) {
             self.passed_over.insert((reading, mark));
-            return;
+        } else {
+            self.is_answered_for_by_nothing(reading);
         }
-        let ReadingId(at) = reading;
+    }
+
+    pub(crate) fn is_answered_for_by_nothing(&mut self, ReadingId(at): ReadingId) {
         if let Some(Reading {
             of:
                 ReadingOf::AnObjectReadPastItsPart {
-                    every_mark_it_passed_over_is_kept,
+                    may_be_answered_for,
                     ..
                 },
             ..
         }) = self.readings.get_mut(at)
         {
-            *every_mark_it_passed_over_is_kept = false;
+            *may_be_answered_for = false;
         }
     }
 
@@ -319,14 +335,41 @@ impl ReadingsOfOtherParts {
         is_charged_for_one(accounts) && self.room_for_parts.grown_by(ROOM_FOR_A_PLACE)
     }
 
-    pub(crate) fn scanned_as_the_format_reads_it(
+    pub(crate) fn a_part_begins(
         &mut self,
-        begins: WhereAPartBegins,
+        part: PartRead,
+        in_the_order_read: &[ObjectWindow],
         accounts: &Accounts,
     ) {
-        if self.has_room_for_one_of_a_part(accounts) {
-            self.begun_and_scanned.insert(begins);
+        let bytes = in_the_order_read
+            .iter()
+            .fold(0u64, |bytes, window| bytes.saturating_add(window.length));
+        if !self.has_room_for_one_of_a_part(accounts) {
+            self.every_part_begun_is_kept = false;
+            return;
         }
+        let there = self.begun.entry(part).or_default();
+        there.bytes = bytes;
+        there.begun = there.begun.saturating_add(1);
+    }
+
+    pub(crate) fn a_part_was_scanned(&mut self, part: PartRead) {
+        if let Some(there) = self.begun.get_mut(&part) {
+            there.scanned = there.scanned.saturating_add(1);
+        }
+    }
+
+    fn alone_there(&self, part: PartRead) -> Option<PartsBegun> {
+        self.begun
+            .get(&part)
+            .filter(|there| there.begun == 1 && self.every_part_begun_is_kept)
+            .copied()
+    }
+
+    fn each_part_there_was_scanned(&self, part: PartRead) -> bool {
+        self.begun
+            .get(&part)
+            .is_some_and(|there| self.every_part_begun_is_kept && there.scanned >= there.begun)
     }
 
     pub(crate) fn the_format_reads_alike_what_begins_at(
@@ -346,9 +389,14 @@ impl ReadingsOfOtherParts {
         length: u64,
         accounts: &Accounts,
     ) {
-        if self.has_room_for_one_of_a_part(accounts) {
+        if self.alone_there(part).is_some() && self.has_room_for_one_of_a_part(accounts) {
             self.held_whole.insert((part, object), length);
         }
+    }
+
+    pub(crate) fn reads_as_many_bytes_as(&self, part: PartRead, length: u64) -> bool {
+        self.alone_there(part)
+            .is_some_and(|there| there.bytes == length)
     }
 
     pub(crate) fn holds_an_object_whole(&self, part: PartRead) -> bool {
@@ -444,6 +492,11 @@ impl ReadingsOfOtherParts {
         }
     }
 
+    fn length_held_whole(&self, part: PartRead, object: ObjectHeldWhole) -> Option<u64> {
+        self.alone_there(part)?;
+        self.held_whole.get(&(part, object)).copied()
+    }
+
     fn a_part_holds_whole(&self, mark: ObjectMarked) -> bool {
         EITHER_READING.into_iter().any(|read_by| {
             self.where_a_part_holds(mark, read_by)
@@ -452,7 +505,7 @@ impl ReadingsOfOtherParts {
                         starts_at: at,
                         kind: mark.begun.kind,
                     };
-                    self.held_whole.contains_key(&(part, object))
+                    self.length_held_whole(part, object).is_some()
                 })
         })
     }
@@ -467,14 +520,14 @@ impl ReadingsOfOtherParts {
                 starts_at: 0,
                 kind: object.kind,
             };
-            let Some(length) = self.held_whole.get(&(part, begun)) else {
+            let Some(length) = self.length_held_whole(part, begun) else {
                 return false;
             };
             self.is_read_by_the_format_too(object.begins, read_by)
                 && self.marks_passed_over_by(reading).all(|mark| {
                     let lies_in_the_object = self
                         .where_a_part_holds(mark, read_by)
-                        .is_some_and(|place| place.part == part && place.at < *length);
+                        .is_some_and(|place| place.part == part && place.at < length);
                     lies_in_the_object || self.a_part_holds_whole(mark)
                 })
         })
@@ -509,14 +562,13 @@ impl ReadingsOfOtherParts {
                     ReadingOf::PlacesNotAllScanned(left) => *left == 0,
                     ReadingOf::AnObjectReadPastItsPart {
                         object,
-                        every_mark_it_passed_over_is_kept,
-                    } => {
-                        *every_mark_it_passed_over_is_kept
-                            && self.a_part_answers_for(ReadingId(at), *object)
-                    }
-                    ReadingOf::APartTheReferenceAloneReads(begins) => {
-                        self.begun_and_scanned.contains(begins)
-                    }
+                        may_be_answered_for,
+                    } => *may_be_answered_for && self.a_part_answers_for(ReadingId(at), *object),
+                    ReadingOf::APartTheReferenceAloneReads(begins) => self
+                        .each_part_there_was_scanned(PartRead {
+                            begins: *begins,
+                            read_by: ReadBy::TheFormat,
+                        }),
                     ReadingOf::AMarkInAPart(mark) => self.a_part_holds_whole(*mark),
                 };
             answered.push(is_answered);
