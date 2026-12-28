@@ -105,6 +105,7 @@ fn matching_state_of(counts: MatchingCounts) -> u64 {
         counts
             .program_trigger_subsignatures
             .saturating_mul(MAP_ENTRY_BYTES),
+        counts.program_trigger_place_bytes,
         counts
             .part_ends_in_reach
             .saturating_mul(RANGE_OF_PART_ENDS_BYTES),

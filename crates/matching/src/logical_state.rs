@@ -15,6 +15,7 @@ use crate::held_lists::{
 };
 use crate::macro_turns::{MacroTurns, PartsMatched, TurnsSeen, TurnsToTake};
 use crate::pattern_scan::{PatternDetection, PatternScanError, PatternSettings};
+use crate::places_counted::PlacesCounted;
 use crate::room_for_finds::{DetectionsLeftUnlisted, RoomForFinds};
 use crate::work_meter::{CandidateWork, WorkMeter};
 
@@ -373,6 +374,7 @@ pub(crate) enum CountedMatches {
     CompletionsAt {
         places: Vec<u64>,
         form: FormOfABody,
+        longest: u32,
         first_part_start: Option<u64>,
     },
 }
@@ -395,7 +397,7 @@ impl SubsignatureCount {
 struct ProgramCount {
     counted: u32,
     last_counted: Option<u64>,
-    last_completed_at: OfEachForm<Option<u64>>,
+    completed_at: Option<Box<OfEachForm<PlacesCounted>>>,
     first_start: Option<u64>,
 }
 
@@ -417,14 +419,18 @@ impl ProgramCount {
             CountedMatches::CompletionsAt {
                 places,
                 form,
+                longest,
                 first_part_start,
             } => {
                 for place in places.iter().copied() {
-                    let last_completed_at = self.last_completed_at.of_mut(*form);
-                    if last_completed_at.is_some_and(|last| place <= last) {
+                    if !self
+                        .completed_at
+                        .get_or_insert_default()
+                        .of_mut(*form)
+                        .counts_anew(place, *longest)
+                    {
                         continue;
                     }
-                    *last_completed_at = Some(place);
                     match first_part_start {
                         Some(start) => self.add_completion(*start),
                         None => self.counted = self.counted.saturating_add(1),
@@ -447,6 +453,14 @@ impl ProgramCount {
             self.counted = self.counted.saturating_add(1);
             self.last_counted = Some(start);
         }
+    }
+
+    fn place_bytes(&self) -> usize {
+        self.completed_at.as_ref().map_or(0, |completed_at| {
+            std::mem::size_of::<OfEachForm<PlacesCounted>>()
+                .saturating_add(completed_at.first.held_bytes())
+                .saturating_add(completed_at.second.held_bytes())
+        })
     }
 
     const fn facts(&self) -> SubsignatureFacts {
@@ -696,6 +710,12 @@ impl<'m> LogicalState<'m> {
             .saturating_add(self.program_counts.len().saturating_mul(
                 std::mem::size_of::<u32>().saturating_add(std::mem::size_of::<ProgramCount>()),
             ))
+            .saturating_add(
+                self.program_counts
+                    .values()
+                    .map(ProgramCount::place_bytes)
+                    .fold(0, usize::saturating_add),
+            )
             .saturating_add(
                 self.macros
                     .as_ref()
