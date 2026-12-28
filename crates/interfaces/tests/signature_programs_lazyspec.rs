@@ -2254,7 +2254,7 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
         HostCall::DescribeScanSettings
         | HostCall::DescribeDatabaseSettings
         | HostCall::DescribeOrigin => (0, 0),
-        HostCall::SwitchInput => (1, 1),
+        HostCall::SwitchInput | HostCall::OnScripts(_) => (1, 1),
         HostCall::WriteContent | HostCall::DescribeHost => (0, 2),
         HostCall::ReadNumber => (5, 1),
         HostCall::AllocateBuffer => (7, 1),
@@ -2270,7 +2270,6 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
         | HostCall::CheckTextAndRefuse => (0, 3),
         HostCall::OnSetsAndMaps(call) => given_to_a_call_on_tables(call),
         HostCall::OnPipes(_) => (1, 2),
-        HostCall::OnScripts(_) => (1, 1),
     };
     let program = body(
         globals_holding_a_name(CONFINED_NAME),
