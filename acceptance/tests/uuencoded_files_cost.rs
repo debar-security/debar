@@ -76,6 +76,9 @@ fn hostile_texts(length: usize) -> Vec<(&'static str, Vec<u8>)> {
                 [b"words\n".to_vec(), uuencoded("a", inner)].concat()
             }),
         ),
+        ("a file in its plain form", {
+            uuencoded("a", &words(length.saturating_mul(2) / 3))
+        }),
         (
             "blocks of three bytes",
             repeated_to(length / 8, b"begin 644 a\n#86)C\nend\n"),

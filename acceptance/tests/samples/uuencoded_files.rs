@@ -12,7 +12,7 @@ pub const FORMAT: Format = Format {
     samples: |marks| vec![planted_uuencoded_file(marks)],
     holding: |file| uuencoded("file", file),
     holds_multiples_of: 1,
-    names_what_it_holds: false,
+    names_what_it_holds: true,
     beside_others: BesideOthers {
         what_follows: WhatFollows::ReadOrNamed,
         unread_behind_another: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),

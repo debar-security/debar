@@ -284,6 +284,25 @@ fn each_part_forgotten_is_named(by: &'static dyn FormatModule, file: &[u8], part
     assert_eq!(forgotten_silently(by, file, parts), [0usize; 0]);
 }
 
+fn each_part_forgotten_is_named_beside_what_is_not_built(
+    by: &'static dyn FormatModule,
+    file: &[u8],
+    parts: usize,
+) {
+    let causes_without = |the_part| -> Vec<_> {
+        let report = scanned_by(&Forgetting { by, the_part }, file, None);
+        report.not_scanned.iter().map(|left| left.cause).collect()
+    };
+    assert_eq!(causes_without(None), [NotScannedCause::NotBuilt]);
+    for the_part in 0..parts {
+        let causes = causes_without(Some(the_part));
+        assert!(
+            causes.contains(&NotScannedCause::NotAccountedFor),
+            "{the_part}: {causes:?}"
+        );
+    }
+}
+
 fn forgotten_silently(by: &'static dyn FormatModule, file: &[u8], parts: usize) -> Vec<usize> {
     let scanned = |the_part| -> ScanReport { scanned_by(&Forgetting { by, the_part }, file, None) };
     let whole = scanned(None);
@@ -541,8 +560,15 @@ fn a_block_of_a_uuencoded_file_or_what_a_cryptff_file_holds_a_module_forgets_is_
         uuencoded("second", &text(1, 900)),
         in_base64("third", &text(2, 900)),
     ];
-    each_part_forgotten_is_named(&UUENCODED_FILES, &blocks.concat(), blocks.len());
-    each_part_forgotten_is_named(&CRYPTFF_FILES, &cryptff_file(&text(0, 6_000)), 1);
+    each_part_forgotten_is_named(&UUENCODED_FILES, &blocks[0], 1);
+    let every_block = blocks.concat();
+    each_part_forgotten_is_named_beside_what_is_not_built(
+        &UUENCODED_FILES,
+        &every_block,
+        blocks.len(),
+    );
+    let encrypted = cryptff_file(&text(0, 6_000));
+    each_part_forgotten_is_named_beside_what_is_not_built(&CRYPTFF_FILES, &encrypted, 1);
 }
 
 #[test]

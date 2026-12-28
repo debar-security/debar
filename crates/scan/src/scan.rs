@@ -6273,13 +6273,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if let Some(told) = self.current().is_one_plain_uuencoded_block {
             return Ok(told);
         }
-        let lies_in_a_text = self
-            .layers
-            .ancestor_kinds()
-            .into_iter()
-            .any(|around| holds_encoded_data(around) || MAIL_MESSAGE_KINDS.contains(&around));
         let is_plain = self.current_kind() == ObjectKind::Uuencoded
-            && !lies_in_a_text
             && self.uuencoded_data_is_opened()?
             && self.has_the_plain_form_of_a_uuencoded_file()?;
         self.current_mut().is_one_plain_uuencoded_block = Some(is_plain);

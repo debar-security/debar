@@ -163,6 +163,7 @@ mod tests {
             ("a mode of four digits", plain.replace("644", "0644")),
             ("no name", plain.replace(" a.b", "")),
             ("a blank name", plain.replace("a.b", " ")),
+            ("a blank behind its name", plain.replace("a.b", "a.b ")),
             ("two spaces", plain.replace(" a.b", "  a.b")),
             ("a tab", plain.replace(" a.b", "\ta.b")),
             ("a tab in its name", plain.replace("a.b", "a\tb")),

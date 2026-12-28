@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use acceptance::uuencoded_text::{each_line_after, in_base64, uuencoded};
+use acceptance::uuencoded_text::{each_line_after, in_base64, lines_without_an_end, uuencoded};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
@@ -247,7 +247,35 @@ fn every_encoded_block_of_a_text_is_scanned_in_native_mode() {
             sha256(&ending_in_a_low_byte),
         ],
     );
-    for (case, text, proved, every) in holding_one.chain([holding_two, behind_returns, trimmed]) {
+    let in_lines = in_base64("b", &second);
+    let first_line = in_lines.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+    let padded = (
+        "base64 that goes on behind padding",
+        [&in_lines[..first_line], b"QQ==\n", &in_lines[first_line..]].concat(),
+        vec![],
+        vec![sha256(&[b"A", &second[..]].concat())],
+    );
+    let no_end = (
+        "a first block with no end",
+        lines_without_an_end("a", &second),
+        vec![sha256(&second)],
+        vec![sha256(&second)],
+    );
+    let like_a_message = (
+        "a text whose first line looks like a header's",
+        [b"X-Id: 1\nFROM: a\nwords\n", &uuencoded("b", &second)[..]].concat(),
+        vec![],
+        vec![sha256(&second)],
+    );
+    let others = [
+        holding_two,
+        behind_returns,
+        trimmed,
+        padded,
+        no_end,
+        like_a_message,
+    ];
+    for (case, text, proved, every) in holding_one.chain(others) {
         assert_eq!(
             blocks_reported(&made, &text, &[]),
             proved,
@@ -299,7 +327,7 @@ const WRITTEN_IN_ANOTHER_FORM: [WrittenOtherwise; 15] = [
     }),
     ("words ahead of it", |plain| format!("Here it is:\n{plain}")),
     ("a blank line ahead of its data", |plain| {
-        plain.replacen("\n", "\n\n", 1)
+        plain.replacen('\n', "\n\n", 1)
     }),
     ("a mode of one digit", |plain| plain.replacen("644", "0", 1)),
     ("a mode of four digits", |plain| {
@@ -358,7 +386,6 @@ fn only_a_uuencoded_file_in_its_plain_form_is_not_named() {
         ("in base64", in_base64("a", &words(40))),
         ("in UTF-16", in_utf_16(plain.as_bytes())),
         ("in another", uuencoded("a", plain.as_bytes())),
-        ("in another in base64", in_base64("a", plain.as_bytes())),
         ("of a tab", speaking_of_another("begin\t644 a\n#0V%T\n")),
         (
             "of other letters",
@@ -379,6 +406,49 @@ fn a_message_known_by_its_header(attached: &[u8]) -> Vec<u8> {
         &in_base64("a", attached),
     ]
     .concat()
+}
+
+fn a_uuencoded_attachment_is_read_as_its_message_is(
+    made: &(ScratchDirectory, CompiledImage),
+    requirement: &str,
+) {
+    let attached = |file: &[u8]| {
+        [
+            &b"From: a@b.c\nTo: d@e.f\nSubject: s\nContent-Type: application/x\n\
+Content-Transfer-Encoding: base64\n\n"[..],
+            &in_base64("a", file)["begin-base64 644 a\n".len()..],
+        ]
+        .concat()
+    };
+    let within_another = |file: &[u8]| uuencoded("a", file);
+    let second = words(7);
+    let two_blocks = [uuencoded("a", &words(3)), within_another(&second)].concat();
+    let behind_words = [&b"Here it is:\n"[..], &two_blocks].concat();
+    for file in [two_blocks, behind_words] {
+        let found = objects(&made.0, &made.1.image, &attached(&file), &[UNPROVED]);
+        let times = found
+            .iter()
+            .filter(|object| object["sha256"] == sha256(&second));
+        assert_eq!(times.count(), 1, "{requirement}: {found:#?}");
+    }
+    let two_in_another = within_another(&uuencoded("a", &words(20)).repeat(2));
+    let record = scanned(made, &attached(&two_in_another), &[]);
+    assert_eq!(record["verdict"], "clean", "{requirement}: {record}");
+    let plain = attached(&uuencoded("a", &words(20)));
+    let no_second_reading = &["--limits.extra-content-objects=0"];
+    let record = scanned(made, &plain, no_second_reading);
+    assert!(
+        named_in(&record).contains(&"uuencoded-file".to_owned()),
+        "{requirement}: {record}"
+    );
+
+    let objects_of_those_within_others = |depth: usize| {
+        let file = (0..depth).fold(words(20), |inner, _| within_another(&inner));
+        let found = objects(&made.0, &made.1.image, &attached(&file), &[UNPROVED]);
+        found.len()
+    };
+    let [few, more, most] = [3, 6, 9].map(objects_of_those_within_others);
+    assert_eq!(most - more, more - few, "{requirement}");
 }
 
 #[test]
@@ -419,6 +489,7 @@ fn a_block_in_a_mail_messages_text_is_scanned_once() {
         .filter(|object| object["sha256"] == sha256(&innermost));
     assert_eq!(times.count(), 1, "{REQUIREMENT}: {found:#?}");
 
+    a_uuencoded_attachment_is_read_as_its_message_is(&made, REQUIREMENT);
     let of_no_mode = String::from_utf8(message)
         .unwrap()
         .replacen("begin 644 a", "begin a.exe", 1);

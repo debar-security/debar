@@ -26,7 +26,7 @@ What a scan finds in files written out as text by `uuencode`, as a user of the s
 
 - A file that is one block and nothing else, in the one form every program reads alike, is scanned as what it encodes and not named: with nothing detected there, it is `clean`. Its first line is `begin`, a space, a mode of three octal digits, a space and a name. Each line of data has exactly the characters its first one calls for, from the space to the backtick, for at most 45 bytes. A line of length zero and an `end` line close it, only line ends follow, and all its lines end alike, in one byte or two.
 - Every other file or text that shows uuencoded data (`specs/scan-results.lazyspec.md`) names `uuencoded-file`, though its blocks are scanned: one with several blocks, with other lines around them, in base64, quoted, in UTF-16, or with any line written otherwise.
-- So does a file in the plain form that lies in a text or in another uuencoded file, and one whose content holds the word `begin`, in any letters, before a blank or a hyphen.
+- So does a file in the plain form whose content holds the word `begin`, in any letters, before a blank or a hyphen, as another uuencoded file does.
 
 ## A Block In A Mail Message's Text Is Scanned Once
 
