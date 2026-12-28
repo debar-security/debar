@@ -1,6 +1,6 @@
 [[bound]]
 path = "crates/formats/src/mail.rs"
-name = "LARGEST_TEXT_CHECKED_FOR_LINKS"
+name = "LARGEST_TEXT_READ_AS_A_PAGE"
 observed = "knowledge/links-in-mail.md"
 
 [[bound]]

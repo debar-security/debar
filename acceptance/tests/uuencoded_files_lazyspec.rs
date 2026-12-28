@@ -195,6 +195,32 @@ fn returned(text: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+type TextAndItsBlocks = (&'static str, Vec<u8>, Vec<String>, Vec<String>);
+
+fn texts_with_a_block_written_otherwise(second: &[u8]) -> [TextAndItsBlocks; 3] {
+    let in_lines = in_base64("b", second);
+    let first_line = in_lines.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+    let padded = (
+        "base64 that goes on behind padding",
+        [&in_lines[..first_line], b"QQ==\n", &in_lines[first_line..]].concat(),
+        vec![],
+        vec![sha256(&[b"A", second].concat())],
+    );
+    let no_end = (
+        "a first block with no end",
+        lines_without_an_end("a", second),
+        vec![sha256(second)],
+        vec![sha256(second)],
+    );
+    let like_a_message = (
+        "a text whose first line looks like a header's",
+        [b"X-Id: 1\nFROM: a\nwords\n", &uuencoded("b", second)[..]].concat(),
+        vec![],
+        vec![sha256(second)],
+    );
+    [padded, no_end, like_a_message]
+}
+
 #[test]
 fn every_encoded_block_of_a_text_is_scanned_in_native_mode() {
     const REQUIREMENT: &str = "Every Encoded Block Of A Text Is Scanned In Native Mode";
@@ -247,34 +273,9 @@ fn every_encoded_block_of_a_text_is_scanned_in_native_mode() {
             sha256(&ending_in_a_low_byte),
         ],
     );
-    let in_lines = in_base64("b", &second);
-    let first_line = in_lines.iter().position(|byte| *byte == b'\n').unwrap() + 1;
-    let padded = (
-        "base64 that goes on behind padding",
-        [&in_lines[..first_line], b"QQ==\n", &in_lines[first_line..]].concat(),
-        vec![],
-        vec![sha256(&[b"A", &second[..]].concat())],
-    );
-    let no_end = (
-        "a first block with no end",
-        lines_without_an_end("a", &second),
-        vec![sha256(&second)],
-        vec![sha256(&second)],
-    );
-    let like_a_message = (
-        "a text whose first line looks like a header's",
-        [b"X-Id: 1\nFROM: a\nwords\n", &uuencoded("b", &second)[..]].concat(),
-        vec![],
-        vec![sha256(&second)],
-    );
-    let others = [
-        holding_two,
-        behind_returns,
-        trimmed,
-        padded,
-        no_end,
-        like_a_message,
-    ];
+    let others = [holding_two, behind_returns, trimmed]
+        .into_iter()
+        .chain(texts_with_a_block_written_otherwise(&second));
     for (case, text, proved, every) in holding_one.chain(others) {
         assert_eq!(
             blocks_reported(&made, &text, &[]),

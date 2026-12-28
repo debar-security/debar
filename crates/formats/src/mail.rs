@@ -60,7 +60,7 @@ use crate::object::Object;
 use crate::where_it_ends::WhereItEnds;
 
 pub const DEEPEST_MIME_NESTING: u32 = 64;
-const LARGEST_TEXT_CHECKED_FOR_LINKS: usize = 100 * 1024;
+const LARGEST_TEXT_READ_AS_A_PAGE: usize = 100 * 1024;
 
 pub struct MailMessages;
 
@@ -164,13 +164,6 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                     finding,
                     limit,
                 } => {
-                    if let Some(text) = outputs.texts_with_links.next() {
-                        let most = LARGEST_TEXT_CHECKED_FOR_LINKS;
-                        match produced_whole(&self.object, text, most)? {
-                            Some(text) => return Ok(Some(ModuleOutput::TextWithLinks(text))),
-                            None => continue,
-                        }
-                    }
                     let Some(planned) = outputs.next() else {
                         if let Some(limit) = limit.take() {
                             context.reached(limit);
@@ -179,9 +172,16 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                         continue;
                     };
                     let (output, name) = match planned {
-                        PlannedOutput::AtOnce(output, name) => (output, Some(name)),
-                        PlannedOutput::InTheFolder(Planned::Output(output)) => (output, None),
-                        PlannedOutput::InTheFolder(Planned::UuencodedBlocks(blocks)) => {
+                        PlannedOutput::WithAnEntry(output, name) => (output, Some(name)),
+                        PlannedOutput::WithoutAnEntry(Planned::Output(output)) => (output, None),
+                        PlannedOutput::WithoutAnEntry(Planned::TextReadAsAPage(text)) => {
+                            let most = LARGEST_TEXT_READ_AS_A_PAGE;
+                            match produced_whole(&self.object, text, most)? {
+                                Some(text) => return Ok(Some(ModuleOutput::TextReadAsAPage(text))),
+                                None => continue,
+                            }
+                        }
+                        PlannedOutput::WithoutAnEntry(Planned::UuencodedBlocks(blocks)) => {
                             let Some(from) = next_uuencoded_block(
                                 &self.object,
                                 blocks,
@@ -276,7 +276,6 @@ fn plan_outputs<'o>(plan: Plan) -> State<'o> {
     let folder = plan.folder_scanned.then_some(plan.folder);
     State::Yielding {
         outputs: Box::new(PlannedOutputs {
-            texts_with_links: plan.texts_with_links,
             resumed: None,
             at_once: plan.at_once,
             names: plan.names,
@@ -288,28 +287,36 @@ fn plan_outputs<'o>(plan: Plan) -> State<'o> {
 }
 
 struct PlannedOutputs {
-    texts_with_links: ChargedItems<Output>,
     resumed: Option<UuencodedBlocks>,
-    at_once: ChargedItems<Output>,
+    at_once: ChargedItems<Planned>,
     names: Option<ChargedItems<PartName>>,
     folder: Option<ChargedItems<Planned>>,
 }
 
 enum PlannedOutput {
-    AtOnce(Output, Option<PartName>),
-    InTheFolder(Planned),
+    WithAnEntry(Output, Option<PartName>),
+    WithoutAnEntry(Planned),
 }
 
 impl PlannedOutputs {
     fn next(&mut self) -> Option<PlannedOutput> {
         if let Some(blocks) = self.resumed.take() {
-            return Some(PlannedOutput::InTheFolder(Planned::UuencodedBlocks(blocks)));
+            return Some(PlannedOutput::WithoutAnEntry(Planned::UuencodedBlocks(
+                blocks,
+            )));
         }
-        if let Some(output) = self.at_once.next() {
-            let name = self.names.as_mut().and_then(Iterator::next);
-            return Some(PlannedOutput::AtOnce(output, name));
+        match self.at_once.next() {
+            Some(Planned::Output(output)) => {
+                let name = self.names.as_mut().and_then(Iterator::next);
+                Some(PlannedOutput::WithAnEntry(output, name))
+            }
+            Some(planned) => Some(PlannedOutput::WithoutAnEntry(planned)),
+            None => self
+                .folder
+                .as_mut()?
+                .next()
+                .map(PlannedOutput::WithoutAnEntry),
         }
-        self.folder.as_mut()?.next().map(PlannedOutput::InTheFolder)
     }
 
     const fn resume(&mut self, blocks: UuencodedBlocks) {
@@ -464,7 +471,7 @@ impl<'o> MessageParts<'o> {
             line_typing,
             context.most_files(),
             deepest_mime_nesting(context),
-            context.links_in_mail(),
+            context.texts_in_mail(),
             match context.content_being_scanned() {
                 ContentBeingScanned::Required => context.names_of_mail_parts(),
                 ContentBeingScanned::Extra => NamesOfMailParts::NotTested,

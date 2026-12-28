@@ -36,6 +36,15 @@ enum Step {
     ByteBeside(ByteBeside),
 }
 
+impl Step {
+    const fn takes_no_bytes(&self) -> bool {
+        matches!(
+            self,
+            Self::PrecededBy(_) | Self::FollowedBy(_) | Self::ByteBeside(_)
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Displacement {
     pub nearest: u32,
@@ -145,6 +154,7 @@ pub struct Segment {
     pub anchor: Anchor,
     before: Option<ContextTest>,
     after: Option<ContextTest>,
+    in_either_case: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -252,6 +262,49 @@ impl Segment {
             })
             .max()
             .unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn in_either_case(self) -> Self {
+        Self {
+            in_either_case: true,
+            ..self
+        }
+    }
+
+    fn placing_step_kept_at(&self, place: &ProgramPlace) -> Option<usize> {
+        let is_a_last_part =
+            place.segment > 0 && place.segment.saturating_add(1) == place.segment_count;
+        (is_a_last_part && self.shortest != self.longest)
+            .then(|| self.step_that_places_it().unwrap_or(0))
+    }
+
+    fn step_that_places_it(&self) -> Option<usize> {
+        let mut placing = PlacingRun {
+            zeros_place_it: self.in_either_case,
+            ..PlacingRun::default()
+        };
+        let mut at_its_beginning = true;
+        for (index, step) in self.steps.iter().enumerate() {
+            let begins_it = at_its_beginning;
+            at_its_beginning &= step.takes_no_bytes();
+            let Step::Bytes(run) = step else {
+                continue;
+            };
+            let bytes: Vec<Option<u8>> = run
+                .iter()
+                .map(|byte| byte.is_exact_but_for_its_case().then_some(byte.value))
+                .collect();
+            if begins_it && begins_with_what_places_it(&bytes) {
+                return Some(index);
+            }
+            for fixed in bytes.split(Option::is_none) {
+                if placing.is_settled_by(index, fixed) {
+                    return Some(index);
+                }
+            }
+        }
+        placing.step()
     }
 
     #[must_use]
@@ -379,6 +432,7 @@ pub fn segments_of(
             longest,
             before: piece.before,
             after: piece.after,
+            in_either_case: false,
         });
     }
     Ok(segments)
@@ -695,6 +749,7 @@ const ARMED_BY_PREDECESSOR: u32 = 8;
 const PREDECESSOR_FOUND_ON_ITS_OWN: u32 = 16;
 const SUCCESSOR_GAP_UNBOUNDED: u32 = 32;
 const SUCCESSOR_FOUND_ON_ITS_OWN: u32 = 64;
+const HAS_PLACING_STEP: u32 = 128;
 const CASE_EXACT: u8 = 0;
 const CASE_FOLDED: u8 = 1;
 
@@ -812,6 +867,10 @@ pub fn encode(segment: &Segment, place: &ProgramPlace) -> Result<Vec<u8>, Patter
     if segment.gap_most.is_some() {
         context_flags |= HAS_GAP_MOST;
     }
+    let placing_step = segment.placing_step_kept_at(place);
+    if placing_step.is_some() {
+        context_flags |= HAS_PLACING_STEP;
+    }
     let header = ProgramHeader {
         signature: U32::new(place.signature),
         segment: U32::new(place.segment),
@@ -847,6 +906,10 @@ pub fn encode(segment: &Segment, place: &ProgramPlace) -> Result<Vec<u8>, Patter
     }
     for step in &segment.steps {
         encode_step(&mut bytes, step)?;
+    }
+    if let Some(step) = placing_step {
+        let step = u32::try_from(step).map_err(|_| PatternNotCompiled::ElementTooLarge)?;
+        bytes.extend_from_slice(U32::new(step).as_bytes());
     }
     Ok(bytes)
 }
@@ -974,6 +1037,16 @@ impl MaskedRun<'_> {
         self.values.is_empty()
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = MaskedByte> + '_ {
+        self.values
+            .iter()
+            .zip(self.masks)
+            .map(|(value, mask)| MaskedByte {
+                value: *value,
+                mask: *mask,
+            })
+    }
+
     #[must_use]
     pub fn rarest_exact_byte(&self) -> Option<usize> {
         let weighed = self
@@ -1082,6 +1155,45 @@ pub struct ProgramView<'m> {
     steps: &'m [u8],
 }
 
+#[derive(Clone)]
+pub struct Steps<'m> {
+    bytes: &'m [u8],
+    left: u32,
+    behind_the_stop: u32,
+}
+
+impl Steps<'_> {
+    pub fn stopping_before(self, step: u32) -> Result<Self, ProgramMalformed> {
+        Ok(Self {
+            left: step,
+            behind_the_stop: self.left.checked_sub(step).ok_or(ProgramMalformed)?,
+            ..self
+        })
+    }
+
+    #[must_use]
+    pub fn from_the_stop(self) -> Self {
+        Self {
+            left: self.behind_the_stop,
+            behind_the_stop: 0,
+            ..self
+        }
+    }
+}
+
+impl<'m> Iterator for Steps<'m> {
+    type Item = Result<StepView<'m>, ProgramMalformed>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.left = self.left.checked_sub(1)?;
+        Some(read_step(self.bytes).map(|(step, bytes)| {
+            self.bytes = bytes;
+            step
+        }))
+    }
+}
+
 impl<'m> ProgramView<'m> {
     pub fn read(bytes: &'m [u8]) -> Result<Self, ProgramMalformed> {
         let (header, mut rest) =
@@ -1107,14 +1219,22 @@ impl<'m> ProgramView<'m> {
         })
     }
 
-    pub fn steps(&self) -> impl Iterator<Item = Result<StepView<'m>, ProgramMalformed>> + 'm {
-        let mut rest = self.steps;
-        let count = self.header.step_count.get();
-        (0..count).map(move |_| {
-            let step;
-            (step, rest) = read_step(rest)?;
-            Ok(step)
-        })
+    #[must_use]
+    pub fn steps(&self) -> Steps<'m> {
+        Steps {
+            bytes: self.steps,
+            left: self.header.step_count.get(),
+            behind_the_stop: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn placing_step(&self) -> Option<u32> {
+        if self.header.context_flags.get() & HAS_PLACING_STEP == 0 {
+            return None;
+        }
+        let (_, step) = U32::ref_from_suffix(self.steps).ok()?;
+        Some(step.get()).filter(|step| *step < self.header.step_count.get())
     }
 
     #[must_use]
@@ -1147,6 +1267,55 @@ impl<'m> ProgramView<'m> {
             Ok(StepView::Bytes(run)) => Some(run),
             _ => None,
         }
+    }
+}
+
+const FIXED_BYTES_THAT_PLACE_A_PART: usize = 3;
+
+fn begins_with_what_places_it(bytes: &[Option<u8>]) -> bool {
+    bytes
+        .first_chunk::<FIXED_BYTES_THAT_PLACE_A_PART>()
+        .is_some_and(|first| {
+            first.iter().all(Option::is_some) && first.iter().any(|byte| *byte != Some(0))
+        })
+}
+
+#[derive(Default)]
+struct PlacingRun {
+    zeros_place_it: bool,
+    longest: usize,
+    longest_at: Option<usize>,
+    longest_is_of_zeros: bool,
+    pair_at: Option<usize>,
+}
+
+impl PlacingRun {
+    fn is_settled_by(&mut self, step: usize, fixed: &[Option<u8>]) -> bool {
+        for from in 0..fixed.len() {
+            let window = fixed.get(from..).unwrap_or_default();
+            let length = window.len().min(FIXED_BYTES_THAT_PLACE_A_PART);
+            let of_zeros =
+                !self.zeros_place_it && window.iter().take(2).all(|byte| *byte == Some(0));
+            if length == FIXED_BYTES_THAT_PLACE_A_PART && !of_zeros {
+                return true;
+            }
+            if length < self.longest {
+                continue;
+            }
+            self.longest = length;
+            self.longest_at = Some(step);
+            self.longest_is_of_zeros = of_zeros;
+            if length == 2 && !of_zeros {
+                self.pair_at.get_or_insert(step);
+            }
+        }
+        false
+    }
+
+    fn step(&self) -> Option<usize> {
+        self.pair_at
+            .filter(|_| self.longest_is_of_zeros)
+            .or(self.longest_at)
     }
 }
 
@@ -1322,5 +1491,181 @@ mod tests {
             })
             .collect();
         assert_eq!(reaches, [(3, 7)]);
+    }
+
+    fn step_that_places(body: &str) -> Option<usize> {
+        step_that_places_in(body, |segment| segment)
+    }
+
+    fn step_that_places_in(body: &str, as_read: fn(Segment) -> Segment) -> Option<usize> {
+        let byte = |value: u8, mask: u8| PatternElement::Byte(MaskedByte { value, mask });
+        let elements = body
+            .chars()
+            .map(|written| match written {
+                '?' => PatternElement::Byte(MaskedByte::ANY),
+                '4' => byte(0x40, 0xf0),
+                '0' => byte(0, 0xff),
+                '*' => PatternElement::Gap {
+                    minimum: 0,
+                    maximum: Some(5),
+                },
+                '<' => PatternElement::ByteBeside(ByteBeside {
+                    side: Side::Before,
+                    byte: MaskedByte::exactly(b'z'),
+                    nearest: 1,
+                    farthest: 3,
+                }),
+                '|' => PatternElement::Choice(vec![
+                    vec![MaskedByte::exactly(b'x')],
+                    vec![MaskedByte::exactly(b'y'); 3],
+                ]),
+                'A'..='Z' => byte(u8::try_from(written).unwrap(), !0x20),
+                _ => byte(u8::try_from(written).unwrap(), 0xff),
+            })
+            .collect();
+        let pattern = Pattern {
+            before: None,
+            elements,
+            after: None,
+        };
+        let segment = segments_of(&pattern, MatchedContent::AnyBytes)
+            .unwrap()
+            .remove(0);
+        as_read(segment).step_that_places_it()
+    }
+
+    #[test]
+    fn a_part_is_placed_by_its_first_three_fixed_bytes_or_the_most_it_has() {
+        for (body, step) in [
+            ("abc|def", 0),
+            ("ab|cde", 2),
+            ("ab|cde|fgh", 2),
+            ("ab|cd|e", 2),
+            ("ab|c", 0),
+            ("a|b", 2),
+            ("ABC|def", 0),
+            ("ab?c|def", 2),
+            ("ab4c|def", 2),
+            ("ab*cd", 2),
+            ("|00ab|cde", 1),
+        ] {
+            assert_eq!(step_that_places(body), Some(step), "{body}");
+        }
+        assert_eq!(step_that_places("?|?"), None);
+    }
+
+    #[test]
+    fn zeros_place_a_part_only_where_nothing_else_does() {
+        for (body, step) in [
+            ("000|abc", 2),
+            ("000|ab", 0),
+            ("ab|000", 0),
+            ("ab|cd|000", 0),
+            ("ab|00", 0),
+            ("00|00", 2),
+            ("00a|bcd", 0),
+            ("|00a|bcd", 3),
+            ("|0ab|cde", 1),
+            ("<00a|bcd", 1),
+            ("<000|bcd", 3),
+            ("|<00a|bcd", 4),
+            ("00|ab|cd", 4),
+            ("ab|cd|00", 0),
+            ("a|000", 2),
+        ] {
+            assert_eq!(step_that_places(body), Some(step), "{body}");
+        }
+    }
+
+    #[test]
+    fn zeros_place_a_part_read_in_either_case_as_any_other_byte_does() {
+        for (body, step) in [
+            ("000|abc", 0),
+            ("|00a|bcd", 1),
+            ("ab|000", 2),
+            ("ab|00", 2),
+            ("00|ab|c", 2),
+        ] {
+            assert_eq!(
+                step_that_places_in(body, Segment::in_either_case),
+                Some(step),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_last_part_of_several_lengths_alone_keeps_the_step_that_places_it() {
+        let pattern = |last: Vec<PatternElement>| Pattern {
+            before: None,
+            elements: [
+                PatternElement::Byte(MaskedByte::exactly(b'a')),
+                PatternElement::PartBreak {
+                    minimum: 0,
+                    maximum: None,
+                },
+            ]
+            .into_iter()
+            .chain(last)
+            .collect(),
+            after: None,
+        };
+        let choice = PatternElement::Choice(vec![
+            vec![MaskedByte::exactly(b'x')],
+            vec![MaskedByte::exactly(b'y'); 2],
+        ]);
+        let fixed = (*b"bcd").map(|byte| PatternElement::Byte(MaskedByte::exactly(byte)));
+        let of_one_length = pattern(fixed.to_vec());
+        let of_several = pattern([choice].into_iter().chain(fixed).collect());
+        let kept = |pattern: &Pattern, segment: u32, segment_count: u32| {
+            let segments = segments_of(pattern, MatchedContent::AnyBytes).unwrap();
+            let program = encode(
+                &segments[usize::try_from(segment).unwrap()],
+                &ProgramPlace {
+                    segment,
+                    segment_count,
+                    ..ProgramPlace::on_its_own(0)
+                },
+            )
+            .unwrap();
+            let view = ProgramView::read(&program).unwrap();
+            assert_eq!(
+                view.steps().flatten().count(),
+                usize::try_from(view.header.step_count.get()).unwrap()
+            );
+            view.placing_step()
+        };
+        assert_eq!(kept(&of_several, 1, 2), Some(1));
+        assert_eq!(kept(&of_several, 1, 3), None);
+        assert_eq!(kept(&of_several, 0, 2), None);
+        assert_eq!(kept(&of_one_length, 1, 2), None);
+    }
+
+    #[test]
+    fn a_step_that_places_a_part_is_refused_when_the_program_has_no_such_step() {
+        let body = Pattern {
+            before: None,
+            elements: vec![
+                PatternElement::Byte(MaskedByte::exactly(b'a')),
+                PatternElement::Choice(vec![
+                    vec![MaskedByte::exactly(b'x')],
+                    vec![MaskedByte::exactly(b'y'); 2],
+                ]),
+            ],
+            after: None,
+        };
+        let segments = segments_of(&body, MatchedContent::AnyBytes).unwrap();
+        let place = ProgramPlace {
+            segment: 1,
+            segment_count: 2,
+            ..ProgramPlace::on_its_own(0)
+        };
+        let mut program = encode(&segments[0], &place).unwrap();
+        let steps = ProgramView::read(&program).unwrap().header.step_count.get();
+        for (step, read) in [(steps - 1, Some(steps - 1)), (steps, None)] {
+            let word = program.len() - 4;
+            program[word..].copy_from_slice(&step.to_le_bytes());
+            assert_eq!(ProgramView::read(&program).unwrap().placing_step(), read);
+        }
     }
 }

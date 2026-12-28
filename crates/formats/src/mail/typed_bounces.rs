@@ -401,7 +401,7 @@ mod tests {
     use super::*;
     use crate::byte_store::ProducedInMemory;
     use crate::mail::message::{Opened, open_message_file};
-    use crate::mail::output::{BOUNCE_HEADER, Output, produce};
+    use crate::mail::output::{BOUNCE_HEADER, Output, Planned, produce};
     use crate::mail::walk::Walker;
     use debar_image::{Image, ImageBuilder};
     use debar_platform::input::ObjectBytes;
@@ -436,14 +436,17 @@ mod tests {
             Some(typing),
             None,
             64,
-            crate::context::LinksInMail::NotChecked,
+            crate::context::TextsInMail::NotReadAsPages,
             crate::context::NamesOfMailParts::NotTested,
             &crate::held_bytes::BoundedMemory::bounded_by(None),
         )
         .walk(message, None)
         .unwrap();
         plan.at_once
-            .filter(|output| matches!(output, Output::TypedBounce { .. }))
+            .filter_map(|planned| match planned {
+                Planned::Output(output @ Output::TypedBounce { .. }) => Some(output),
+                _ => None,
+            })
             .collect()
     }
 

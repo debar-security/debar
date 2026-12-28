@@ -29,6 +29,7 @@ pub enum YencStart {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Planned {
     Output(Output),
+    TextReadAsAPage(Output),
     UuencodedBlocks(UuencodedBlocks),
 }
 

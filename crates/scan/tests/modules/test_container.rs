@@ -1296,6 +1296,7 @@ fn add_triggered_program(
             count: None,
         },
         subsignatures: &[Subsignature::Content(ContentSubsignature {
+            in_either_case: false,
             placement: Placement::Anywhere,
             patterns: vec![exact(trigger)],
         })],
