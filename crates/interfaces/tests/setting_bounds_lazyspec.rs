@@ -83,11 +83,12 @@ use debar_image::{
     Hosts, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image,
     ImageBuilder, Indicator, KindDescription, KindsMalformed, LogicalConditions, LogicalOutcome,
     LogicalSignature, LookDirection, MacroGroup, MacroSubsignature, MagicTable, MaskedByte,
-    MatchingCounts, NameClasses, ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules,
-    RecognitionRank, RegularExpressionSubsignature, SectionKind, SectionRecord, SignatureGroup,
-    SignatureProgram, SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition,
-    TypeFinding, TypingRules, ValueComparison, WithItsOptionsSwitchedOff, X86InstructionRecord,
+    MatchingCounts, NameClasses, NormalisedTextTrusted, ObjectKind, OffsetsRecorded, OwnBytes,
+    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering,
+    ProgramKind, ProgramRules, RecognitionRank, RegularExpressionSubsignature, SectionKind,
+    SectionRecord, SignatureGroup, SignatureProgram, SignatureProgramId, Subsignature,
+    TextNormalisation, TreeRepetition, TypeFinding, TypingRules, ValueComparison,
+    WithItsOptionsSwitchedOff, X86InstructionRecord,
 };
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
@@ -222,6 +223,7 @@ fn text_image_of(mut builder: ImageBuilder) -> Vec<u8> {
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: 131_072,
         of_texts_found_to_be_pages: false,
+        trusted: NormalisedTextTrusted::ByItsOwnHashToo,
     });
     builder.describe_object_kind(
         ObjectKind::Text,
@@ -2693,6 +2695,7 @@ fn leaf(index: u16) -> Expression {
 
 fn content(body: &[u8]) -> Subsignature {
     Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![exact(body)],
     })
@@ -6300,6 +6303,7 @@ const LOST_NOTHING: &str = "Test.LostNothing";
 
 fn a_given_up_subsignature_is_not_counted_as_absent(requirement: &str) {
     let waits_for_the_end = Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::FromStart {
             distance: 0,
             shift: WAITED_ACROSS_BYTES,
@@ -8614,6 +8618,7 @@ fn kept_bound_image() -> Vec<u8> {
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: 131_072,
         of_texts_found_to_be_pages: false,
+        trusted: NormalisedTextTrusted::ByItsOwnHashToo,
     });
     builder.match_group_against_normalised_text(NORMALISED);
     add_body(
@@ -10077,7 +10082,7 @@ fn declared_counts_bytes(counts: MatchingCounts) -> Vec<u8> {
         .collect()
 }
 
-const fn counted_fields(counts: MatchingCounts) -> [u64; 16] {
+const fn counted_fields(counts: MatchingCounts) -> [u64; 17] {
     [
         counts.pattern_signatures,
         counts.programs_at_one_position,
@@ -10095,6 +10100,7 @@ const fn counted_fields(counts: MatchingCounts) -> [u64; 16] {
         counts.macro_match_reach,
         counts.window_overlap,
         counts.part_ends_in_reach,
+        counts.program_trigger_place_bytes,
     ]
 }
 
@@ -10230,7 +10236,7 @@ fn memory_matching_state_is_never_passed_by_an_image_understating_what_its_kinds
     type_recognition_of_an_undescribed_kind_is_checked_against_the_described_kinds(REQUIREMENT);
 }
 
-const fn counts_of_fields(fields: [u64; 16]) -> MatchingCounts {
+const fn counts_of_fields(fields: [u64; 17]) -> MatchingCounts {
     MatchingCounts {
         pattern_signatures: fields[0],
         programs_at_one_position: fields[1],
@@ -10248,6 +10254,7 @@ const fn counts_of_fields(fields: [u64; 16]) -> MatchingCounts {
         macro_match_reach: fields[13],
         window_overlap: fields[14],
         part_ends_in_reach: fields[15],
+        program_trigger_place_bytes: fields[16],
     }
 }
 

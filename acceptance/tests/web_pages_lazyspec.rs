@@ -1136,6 +1136,198 @@ Content-transfer-encoding: base64\n\nSGVsbG8gZGF0YQ==",
     data_uris_are_matched_after_the_pages_views(REQUIREMENT);
 }
 
+const TYPED_AS_PAGES_MAIL_AND_ZIP: &str = "1:*:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n\
+0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n\
+0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL\n\
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n";
+
+fn data_uri(media_type: &str, contents: &[u8]) -> String {
+    format!(
+        "data:{media_type};base64,{}",
+        Base64::encode_string(contents)
+    )
+}
+
+fn page_of(data_uris: &[String]) -> Vec<u8> {
+    let mut page = String::from("<html>");
+    for uri in data_uris {
+        write!(page, "<img src=\"{uri}\">").unwrap();
+    }
+    page.push_str("</html>");
+    page.into_bytes()
+}
+
+fn container_signatures_on(page: &[u8], other_files: &[&str]) -> String {
+    let length = page.len();
+    let mut lines = String::new();
+    for (name, container) in [
+        ("Page", "CL_TYPE_HTML"),
+        ("WidePage", "CL_TYPE_HTML_UTF16"),
+        ("Mail", "CL_TYPE_MAIL"),
+        ("Zip", "CL_TYPE_ZIP"),
+        ("Any", "*"),
+    ] {
+        writeln!(
+            lines,
+            "Test.{name}:{container}:{length}:^evil_1\\.zip$:7:7:0:0:77:*"
+        )
+        .unwrap();
+    }
+    for line in other_files {
+        lines.push_str(line);
+        lines.push('\n');
+    }
+    lines
+}
+
+fn found_by_container_signatures(case: &str, lines: &str, input: &[u8]) -> Vec<String> {
+    let (directory, compiled) = databases(
+        &format!("web-pages-container-signatures-{case}"),
+        TYPED_AS_PAGES_MAIL_AND_ZIP,
+        &[("own.cdb", lines.to_owned())],
+    );
+    native_result(&directory, &compiled.image, NATIVE_EVERY_MATCH, input).detections
+}
+
+fn mail_with(content_type: &str, name: &str, contents: &[u8]) -> Vec<u8> {
+    format!(
+        "From: a@b.c\nContent-Type: multipart/mixed; boundary=xx\n\n--xx\n\
+Content-Type: {content_type}; name={name}\nContent-Transfer-Encoding: base64\n\n{}\n--xx--\n",
+        Base64::encode_string(contents)
+    )
+    .into_bytes()
+}
+
+fn in_little_endian_utf_16(page: &[u8]) -> Vec<u8> {
+    [0xFF, 0xFE]
+        .into_iter()
+        .chain(page.iter().flat_map(|byte| [*byte, 0]))
+        .collect()
+}
+
+fn names_in_a_page_in_utf_16(requirement: &str, page: &[u8]) {
+    let wide = in_little_endian_utf_16(page);
+    assert_eq!(
+        found_by_container_signatures("wide", &container_signatures_on(&wide, &[]), &wide),
+        unofficial(&["Test.Any", "Test.WidePage"]),
+        "{requirement}: a page in UTF-16"
+    );
+    assert_eq!(
+        found_by_container_signatures(
+            "wide-alone",
+            "Test.WidePageAlone:CL_TYPE_HTML_UTF16:*:^evil_1\\.zip$:7:7:0:0:77:*\n",
+            &wide
+        ),
+        unofficial(&["Test.WidePageAlone"]),
+        "{requirement}: a page in UTF-16, with signatures for no other container"
+    );
+}
+
+#[test]
+fn a_container_signature_for_web_pages_is_tested_on_the_files_in_a_pages_data_uris() {
+    const REQUIREMENT: &str =
+        "A Container Signature For Web Pages Is Tested On The Files In A Page's Data URIs";
+    let evil = data_uri("application/zip;name=evil-1.zip", b"ABCDEFG");
+    let page = page_of(std::slice::from_ref(&evil));
+    let found =
+        |case: &str, lines: &str, input: &[u8]| found_by_container_signatures(case, lines, input);
+    assert_eq!(
+        found("page", &container_signatures_on(&page, &[]), &page),
+        unofficial(&["Test.Any", "Test.Page"]),
+        "{REQUIREMENT}"
+    );
+
+    let several = page_of(&[
+        data_uri("application/octet-stream", b"ABC"),
+        evil,
+        data_uri("text/plain", b"hello"),
+    ]);
+    assert_eq!(
+        found(
+            "several",
+            &container_signatures_on(
+                &several,
+                &[
+                    "Test.Unnamed:CL_TYPE_HTML:*:^attachment$:3:3:0:0:*:*",
+                    "Test.Text:CL_TYPE_HTML:*:^textportion$:5:5:0:0:*:*",
+                    "Test.LaterPosition:CL_TYPE_HTML:*:*:*:*:*:1:*:*",
+                    "Test.Encrypted:CL_TYPE_HTML:*:*:*:*:1:*:*:*",
+                ],
+            ),
+            &several,
+        ),
+        unofficial(&["Test.Any", "Test.Page", "Test.Text", "Test.Unnamed"]),
+        "{REQUIREMENT}: several URIs"
+    );
+
+    let written_as_it_is = page_of(&["data:application/zip;name=evil-1.zip,ABCDEFG".to_owned()]);
+    assert_eq!(
+        found(
+            "written-as-it-is",
+            &container_signatures_on(&written_as_it_is, &[]),
+            &written_as_it_is
+        ),
+        Vec::<String>::new(),
+        "{REQUIREMENT}: data without an encoding"
+    );
+
+    names_in_a_page_in_utf_16(REQUIREMENT, &page);
+
+    let around_a_page = page_of(&[data_uri("text/html;name=in.html", &page)]);
+    assert_eq!(
+        found(
+            "page-in-a-page",
+            &container_signatures_on(&page, &[]),
+            &around_a_page
+        ),
+        unofficial(&["Test.Any", "Test.Page"]),
+        "{REQUIREMENT}: a page in a page"
+    );
+
+    let mail = mail_with("text/html", "p.html", &page);
+    let on_the_mail = [
+        format!(
+            "Test.PageInMail:CL_TYPE_MAIL:{}:^mixedtextportion$:*:*:*:*:*:*",
+            mail.len()
+        ),
+        "Test.EvilInMail:CL_TYPE_MAIL:*:evil:*:*:*:*:*:*".to_owned(),
+    ];
+    assert_eq!(
+        found(
+            "page-in-mail",
+            &container_signatures_on(&page, &on_the_mail.each_ref().map(String::as_str)),
+            &mail
+        ),
+        unofficial(&["Test.Any", "Test.Page", "Test.PageInMail"]),
+        "{REQUIREMENT}: a page in mail"
+    );
+
+    let attached = mail_with("application/zip", "evil-1.zip", b"ABCDEFG");
+    assert_eq!(
+        found("mail", &container_signatures_on(&attached, &[]), &attached),
+        unofficial(&["Test.Any", "Test.Mail"]),
+        "{REQUIREMENT}: a file attached to mail"
+    );
+
+    let archive = zip_archive(&[Member::stored("in.txt", b"words in an archive")]);
+    let with_an_archive = page_of(&[data_uri("application/zip;name=z.zip", &archive)]);
+    assert_eq!(
+        found(
+            "archive",
+            &format!(
+                "Test.Archive:CL_TYPE_HTML:{}:^z\\.zip$:*:*:*:*:*:*\n\
+Test.EntryOfThePage:CL_TYPE_HTML:*:^in\\.txt$:*:*:*:*:*:*\n\
+Test.EntryOfTheArchive:CL_TYPE_ZIP:{}:^in\\.txt$:*:*:*:*:*:*\n",
+                with_an_archive.len(),
+                archive.len()
+            ),
+            &with_an_archive
+        ),
+        unofficial(&["Test.Archive", "Test.EntryOfTheArchive"]),
+        "{REQUIREMENT}: an archive in a page"
+    );
+}
+
 const PAGE_WITH_STYLE_IMAGES: &[u8] =
     b"<html><style>p{background:url(data:image/png;base64,c3R5bGUgaW1hZ2Ugb25l)} \
 q{background:url \n ( \" data:image/gif ; base64 ,  c3R5bGUgaW1hZ2UgdHdv \" )} \

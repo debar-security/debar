@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::num::NonZeroU32;
 use std::ops::{ControlFlow, Range};
@@ -52,7 +52,7 @@ use crate::types_found::{
 };
 use crate::verification::{
     Examined, ExaminedBytes, PositionSet, RetainedBytes, StartsFound, Unverified, anchor_rules_out,
-    each_run_start, earliest_end, every_end,
+    each_place_matching, each_run_start, earliest_end, every_end,
 };
 use crate::whole_object::{ChargedObjectBytes, WholeObject};
 use crate::work_meter::{ByteWork, CandidateWork, ProbedWork, WorkMeter};
@@ -202,6 +202,7 @@ pub struct TypeFound {
 pub enum Recording {
     WithinTheCount,
     PastTheCount,
+    PastTheCountForSeveral,
     NotRecorded,
 }
 
@@ -3736,13 +3737,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             return Ok(());
         }
         if let RecordedOutcome::Subsignature { logical, index } = record.outcome {
-            let matches = if record.segment_count > 1 {
-                CountedMatches::Completion {
-                    first_part_start: self.first_part_start(candidate.group, signature),
-                }
-            } else {
-                self.each_start_counted(candidate, header, program, starts, logical, index)?
-            };
+            let matches =
+                self.matches_counted(candidate, header, program, starts, (logical, index))?;
             return self.count_subsignature(candidate.group, signature, logical, index, &matches);
         }
         let order = ReportOrder {
@@ -4246,34 +4242,97 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         }
     }
 
-    fn each_start_counted(
+    fn completions_counted(
         &self,
         candidate: &Candidate,
         header: &ProgramHeader,
         program: &ProgramView<'_>,
         starts: &PositionSet,
-        logical: LogicalSignatureId,
-        index: u16,
+        left: &StartsLeftToCount<'_>,
     ) -> Result<CountedMatches, PatternScanError> {
-        let Some(left) = self
-            .groups
-            .get(candidate.group)
-            .and_then(|group| group.logical.as_ref())
-            .map(|state| state.starts_left_to_count(logical, index))
-            .transpose()?
-            .flatten()
-        else {
-            return Ok(CountedMatches::Once);
-        };
-        Ok(CountedMatches::EachStart(starts_counted(
-            program,
-            candidate.program,
+        let placing_step = program
+            .placing_step()
+            .ok_or(GroupMalformed::Program(candidate.program))?;
+        let form = left
+            .form_of(header.signature.get())
+            .ok_or(GroupMalformed::Program(candidate.program))?;
+        let mut places = BTreeSet::new();
+        let mut stopped = None;
+        each_window_of_starts(
             &self.retained_bytes(),
             &self.object,
             self.reach_of(header),
             starts,
-            &left,
-        )?))
+            |window, starts| {
+                each_place_matching(
+                    program,
+                    placing_step,
+                    window,
+                    starts,
+                    |place| left.already_completed_at(place, form),
+                    |place| {
+                        places.insert(place);
+                        if places.len() >= left.left {
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
+                        }
+                    },
+                )
+                .unwrap_or_else(|reason| {
+                    stopped = Some(reason);
+                    ControlFlow::Break(())
+                })
+            },
+        )?;
+        if let Some(reason) = stopped {
+            return Err(unverified(candidate.program, reason));
+        }
+        Ok(CountedMatches::CompletionsAt {
+            places: places.into_iter().collect(),
+            form,
+            longest: header.longest.get(),
+            first_part_start: self.first_part_start(candidate.group, header.signature.get()),
+        })
+    }
+
+    fn matches_counted(
+        &self,
+        candidate: &Candidate,
+        header: &ProgramHeader,
+        program: &ProgramView<'_>,
+        starts: &PositionSet,
+        (logical, index): (LogicalSignatureId, u16),
+    ) -> Result<CountedMatches, PatternScanError> {
+        let signature = header.signature.get();
+        let in_several_parts = header.segment_count.get() > 1;
+        let placed_by_its_end = in_several_parts && header.shortest.get() == header.longest.get();
+        let left = self
+            .groups
+            .get(candidate.group)
+            .filter(|_| !placed_by_its_end)
+            .and_then(|group| group.logical.as_ref())
+            .map(|state| state.starts_left_to_count(logical, index))
+            .transpose()?
+            .flatten();
+        match left {
+            Some(left) if in_several_parts => {
+                self.completions_counted(candidate, header, program, starts, &left)
+            }
+            Some(left) => Ok(CountedMatches::EachStart(starts_counted(
+                program,
+                candidate.program,
+                &self.retained_bytes(),
+                &self.object,
+                self.reach_of(header),
+                starts,
+                &left,
+            )?)),
+            None if in_several_parts => Ok(CountedMatches::Completion {
+                first_part_start: self.first_part_start(candidate.group, signature),
+            }),
+            None => Ok(CountedMatches::Once),
+        }
     }
 
     fn reach_of(&self, header: &ProgramHeader) -> Reach {

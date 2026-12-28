@@ -7,9 +7,9 @@ use std::sync::OnceLock;
 use cap::Cap;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
-    ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MaskedByte, ObjectKind,
-    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, SignatureGroup, TextNormalisation, TypingRules,
+    ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MaskedByte,
+    NormalisedTextTrusted, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, RecognitionRank, SignatureGroup, TextNormalisation, TypingRules,
 };
 use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
@@ -70,6 +70,7 @@ fn image_for_piece(piece: u32) -> Vec<u8> {
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: piece,
         of_texts_found_to_be_pages: false,
+        trusted: NormalisedTextTrusted::ByItsOwnHashToo,
     });
     describe(&mut builder, ObjectKind::Text, vec![GENERIC, TEXT]);
     describe(&mut builder, ObjectKind::Untyped, vec![GENERIC]);

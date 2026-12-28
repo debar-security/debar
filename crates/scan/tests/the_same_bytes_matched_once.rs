@@ -123,6 +123,7 @@ fn bytes_with(body: &[u8]) -> Vec<u8> {
 
 fn written(body: &[u8]) -> Subsignature {
     Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![exact(body)],
     })

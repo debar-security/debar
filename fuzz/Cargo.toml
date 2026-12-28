@@ -340,6 +340,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "streams_scanned_to_their_last_byte"
+path = "../crates/formats/fuzz_targets/streams_scanned_to_their_last_byte.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "deflate_decoder"
 path = "../crates/formats/fuzz_targets/deflate_decoder.rs"
 test = false

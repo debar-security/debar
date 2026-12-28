@@ -20,7 +20,8 @@ pub use version_information::RoomForVersionInformation;
 pub(crate) use windows_executable::{
     CertificateTableEntry, HeadersHeld, PackingLayout, PackingSection, WidePackingLayout,
     aligned_down, aligned_up_without_wrapping, certificate_table_entry, hashed_sections,
-    headers_held, hook_point_facts, narrow_packing_layout, wide_packing_layout,
+    headers_held, hook_point_facts, narrow_packing_layout, where_its_sections_and_certificates_end,
+    wide_packing_layout,
 };
 pub use windows_executable_icons::{ExecutableIcons, executable_icons};
 pub use windows_executable_imports::{

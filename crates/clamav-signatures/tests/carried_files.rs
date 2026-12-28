@@ -20,8 +20,9 @@ use debar_clamav_signatures::{
     MalformedUrlLine, ProgramReadiness, compile, compile_within,
 };
 use debar_image::{
-    CertificateTrust, DetectsOnlyWith, EngineFeature, Image, ImageBuilder, Indicator, ProgramKind,
-    ProgramProofBounds, RecordedUrlPattern, UrlList, UrlVerdict, compile_text_read_backwards,
+    CertificateTrust, DetectsOnlyWith, EngineFeature, Image, ImageBuilder, Indicator,
+    NormalisedTextTrusted, ProgramKind, ProgramProofBounds, RecordedUrlPattern, UrlList,
+    UrlVerdict, compile_text_read_backwards,
 };
 
 use signature_program_text::{
@@ -660,6 +661,92 @@ fn url_rules_are_not_loaded_when_a_switch_turns_the_phishing_engine_off() {
     assert_eq!(outcomes(&compiled, "local.pdb"), [LineOutcome::SwitchedOff]);
 }
 
+#[test]
+fn url_rules_are_left_out_wherever_a_switch_turns_the_phishing_engine_off() {
+    const OFF: &[u8] = b"PHISHING:0x2\n";
+    for switches in ["a.cfg", "daily.cfg", "z.cfg"] {
+        let compiled = compile_files(&[
+            (switches, OFF),
+            ("m.pdb", b"# comment\nH:bank.example.com\n"),
+            ("m.wdb", b"M:pay.example.com:bank.example.com\n"),
+        ])
+        .unwrap();
+        let image = Image::open(&compiled.image).unwrap();
+        assert!(image.url_rules().unwrap().is_none(), "{switches}");
+        assert_eq!(
+            outcomes(&compiled, "m.pdb").last(),
+            Some(&LineOutcome::SwitchedOff),
+            "{switches}"
+        );
+        assert_eq!(
+            outcomes(&compiled, "m.wdb"),
+            [LineOutcome::NotLoaded],
+            "{switches}"
+        );
+    }
+    let turned_on_again = compile_files(&[
+        ("a.cfg", OFF),
+        ("m.pdb", b"H:bank.example.com\n"),
+        ("z.cfg", b"PHISHING:0x3\n"),
+        ("z.pdb", b"H:shop.example.com\n"),
+    ])
+    .unwrap();
+    assert_eq!(
+        [
+            outcomes(&turned_on_again, "m.pdb"),
+            outcomes(&turned_on_again, "z.pdb")
+        ],
+        [[LineOutcome::SwitchedOff], [LineOutcome::Compiled]],
+        "a switch turned on again brings back nothing passed over while it was off"
+    );
+}
+
+#[test]
+fn signature_programs_never_run_wherever_a_switch_turns_them_all_off() {
+    let runnable = program(256, (51, 0), TRIGGER, 19);
+    let not_built = using_a_call_not_built_yet("Test.NotBuilt;Engine:51-255,Target:0;0;41424344");
+    for switches in ["a.cfg", "daily.cfg", "z.cfg"] {
+        let compiled = compile_files(&[
+            (switches, b"BYTECODE:0x0\n"),
+            ("m.cbc", runnable.as_bytes()),
+            ("n.cbc", not_built.as_bytes()),
+        ])
+        .unwrap();
+        for file in ["m.cbc", "n.cbc"] {
+            assert!(
+                outcomes(&compiled, file)
+                    .iter()
+                    .all(|outcome| *outcome == LineOutcome::SwitchedOff),
+                "{switches}: {file}"
+            );
+        }
+        assert!(compiled.account.programs.is_empty(), "{switches}");
+        let image = Image::open(&compiled.image).unwrap();
+        let runs_a_program = image.signature_programs().unwrap().is_some_and(|programs| {
+            programs
+                .programs()
+                .map(Result::unwrap)
+                .any(|program| program.body.is_some() || !program.proven_inert)
+        });
+        assert!(!runs_a_program, "{switches}");
+        assert!(!image.holds_a_signature().unwrap(), "{switches}");
+    }
+}
+
+#[test]
+fn certificate_rules_are_counted_as_switched_off_wherever_the_switch_stands() {
+    let rule = format!("Own.Rule;0;{};;C1;010001;1;1;1;;own\n", "11".repeat(20));
+    for switches in ["daily.cfg", "z.cfg"] {
+        let compiled =
+            compile_files(&[(switches, b"PE:0xDFF7F\n"), ("m.crb", rule.as_bytes())]).unwrap();
+        assert_eq!(
+            outcomes(&compiled, "m.crb"),
+            [LineOutcome::SwitchedOff],
+            "{switches}"
+        );
+    }
+}
+
 fn number(value: u64) -> String {
     if value == 0 {
         return "`".to_owned();
@@ -822,6 +909,27 @@ fn a_signature_program_compiles_with_its_trigger_as_a_logical_signature() {
         .unwrap()
         .unwrap();
     assert_eq!(logical.signature_count(), 1);
+}
+
+#[test]
+fn a_normalised_text_has_a_hash_of_its_own_where_a_text_starts_a_program() {
+    const STARTED_BY_A_TEXT: &str = "Test.Program;Engine:51-255,Target:7;0;41424344";
+    let return_nothing = format!("BT{}E", fixed(RETURN_VOID, 2));
+    for (trigger, trusted) in [
+        (STARTED_BY_A_TEXT, NormalisedTextTrusted::ByItsOwnHashToo),
+        (TRIGGER, NormalisedTextTrusted::WithItsTextAlone),
+    ] {
+        let text = program_of_one_block(256, (51, 0), trigger, 1, &return_nothing);
+        let compiled = compile_files(&[("test.cbc", text.as_bytes())]).unwrap();
+        let normalisation = Image::open(&compiled.image)
+            .unwrap()
+            .object_kinds()
+            .unwrap()
+            .unwrap()
+            .text_normalisation()
+            .unwrap();
+        assert_eq!(normalisation.trusted, trusted, "{trigger}");
+    }
 }
 
 #[test]

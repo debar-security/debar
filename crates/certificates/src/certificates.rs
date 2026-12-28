@@ -50,10 +50,17 @@ pub struct ReadCertificate {
     pub validity_as_written: Option<Validity>,
     pub uses: CertificateUses,
     pub certificate_signing_alike_in_every_order: bool,
-    pub may_issue_certificates: bool,
+    pub stated_authority: StatedAuthority,
     pub digest_algorithm: Option<DigestAlgorithm>,
     pub to_be_signed: Span,
     pub signature: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatedAuthority {
+    Named,
+    Unstated,
+    Denied,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +76,13 @@ impl Validity {
 
     pub fn within(self, wider: Self) -> bool {
         self.not_before >= wider.not_before && self.not_after <= wider.not_after
+    }
+
+    fn while_both_hold(self, other: Self) -> Self {
+        Self {
+            not_before: self.not_before.max(other.not_before),
+            not_after: self.not_after.min(other.not_after),
+        }
     }
 }
 
@@ -91,6 +105,15 @@ impl ValidityReadings {
 
     pub fn holds_at(self, moment: SecondsSinceTheEpoch) -> bool {
         self.as_the_reference_reads_it.holds_at(moment) && self.as_written.holds_at(moment)
+    }
+
+    pub fn while_both_hold(self, other: Self) -> Self {
+        Self {
+            as_the_reference_reads_it: self
+                .as_the_reference_reads_it
+                .while_both_hold(other.as_the_reference_reads_it),
+            as_written: self.as_written.while_both_hold(other.as_written),
+        }
     }
 
     pub fn holds_in_every_zone_at(self, moment: SecondsSinceTheEpoch) -> bool {
@@ -216,7 +239,7 @@ fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<ReadCert
     let Extensions {
         uses,
         certificate_signing_alike_in_every_order,
-        may_issue_certificates,
+        stated_authority,
     } = match version {
         Version::One => Extensions {
             uses: CertificateUses {
@@ -225,7 +248,7 @@ fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<ReadCert
                 certificate_signing: true,
             },
             certificate_signing_alike_in_every_order: true,
-            may_issue_certificates: false,
+            stated_authority: StatedAuthority::Unstated,
         },
         Version::Three => optional_fields(encoded, &mut fields)?,
     };
@@ -251,7 +274,7 @@ fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<ReadCert
         validity_as_written,
         uses,
         certificate_signing_alike_in_every_order,
-        may_issue_certificates,
+        stated_authority,
         digest_algorithm,
         to_be_signed: Span {
             at: to_be_signed_at,
@@ -334,7 +357,7 @@ fn rsa_key(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<(Vec<u8>, Vec<
 struct Extensions {
     uses: CertificateUses,
     certificate_signing_alike_in_every_order: bool,
-    may_issue_certificates: bool,
+    stated_authority: StatedAuthority,
 }
 
 fn optional_fields(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<Extensions> {
@@ -345,7 +368,7 @@ fn optional_fields(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<Extens
             certificate_signing: false,
         },
         certificate_signing_alike_in_every_order: true,
-        may_issue_certificates: false,
+        stated_authority: StatedAuthority::Denied,
     };
     let mut last_tag = VERSION_FIELD;
     while !fields.is_empty() {
@@ -379,9 +402,7 @@ fn extensions_with_the_last_deciding_certificate_signing(
 ) -> Reading<Extensions> {
     let mut certificate_signing = false;
     let mut key_usage_seen = false;
-    let mut every_key_usage_allows_certificate_signing = true;
     let mut basic_constraints_seen = false;
-    let mut every_basic_constraint_names_an_authority = true;
     let mut some_extension_allows_certificate_signing = false;
     let mut some_extension_refuses_certificate_signing = false;
     let mut purposes: Option<Purposes> = None;
@@ -407,7 +428,6 @@ fn extensions_with_the_last_deciding_certificate_signing(
         if identifier == KEY_USAGE {
             key_usage_seen = true;
             certificate_signing = key_usage_allows_certificate_signing(encoded, value.contents)?;
-            every_key_usage_allows_certificate_signing &= certificate_signing;
             some_extension_allows_certificate_signing |= certificate_signing;
             some_extension_refuses_certificate_signing |= !certificate_signing;
         } else if identifier == EXTENDED_KEY_USAGE {
@@ -421,7 +441,6 @@ fn extensions_with_the_last_deciding_certificate_signing(
             certificate_signing =
                 basic_constraints_allow_certificate_signing(encoded, value.contents)?;
             basic_constraints_seen = true;
-            every_basic_constraint_names_an_authority &= certificate_signing;
             some_extension_allows_certificate_signing |= certificate_signing;
             some_extension_refuses_certificate_signing |= !certificate_signing;
         }
@@ -439,9 +458,13 @@ fn extensions_with_the_last_deciding_certificate_signing(
         certificate_signing_alike_in_every_order: !key_usage_seen
             || !some_extension_allows_certificate_signing
             || !some_extension_refuses_certificate_signing,
-        may_issue_certificates: basic_constraints_seen
-            && every_basic_constraint_names_an_authority
-            && every_key_usage_allows_certificate_signing,
+        stated_authority: if some_extension_refuses_certificate_signing {
+            StatedAuthority::Denied
+        } else if basic_constraints_seen {
+            StatedAuthority::Named
+        } else {
+            StatedAuthority::Unstated
+        },
     })
 }
 

@@ -173,7 +173,7 @@ fn a_malformed_line_fails_the_whole_compile() {
 #[test]
 fn bodies_the_format_rejects_fail_the_compile() {
     for (body, reason) in [
-        ("4142", MalformedBody::PlainBodyTooShort),
+        ("4142", MalformedBody::PlainBodyTooShort { shortest: 3 }),
         ("41??42", MalformedBody::NoFixedPairInPart),
         ("????", MalformedBody::NoFixedPairInPart),
         ("4142*43", MalformedBody::PartTooShort),
@@ -189,6 +189,15 @@ fn bodies_the_format_rejects_fail_the_compile() {
             MalformedBody::NegatedGenericAlternatives { at: 4 },
         ),
         (
+            "4142!(43|)",
+            MalformedBody::NegatedGenericAlternatives { at: 4 },
+        ),
+        (
+            "4142!(|)43",
+            MalformedBody::NegatedGenericAlternatives { at: 4 },
+        ),
+        ("414243()44", MalformedBody::Empty),
+        (
             "4142434445[0-33]46",
             MalformedBody::MisplacedLoneByteDistance { at: 10 },
         ),
@@ -199,6 +208,65 @@ fn bodies_the_format_rejects_fail_the_compile() {
             "{body}"
         );
     }
+}
+
+#[test]
+fn two_plain_bytes_are_a_body_for_one_kind_of_file_but_not_at_one_position_in_a_windows_executable()
+{
+    let offsets = ["*", "0", "0,5", "1", "EOF-5", "EOF-5,5"];
+    let in_an_executable = [
+        "EP+0",
+        "EP-4096,4096",
+        "S0+0",
+        "S0+0,9",
+        "SL+0",
+        "SE0",
+        "SE0,4",
+        "VI",
+    ];
+    let loads = |file: &str, target: u32, offset: &str, body: &str| {
+        let line = format!("Test.Short:{target}:{offset}:{body}\n");
+        match compile_ndb(file, &line) {
+            Ok(_) => true,
+            Err(DatabaseError::MalformedExtendedLine {
+                reason: MalformedExtendedLine::Body(MalformedBody::PlainBodyTooShort { .. }),
+                ..
+            }) => false,
+            Err(other) => panic!("{line}: {other:?}"),
+        }
+    };
+    for file in ["test.ndb", "test.ndu", "test.sdb"] {
+        for target in 0..15 {
+            let executable = [1, 6, 9].contains(&target);
+            for offset in offsets
+                .iter()
+                .chain(in_an_executable.iter().filter(|_| executable))
+            {
+                let expected = match target {
+                    0 => false,
+                    1 => *offset == "*" || *offset == "VI" || offset.contains(','),
+                    _ => true,
+                };
+                assert_eq!(
+                    loads(file, target, offset, "4142"),
+                    expected,
+                    "{file}: {target}:{offset}"
+                );
+                assert!(
+                    !loads(file, target, offset, "41"),
+                    "{file}: {target}:{offset}"
+                );
+                assert!(
+                    loads(file, target, offset, "414243"),
+                    "{file}: {target}:{offset}"
+                );
+            }
+        }
+    }
+    assert!(matches!(
+        compile_ndb("test.db", "Test.Short=4142\n"),
+        Err(DatabaseError::MalformedExtendedLine { .. })
+    ));
 }
 
 #[test]
@@ -214,6 +282,7 @@ Test.Negated:0:*:4142!(43|44)!(4546|4748)4950
 Test.Nested:0:*:4142(43(44|45)|46)4748
 Test.Classes:0:*:(B)414243(W)44(L)4546(B)
 Test.Negated.Edge:0:*:414243!(B)
+Test.BytesOrNone:0:*:41424344(4546|)(|47)(48(49|)(|)|)4a(4b|)
 ";
     assert!(
         outcomes(text)
@@ -242,6 +311,56 @@ fn a_lone_byte_beside_a_part_is_not_among_the_elements_a_prefilter_is_made_from(
             "{body}"
         );
     }
+}
+
+#[test]
+fn alternatives_of_one_byte_each_are_an_element_a_prefilter_is_made_from_and_no_others_are() {
+    for before in [
+        "(4?|50)",
+        "(??|50)",
+        "((41|61))",
+        "(41|)",
+        "(41||42)",
+        "((41|)|42)",
+        "(4142|43)",
+    ] {
+        for body in [
+            format!("{before}(4243|4445)4647"),
+            format!("4142*{before}(4243|4445)4647"),
+        ] {
+            assert_eq!(
+                outcomes(&format!("Test.Body:0:*:{body}\n")),
+                [LineOutcome::Compiled],
+                "{body}"
+            );
+        }
+        for body in [
+            format!("{before}41(4243|4445)4647"),
+            format!("41{before}4243"),
+        ] {
+            assert_eq!(
+                malformed(&format!("Test.Body:0:*:{body}\n")),
+                MalformedExtendedLine::Body(MalformedBody::NoPrefilterInPart),
+                "{body}"
+            );
+            assert_eq!(
+                outcomes(&format!("Test.Body:3:*:{body}\n")),
+                [LineOutcome::Compiled],
+                "{body}"
+            );
+        }
+    }
+    for body in ["(41|61)42(4243|4445)4647", "41(41|61)4243"] {
+        assert_eq!(
+            outcomes(&format!("Test.Body:0:*:{body}\n")),
+            [LineOutcome::Compiled],
+            "{body}"
+        );
+    }
+    assert_eq!(
+        malformed("Test.Body:0:*:(41|61)(4243|4445)4647\n"),
+        MalformedExtendedLine::Body(MalformedBody::NoPrefilterInPart)
+    );
 }
 
 #[test]

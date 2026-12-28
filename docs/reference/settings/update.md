@@ -431,7 +431,7 @@ How many earlier generations `debar update` keeps beside the current one, the ne
 
 **When to change it.** Raise it to keep more earlier generations for your own recovery from a bad update; lower it to save disk.
 
-**How to size it.** Each generation kept holds its image and the databases that changed, in `update.directory`. Going back is your infrastructure's job: put a kept generation's image back at `image.path` with your update timer paused.
+**How to size it.** Each generation kept holds its image and the databases that changed, in `update.directory`. Going back is your infrastructure's job: put a kept generation's image back at `image.path` with your update timer paused. A Debar with another image layout refuses that image and starts no scan: when the bad update came with a new Debar, put the earlier Debar back as well, on scanners and updaters alike.
 
 **What it bounds.** the generations kept in `update.directory`
 

@@ -53,8 +53,12 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - With `matching.certificate-trust` on, the signature trusts the executable when its signer's certificate is embedded and trusted for signing code, the signer's signature over the signed attributes verifies, those attributes give the digest of the signed content, and the signed content gives the executable's Authenticode digest.
 - An embedded certificate is trusted directly by a trusting rule with its subject and the rule's public key, its serial unless the rule does not compare serials, a validity starting no earlier than the rule's, and uses within the rule's.
 - A trusting rule trusts a certificate directly only when its key-usage and basic-constraints extensions agree on whether it may sign certificates, so that the order they are listed in does not change the result.
-- An embedded certificate is also trusted when a trusted certificate that may sign certificates, or a trusting rule standing for one the signature does not embed, signed it; its code-signing and time-stamping uses are then no wider than its issuer's.
+- An embedded certificate is also trusted when a trusted certificate that may sign certificates, or a trusting rule, signed it; its code-signing and time-stamping uses are then no wider than its issuer's.
+- Where one trusting rule that signed an embedded certificate allows all of its uses, it has them all. Otherwise it may sign code, or stamp time, only when every trusting rule and trusted certificate that signed it and allows it either use allows that one. So the order of rules and certificates changes nothing, and an issuer refused for its dates or its authority still narrows what it signed: a wider one never takes its place.
+- Where several trusted certificates have the issuer, the serial and the key a signature was made with, the signature counts only at moments within the validity of each.
+- An embedded certificate signs another for itself only when its basic constraints name it an authority and neither they nor its key usage deny it that.
 - A trusting rule signs an embedded certificate only when the rule may sign certificates and the certificate's validity starts no earlier than the rule's.
+- A trusting rule signs what its authority issued whether or not the signature embeds a certificate with the rule's subject. Where it embeds the very certificate the rule names, with the rule's subject, its public key and, unless the rule does not compare serials, its serial, the rule signs only what one such certificate may sign. That certificate need not name itself an authority, because the rule does; it may sign nothing when its basic constraints or key usage deny it that, or when it is of version 3 and has no extensions. The rule also signs any certificate with its own subject and key.
 - A trusted embedded certificate signs another only when the other's validity starts within its own.
 - Judging trust, and scanning the certificate table before it, count against `limits.certificate-trust-work`, never against `limits.scan-work`.
 - They read the scanned file outside `limits.reads-per-scanned-byte`.
@@ -90,6 +94,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - Before its signature trusts an executable, the whole certificate table is scanned as an object inside it, checked against what remains of the limits like any other, but spending none of the scan's file-count and scan-size allowances; its work counts against `limits.certificate-trust-work`.
 - A detection in the table, such as one in bytes the signature does not cover, leaves the executable untrusted and scanned as any other; the table's own scan reports nothing, so what is reported is what scanning the executable finds.
 - A table the limits refuse to scan, or whose scan reaches any limit, leaves the executable untrusted, scanned as any other, and no limit is named for it.
+- `debar comparison-report` does not list the table, whether or not the executable is trusted: scanned only before trust, it reports nothing.
 
 ## matching.certificate-trust Turned Off Trusts No Executable By Its Signature
 

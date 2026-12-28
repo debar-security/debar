@@ -58,6 +58,28 @@ pub(crate) enum Arrival {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FoundThrough {
+    PatternsAlone,
+    ALogicalSignature,
+    AnythingElse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LayerOfAFind {
+    TheCurrent,
+    TheOneAround,
+}
+
+impl LayerOfAFind {
+    pub(crate) const fn levels_up(self) -> usize {
+        match self {
+            Self::TheCurrent => 0,
+            Self::TheOneAround => 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FoundByItsBeginning {
     AsNothingElse,
     PerhapsAsAnotherKind,
@@ -97,7 +119,9 @@ impl Arrival {
     const fn is_held_by_the_layer_it_was_taken_from(self) -> bool {
         !matches!(
             self,
-            Self::View(ViewOf::TheObject) | Self::NormalisedPart | Self::ReadAgain
+            Self::View(ViewOf::TheObject | ViewOf::TheObjectMatchedInIt)
+                | Self::NormalisedPart
+                | Self::ReadAgain
         )
     }
 
@@ -110,6 +134,17 @@ impl Arrival {
             | Self::MatchedAlone
             | Self::NormalisedPart
             | Self::ReadAgain => false,
+        }
+    }
+
+    const fn layer_a_find_is_made_in(self, found: FoundThrough) -> LayerOfAFind {
+        match (self, found) {
+            (
+                Self::View(ViewOf::TheObjectMatchedInIt),
+                FoundThrough::PatternsAlone | FoundThrough::ALogicalSignature,
+            )
+            | (Self::MatchedAlone, FoundThrough::PatternsAlone) => LayerOfAFind::TheOneAround,
+            _ => LayerOfAFind::TheCurrent,
         }
     }
 
@@ -548,9 +583,31 @@ impl<'o> Layers<'o> {
         }
     }
 
+    pub(crate) fn layer_a_find_is_made_in(&self, found: FoundThrough) -> LayerOfAFind {
+        self.current().arrival.layer_a_find_is_made_in(found)
+    }
+
+    pub(crate) fn layer_of_a_find(&mut self, made_in: LayerOfAFind) -> &mut Layer<'o> {
+        let position = self
+            .nested
+            .len()
+            .checked_sub(made_in.levels_up().saturating_add(1));
+        match position.and_then(|position| self.nested.get_mut(position)) {
+            Some(layer) => layer,
+            None => &mut self.top_level,
+        }
+    }
+
     pub(crate) fn nearest_object(&self) -> LayerId {
         let (nearest, _) = self.nearest_object_and_its_parent();
         nearest
+    }
+
+    pub(crate) fn nearest_not_made_from_another(&self) -> &Layer<'o> {
+        self.chain()
+            .layers_up()
+            .find(|layer| !layer.arrival.holds_text_made_from_a_layer())
+            .unwrap_or(&self.top_level)
     }
 
     pub(crate) fn sighting_from(&self, levels_up: usize, sight: Sight) -> Sighting {

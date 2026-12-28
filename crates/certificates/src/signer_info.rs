@@ -7,8 +7,9 @@ use crate::algorithms::{
 use crate::encoded_elements::{
     Cursor, Element, Encoded, LONGEST_FIELD_READ, Reading, SHA1_LENGTH, Span, Unread,
 };
+use crate::purposes::Purpose;
 use crate::signed_data::SignedData;
-use crate::trust_store::{HeldCertificate, Purpose, Signer, TrustStore};
+use crate::trust_store::{HeldCertificate, Signer, TrustStore};
 use crate::validity_times::{SigningTime, signing_time};
 
 const SEQUENCE: u8 = 0x30;

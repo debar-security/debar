@@ -5,27 +5,28 @@ use debar_formats::{
     DecoderHistoryHeld, EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact,
     FileInfector, FileSystemVolume, FormatModule, GrowingRoom, HandedBack, HeaderCheck, HookPoints,
     ImportsDigested, ImportsWanted, InfectorLookedFor, ItsMember, JudgedBytesInNoMember,
-    LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail, ListedMember, LzwStreams,
+    LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInAText, ListedMember, LzwStreams,
     MagistrBody, MembersReadInside, MessagesOpened, ModuleContext, ModuleError, ModuleOutput,
     NamesOfMailParts, NormalisedText, Object, ObjectWindow, ObjectWindows, PageScripts, Part,
     PartBytes, PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint,
     PlacesHandedOn, PlacesOnceDecoded, ProducedBytesHeld, Production, ProgramBounds,
-    ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom,
+    ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause, ReadBy, ReadFrom,
     ReadingCharged, Regenerable, RoomAsked, RoomForVersionInformation, RoomToMatchAlone, RunEnd,
     RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled,
-    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
-    TextsFoundToBePages, TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat,
-    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAVolumeIsSought,
-    WhyNoFingerprint, bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
-    fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
-    links_in, office_document_in_xml, program_executable_facts, recognised_picture,
-    released_unfinished, run_program_charged, stands_unopened, unopened_format,
+    Settlement, SignatureTrust, SolidBlocksKept, SoughtInAText, Stage, StoreError, TablesRead,
+    TakenByTheScan, TextInMail, TextsFoundToBePages, TextsInMail, TriggerFacts, TrustJudged,
+    TrustJudgement, TrustMemory, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
+    UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by,
+    disk_layouts_of, ends_told_by_the_format_of, executable_icons, fingerprint_picture,
+    formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, office_document_in_xml,
+    program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
+    stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
-    IndexedProgram, Indicator, KindView, LogicalOutcome, NameId, ObjectKind, OffsetAction,
-    OwnBytes, ProgramCode, ProgramIndex, ProgramKind, ProgramRules, SecondsSinceTheEpoch,
-    SectionKind, SignatureProgramId, TypingRules,
+    IndexedProgram, Indicator, KindView, LogicalOutcome, NameId, NormalisedTextTrusted, ObjectKind,
+    OffsetAction, OwnBytes, ProgramCode, ProgramIndex, ProgramKind, ProgramRules,
+    SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
     AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules,
@@ -51,8 +52,8 @@ use debar_platform::clock;
 use debar_platform::input::{FileChange, InputError};
 
 use crate::account_of_an_object::{
-    AccountOfAnObject, Gap, PartInTheAccount, ROOM_FOR_THE_ACCOUNTS, left_beside_every_run,
-    what_is_in,
+    AccountOfAnObject, Gap, ItsPartsLie, PartInTheAccount, ROOM_FOR_THE_ACCOUNTS,
+    left_beside_every_run, what_is_in,
 };
 use crate::archives_ending_the_object::{
     EndingArchiveSearch, MarkLeftUnopened, MarksNamedIn, admitting_only_archives_ending,
@@ -72,8 +73,9 @@ use crate::extra_work::ExtraWork;
 use crate::finds_kept::{ActedOn, FindsKept, room_for_finds_past_the_count};
 use crate::format_modules::FormatModules;
 use crate::layers::{
-    Arrival, Begins, BrokenUnlessOpenedAs, Embedding, FoundByItsBeginning, FoundChild, Layer,
-    Layers, LedTo, Naming, OwnBytesPass, PlaceInTheTree, ProgramExecutable,
+    Arrival, Begins, BrokenUnlessOpenedAs, Embedding, FoundByItsBeginning, FoundChild,
+    FoundThrough, Layer, LayerOfAFind, Layers, LedTo, Naming, OwnBytesPass, PlaceInTheTree,
+    ProgramExecutable,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::names_held_back::{MetIn, Name, NamesHeldBack};
@@ -89,7 +91,10 @@ use crate::opened_stretches::{FirstFind, ItsEnd, OpenedInOrder, OpenedStretches}
 use crate::own_bytes::{DigestsWhileRead, MatchingAllowance, OwnBytesEnd, match_own_bytes};
 use crate::peak_memory::{ROOM_A_GROWN_LIST_TAKES, widened};
 use crate::program_runs::{ReadByBlocks, RunAllowance, TriggerFactsHeld, run_allowance};
-use crate::readings_of_other_parts::PlaceInAContainer;
+use crate::readings_of_other_parts::{
+    ObjectBegun, ObjectHeldWhole, ObjectMarked, PartRead, PlaceInAContainer, ReadFromAContainer,
+    ReadingId, WhereAPartBegins,
+};
 use crate::report::{
     Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact,
     OmittedContent, ScanFailure, ScanReport, Verdict,
@@ -118,6 +123,7 @@ pub struct FinishedObject<'o> {
     pub kind: Option<ObjectKind>,
     pub found_by: FoundBy,
     pub cacheable: bool,
+    pub only_examined_before_trust: bool,
     pub bytes: &'o dyn ObjectBytes,
 }
 
@@ -312,6 +318,7 @@ fn scan_stopped_by(
         names_held_back: NamesHeldBack::kept_in(
             &accounts,
             &extra_content_memory(settings, &held_beyond_the_reference),
+            &regenerated_reading,
         ),
         bytes_holding_nothing: BytesHoldingNothing::default(),
         damage_in_the_lines_at: None,
@@ -328,6 +335,7 @@ fn scan_stopped_by(
         extra_work: &extra_work,
         scanned_for,
         content: Content::Required,
+        required_content: RequiredContent::BeingScanned,
         waiting: VecDeque::new(),
         layers,
         scanned: object,
@@ -569,7 +577,7 @@ enum EventsSettled {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LastPopped {
     NotScanned,
-    ScannedOrTrusted,
+    ScannedOrTrusted { kind: Option<ObjectKind> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -605,6 +613,21 @@ struct EmbeddedFind {
     found_in: ObjectKind,
     scanned_as: ObjectKind,
     starts_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct LastTaken {
+    up_to: u64,
+    read_in: Option<ReadingId>,
+}
+
+impl LastTaken {
+    const fn at(offset: u64) -> Self {
+        Self {
+            up_to: offset,
+            read_in: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -726,6 +749,12 @@ fn nothing_waits_for_the_parts_of(kind: ObjectKind, opened: OpenedStretches) -> 
 const FOUND_AS_ONE_MEMBER: ObjectKind = ObjectKind::Zip;
 const SHORTEST_MARK: u64 = 4;
 const MAIL_MESSAGE_KINDS: [ObjectKind; 2] = [ObjectKind::Mail, ObjectKind::Mhtml];
+const KINDS_HOLDING_PARTS_READ_AS_MAIL: [ObjectKind; 4] = [
+    ObjectKind::Mail,
+    ObjectKind::Mhtml,
+    ObjectKind::Html,
+    ObjectKind::HtmlUtf16,
+];
 const NO_COMPARISON_PROVES_AN_ARCHIVE_ENDING: [ObjectKind; 1] = [ObjectKind::AnyPartition];
 
 const fn ends_the_scan(content: Content, limit: Limit) -> bool {
@@ -866,6 +895,18 @@ enum Content {
     Extra,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequiredContent {
+    BeingScanned,
+    Scanned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoreInUse {
+    OfTheScan,
+    BesideRequiredContent,
+}
+
 impl Content {
     const fn being_scanned(self) -> ContentBeingScanned {
         match self {
@@ -877,7 +918,7 @@ impl Content {
 
 #[derive(Clone, Default)]
 struct PlacesOfAPart {
-    read_from: Option<PlaceInAContainer>,
+    read_from: ReadFromAContainer,
     begins: Begins,
 }
 
@@ -887,7 +928,7 @@ struct FoundBeyondTheReference<'o> {
     bytes: WaitingBytes<'o>,
     held: Option<ChargedRoom>,
     begins: Begins,
-    read_from: Option<PlaceInAContainer>,
+    read_from: ReadFromAContainer,
     lies_in: ObjectWindows,
 }
 
@@ -898,7 +939,7 @@ struct WaitingObject<'o> {
     room: Option<ChargedRoom>,
     tables_read: TablesRead,
     place: Rc<PlaceInTheTree>,
-    read_from: Option<PlaceInAContainer>,
+    read_from: ReadFromAContainer,
     text: Option<TextId>,
 }
 
@@ -924,6 +965,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     extra_work: &'b ExtraWork,
     scanned_for: ScannedFor,
     content: Content,
+    required_content: RequiredContent,
     waiting: VecDeque<WaitingObject<'o>>,
     layers: Layers<'o>,
     scanned: &'o dyn ObjectBytes,
@@ -1029,7 +1071,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.waiting.is_empty() {
             return Ok(Flow::Continue);
         }
+        self.required_content = RequiredContent::Scanned;
+        let the_scans_work = self.kept.charge_to(self.extra_work.meter());
         let flow = self.as_extra_content(Self::each_waiting_object_scanned);
+        self.kept.charge_to(the_scans_work);
         self.waiting.clear();
         flow
     }
@@ -1070,6 +1115,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     return Ok(Flow::Abort);
                 }
                 Ok(Flow::Continue) => {}
+                Err(failure) if failure.leaves_out_only_what_was_to_be_kept() => {
+                    drop(self.kept.take_fault());
+                    self.record_the_limit_at(Limit::ExtraContentFailed, parent);
+                }
                 Err(failure) if failure.ends_only_the_object_it_came_from() => {
                     self.record_the_limit_at(Limit::ExtraContentFailed, parent);
                 }
@@ -1118,7 +1167,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(match self.popped_after(flow)? {
             Child::Aborted => Flow::Abort,
             Child::Scanned | Child::Trusted => {
-                self.note_scanned_by_itself(read_from, text);
+                let last_part = self.last_part_scanned.take();
+                self.note_scanned_by_itself(read_from, text, last_part.as_ref());
                 Flow::Continue
             }
             Child::Refused(_)
@@ -1130,17 +1180,63 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn note_scanned_by_itself(
         &mut self,
-        read_from: Option<PlaceInAContainer>,
+        read_from: ReadFromAContainer,
         text: Option<TextId>,
+        last_part: Option<&LastPart<'o>>,
     ) {
-        if self.last_popped != LastPopped::ScannedOrTrusted {
+        let LastPopped::ScannedOrTrusted { kind } = self.last_popped else {
             return;
-        }
-        if let Some(place) = read_from {
+        };
+        if let Some(place) = read_from.place() {
             self.names_held_back.readings.scanned_by_itself(place);
+        }
+        if let Some((begins, read_by)) = read_from.begins() {
+            let part = PartRead { begins, read_by };
+            if kind.is_some() {
+                self.names_held_back.readings.a_part_was_scanned(part);
+            }
+            if let (Some(kind), Some(last_part)) = (kind, last_part) {
+                self.note_the_objects_held_whole(part, kind, last_part);
+            }
         }
         if let Some(text) = text {
             self.names_held_back.texts.was_scanned(text);
+        }
+    }
+
+    fn note_the_objects_held_whole(
+        &mut self,
+        part: PartRead,
+        kind: ObjectKind,
+        last_part: &LastPart<'o>,
+    ) {
+        let read_apart = self.accounts.read_apart(&last_part.scanned_in_it.part);
+        if !self
+            .names_held_back
+            .readings
+            .reads_as_many_bytes_as(part, read_apart.length())
+        {
+            return;
+        }
+        let its_own = ObjectHeldWhole { starts_at: 0, kind };
+        let found = last_part.searched.objects_found.iter().map(|found| {
+            let EmbeddedObjectFound {
+                starts_at,
+                scanned_as: kind,
+            } = *found;
+            ObjectHeldWhole { starts_at, kind }
+        });
+        for object in std::iter::once(its_own).chain(found) {
+            let held = read_apart.onward_from(object.starts_at).and_then(|onward| {
+                self.modules
+                    .holds_all_it_states(object.kind, &onward)
+                    .ok()?
+            });
+            if let Some(length) = held {
+                self.names_held_back
+                    .readings
+                    .holds_whole(part, object, length, &self.accounts);
+            }
         }
     }
 
@@ -1205,18 +1301,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn name_met_in(&mut self, text: TextId, at: Option<u64>) -> MetIn {
+    fn name_met_in(&mut self, text: TextId, at: Option<u64>) -> PlaceOfAName {
         let place = at.map(|at| {
             let mut message = self.the_message_open();
             let after = message.bytes_before(at);
             self.current_mut().places_once_decoded = Some(message.places);
             Place { at, after }
         });
-        MetIn::ATextOfAMessage(PlaceOfAName {
+        PlaceOfAName {
             text,
             place,
             in_what_was_made_from_it: self.current().within.the_text().is_none(),
-        })
+        }
     }
 
     fn note_what_was_already_read(&mut self, already_read: Vec<AlreadyRead>) {
@@ -1573,13 +1669,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn popped_after(&mut self, flow: Result<Flow, ScanFailure>) -> Result<Child, ScanFailure> {
         let popped = self.layer_popped();
         let trusted = popped.as_ref().is_some_and(|popped| popped.trusted);
-        self.last_popped = if popped
-            .as_ref()
-            .is_some_and(|popped| popped.trusted || popped.own_bytes_pass.is_over())
-        {
-            LastPopped::ScannedOrTrusted
-        } else {
-            LastPopped::NotScanned
+        self.last_popped = match &popped {
+            Some(popped) if popped.trusted || popped.own_bytes_pass.is_over() => {
+                LastPopped::ScannedOrTrusted { kind: popped.kind }
+            }
+            Some(_) | None => LastPopped::NotScanned,
         };
         self.last_part_scanned = popped.and_then(|popped| {
             let search = (matches!(
@@ -1632,7 +1726,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     bytes: WaitingBytes::Found(bytes),
                     held,
                     begins,
-                    read_from: None,
+                    read_from: ReadFromAContainer::default(),
                     lies_in: ObjectWindows::none(),
                 })
             }
@@ -1733,7 +1827,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             in_what_was_made_from_it: false,
         };
         self.named_unless_held_back(
-            Some(MetIn::ATextOfAMessage(left_out)),
+            Some(MetIn::a_text_of_a_message(left_out)),
             Name::LeftOut(LimitEvent {
                 limit,
                 layer: parent,
@@ -1954,7 +2048,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     bytes,
                     held: None,
                     begins: Begins::default(),
-                    read_from: None,
+                    read_from: ReadFromAContainer::default(),
                     lies_in: ObjectWindows::none(),
                 })?;
                 Ok(Flow::Continue)
@@ -2647,9 +2741,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     self.module_fact(fact)?
                 }
             },
-            Ok(Some(ModuleOutput::Entry(entry))) => {
-                self.container_entry(self.current_kind(), &entry)?
-            }
+            Ok(Some(ModuleOutput::Entry(entry))) => self.container_entry(&entry)?,
             Ok(Some(ModuleOutput::Fact(fact))) => self.module_fact(fact)?,
             Ok(Some(ModuleOutput::SwitchedOff(unopened))) => {
                 self.note_content_a_switch_leaves_unopened(unopened);
@@ -2679,7 +2771,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(Some(ModuleOutput::ExecutableImports(imports))) => {
                 self.executable_imports(&imports)?
             }
-            Ok(Some(ModuleOutput::TextWithLinks(text))) => self.links_checked(text)?,
+            Ok(Some(ModuleOutput::TextReadAsAPage(text))) => self.text_in_mail(text, run, room)?,
+            Ok(Some(ModuleOutput::Links(links))) => self.links_checked(links)?,
             Ok(Some(ModuleOutput::EmbeddedCertificate(certificate))) => {
                 run.blocked.saw(self.blocking_rules()?, &certificate);
                 Flow::Continue
@@ -2699,6 +2792,36 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             Flow::Continue => Stepped::On(()),
         })
+    }
+
+    fn text_in_mail(
+        &mut self,
+        text: Vec<u8>,
+        run: &mut ModuleRun,
+        room: &RoomOfAModuleRun,
+    ) -> Result<Flow, ScanFailure> {
+        let last_part_of_the_message = run.last_part;
+        let mut text = TextInMail::unread(text);
+        let ended = loop {
+            if let Stepped::Ended(flow) = self.module_output_handled(&mut text, run, room)? {
+                break flow;
+            }
+        };
+        run.last_part = last_part_of_the_message;
+        Ok(ended)
+    }
+
+    fn texts_in_mail(&self) -> Result<TextsInMail, ScanFailure> {
+        if self.feature_switched_off(EngineFeature::PhishingEngine)? {
+            return Ok(TextsInMail::NotReadAsPages);
+        }
+        Ok(TextsInMail::ReadAsPagesFor(
+            if self.image.monitors_addresses()? {
+                SoughtInAText::StyleImagesAndLinks
+            } else {
+                SoughtInAText::StyleImages
+            },
+        ))
     }
 
     fn part_of_a_module_scanned(
@@ -2754,7 +2877,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | ModuleOutput::Entry(_)
             | ModuleOutput::Fact(_)
             | ModuleOutput::Settling { .. }
-            | ModuleOutput::TextWithLinks(_)
+            | ModuleOutput::TextReadAsAPage(_)
+            | ModuleOutput::Links(_)
             | ModuleOutput::EmbeddedCertificate(_) => self
                 .ledger
                 .work()
@@ -2873,7 +2997,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     | ModuleOutput::ExecutableSections(_)
                     | ModuleOutput::ExecutableImports(_)
                     | ModuleOutput::HookPoint { .. }
-                    | ModuleOutput::TextWithLinks(_)
+                    | ModuleOutput::TextReadAsAPage(_)
+                    | ModuleOutput::Links(_)
                     | ModuleOutput::ListedMember(_)
                     | ModuleOutput::MemberHandedOnFrom { .. } => break,
                 }
@@ -3075,9 +3200,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let examining_around_this_table =
             std::mem::replace(&mut self.examining_a_certificate_table, true);
         let flow = self.object_steps(kind);
-        self.examining_a_certificate_table = examining_around_this_table;
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
+        self.examining_a_certificate_table = examining_around_this_table;
         let table = self.layer_popped();
         if flow? == Flow::Abort {
             return Ok(TableExamination::Aborted);
@@ -3199,13 +3324,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let tested = self.observer.records_sightings()
             || self
                 .container_signature_tests
-                .test_a_name_in(&MAIL_MESSAGE_KINDS, &work)?;
+                .test_a_name_in(&KINDS_HOLDING_PARTS_READ_AS_MAIL, &work)?;
         self.names_of_mail_parts = Some(if tested {
             NamesOfMailParts::Tested
         } else {
             NamesOfMailParts::NotTested
         });
         Ok(())
+    }
+
+    fn messages_opened_here(&self) -> Option<&'b MessagesOpened> {
+        let may_be_answered_for = self.current().reading_of_other_parts.is_some();
+        (!may_be_answered_for).then_some(self.messages_opened)
     }
 
     fn module_context<'c>(
@@ -3223,11 +3353,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .object_kinds()?
             .and_then(|kinds| kinds.text_normalisation())
             .map(|text| u64::from(text.normalised_in_pieces_of));
-        let links_in_mail = if self.image.monitors_addresses()? {
-            LinksInMail::Checked
-        } else {
-            LinksInMail::NotChecked
-        };
+        let texts_in_mail = self.texts_in_mail()?;
         let type_magic = self.image.type_magic()?;
         let unpackers_switched_on = self.unpackers_switched_on()?;
         let imports_wanted = self.imports_wanted()?;
@@ -3266,7 +3392,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             &self.decoder_history_held,
             &self.regenerated_reading,
         )
-        .checking_links(links_in_mail)
+        .reading_texts_in_mail(texts_in_mail)
         .testing_the_names_of_mail_parts(
             self.names_of_mail_parts
                 .unwrap_or(NamesOfMailParts::NotTested),
@@ -3281,7 +3407,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     work: self.ledger_of_what_is_matched_alone().shared_work(),
                     store: self.kept_to_match_alone,
                 })
-                .keeping_bytes_beyond_the_reference_in(self.extra_kept)
+                .keeping_bytes_beyond_the_reference_in(self.store_beyond_the_reference())
                 .metering_work_beyond_the_reference_by(self.extra_work)
                 .reading_beyond_the_reference_within(BoundedMemory::sharing(
                     &self.held_beyond_the_reference,
@@ -3301,7 +3427,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             })
             .keeping_solid_blocks_within(self.solid_blocks_kept)
             .keeping_auxiliary_content_within(self.auxiliary_content_kept)
-            .noting_messages_opened_in(self.messages_opened)
+            .noting_messages_opened_in(self.messages_opened_here())
             .opening_it_as(self.current().within.the_text().map(TextId::as_an_opening))
             .watching_the_room_of(room)
             .typing_by(type_magic)
@@ -3320,17 +3446,33 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(context)
     }
 
+    const fn store_in_use(&self) -> StoreInUse {
+        match (self.content, self.required_content) {
+            (Content::Required, _) | (Content::Extra, RequiredContent::Scanned) => {
+                StoreInUse::OfTheScan
+            }
+            (Content::Extra, RequiredContent::BeingScanned) => StoreInUse::BesideRequiredContent,
+        }
+    }
+
     fn store(&self) -> &'b KeptBytes {
-        match self.content {
-            Content::Required => self.kept,
-            Content::Extra => self.extra_kept,
+        match self.store_in_use() {
+            StoreInUse::OfTheScan => self.kept,
+            StoreInUse::BesideRequiredContent => self.extra_kept,
+        }
+    }
+
+    const fn store_beyond_the_reference(&self) -> &'b KeptBytes {
+        match self.required_content {
+            RequiredContent::BeingScanned => self.extra_kept,
+            RequiredContent::Scanned => self.kept,
         }
     }
 
     const fn held(&self) -> &ProducedBytesHeld {
-        match self.content {
-            Content::Required => &self.held_by_modules,
-            Content::Extra => &self.held_beyond_the_reference,
+        match self.store_in_use() {
+            StoreInUse::OfTheScan => &self.held_by_modules,
+            StoreInUse::BesideRequiredContent => &self.held_beyond_the_reference,
         }
     }
 
@@ -3376,13 +3518,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn room_beside_what_modules_hold(&self) -> u64 {
-        match self.content {
-            Content::Required => self
+        match self.store_in_use() {
+            StoreInUse::OfTheScan => self
                 .settings
                 .limits
                 .most_produced_bytes_held
                 .unwrap_or(u64::MAX),
-            Content::Extra => self.settings.limits.extra_content.most_bytes_held,
+            StoreInUse::BesideRequiredContent => self.settings.limits.extra_content.most_bytes_held,
         }
     }
 
@@ -3515,6 +3657,24 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         places.begins.text = self.text_read_in(&part);
         self.last_popped = LastPopped::NotScanned;
         let in_the_account = PartInTheAccount::taken_from(&mut part.bytes);
+        if matches!(part.role, PartRole::Child { .. }) {
+            let begins = self.where_a_part_begins(&in_the_account);
+            if let Some((begins, read_by)) = begins {
+                self.names_held_back.readings.a_part_begins(
+                    PartRead { begins, read_by },
+                    in_the_account.lies_in(),
+                    &self.accounts,
+                );
+            }
+            places.read_from = ReadFromAContainer::read_from(places.read_from.place(), begins);
+        }
+        if let Some((begins, ReadBy::TheReferenceAlone)) = places.read_from.begins() {
+            let inside = self.current().reading_of_other_parts;
+            places.begins.reading_of_other_parts = self
+                .names_held_back
+                .readings
+                .one_of_a_part_the_reference_alone_reads(begins, inside, &self.accounts);
+        }
         self.last_part_scanned = None;
         let read_from = places.read_from;
         let text = places.begins.text;
@@ -3522,7 +3682,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let last_part = self.last_part_scanned.take();
         let child = child?;
         if matches!(child, Child::Scanned | Child::Trusted) {
-            self.note_scanned_by_itself(read_from, text);
+            self.note_scanned_by_itself(read_from, text, last_part.as_ref());
+        }
+        if let Some((begins, read_by)) = read_from.begins()
+            && child.is_scanned_or_answered_for_by_the_queue()
+        {
+            let part = PartRead { begins, read_by };
+            let readings = &mut self.names_held_back.readings;
+            if child == Child::Queued || readings.holds_an_object_whole(part) {
+                readings.lies_in(part, in_the_account.lies_in(), &self.accounts);
+            }
         }
         if child.is_scanned_or_answered_for_by_the_queue()
             && let Some(account) = &mut self.current_mut().account
@@ -3574,7 +3743,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         match part.role {
             PartRole::Child { .. } | PartRole::ChildAnotherPartOpensAs { .. } => {
-                places.read_from = PlaceInAContainer::read_from(container, windows);
+                let place = PlaceInAContainer::read_from(container, windows);
+                places.read_from = ReadFromAContainer::read_from(place, None);
             }
             PartRole::ReadingOfOtherParts { .. } => {
                 let inside = self.current().reading_of_other_parts;
@@ -3642,7 +3812,28 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.name_what_the_account_shows(left)
     }
 
+    fn settle_the_readings_of_its_parts(&mut self) {
+        let container = self.current().id;
+        let Some(account) = self.current_mut().account.take() else {
+            return;
+        };
+        let alike = account.accounts.take_parts_read_as_the_format_states();
+        for offset in alike.as_slice() {
+            self.names_held_back
+                .readings
+                .the_format_reads_alike_what_begins_at(
+                    WhereAPartBegins {
+                        container,
+                        offset: *offset,
+                    },
+                    &self.accounts,
+                );
+        }
+        self.current_mut().account = Some(account);
+    }
+
     fn close_the_account_with(&mut self, module: &dyn FormatModule) -> Result<(), ScanFailure> {
+        self.settle_the_readings_of_its_parts();
         if self.the_account_is_not_asked() {
             return Ok(());
         }
@@ -4016,14 +4207,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.current().kind.unwrap_or(ObjectKind::Untyped)
     }
 
-    fn container_entry(
-        &mut self,
-        container: ObjectKind,
-        entry: &ContainerEntry,
-    ) -> Result<Flow, ScanFailure> {
+    fn container_entry(&mut self, entry: &ContainerEntry) -> Result<Flow, ScanFailure> {
+        let container = self.layers.nearest_not_made_from_another();
         let tested = debar_matching::ContainerEntry {
-            container,
-            container_size: self.current().bytes.length(),
+            container: container.kind.unwrap_or(ObjectKind::Untyped),
+            container_size: container.bytes.length(),
             name: entry.name.as_deref(),
             compressed_size: entry.compressed_size,
             real_size: entry.real_size,
@@ -4211,7 +4399,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn certificates_blocked(&mut self, blocked: BlockedCertificates) -> Result<Flow, ScanFailure> {
         let detections = blocked.detections(self.blocking_rules()?);
         for detection in detections {
-            if self.alert(DetectedName::Text(&detection.name), detection.indicator)? == Flow::Abort
+            if self.alert(
+                FoundThrough::AnythingElse,
+                DetectedName::Text(&detection.name),
+                detection.indicator,
+            )? == Flow::Abort
             {
                 return Ok(Flow::Abort);
             }
@@ -4308,6 +4500,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         if self.feature_switched_off(EngineFeature::DocumentScript)? {
             switches.normalised_text = NormalisedText::LeftOut;
+        } else if !self.normalised_text_is_trusted_by_its_own_hash()? {
+            switches.normalised_text = NormalisedText::MatchedInItsText;
         }
         if self
             .image
@@ -4345,6 +4539,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         Ok(switches)
+    }
+
+    fn normalised_text_is_trusted_by_its_own_hash(&self) -> Result<bool, ScanFailure> {
+        let text = self
+            .image
+            .object_kinds()?
+            .and_then(|kinds| kinds.text_normalisation());
+        Ok(text.is_none_or(|text| match text.trusted {
+            NormalisedTextTrusted::WithItsTextAlone => false,
+            NormalisedTextTrusted::ByItsOwnHashToo => true,
+            NormalisedTextTrusted::ByItsOwnHashTooWhereUnwantedSignaturesAreMatched => {
+                self.settings.potentially_unwanted
+            }
+        }))
     }
 
     fn unpackers_switched_on(&self) -> Result<UnpackersSwitchedOn, ScanFailure> {
@@ -4389,12 +4597,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(*self.engine_features.get_or_init(|| read))
     }
 
-    fn links_checked(&mut self, text: Vec<u8>) -> Result<Flow, ScanFailure> {
+    fn links_checked(&mut self, links: LinksInAText) -> Result<Flow, ScanFailure> {
         let rules = match self.link_rules.take() {
             Some(rules) => rules,
             None => LinkRules::of(self.image, &self.ledger.shared_work())?,
         };
-        let checked = self.links_checked_against(&rules, text);
+        let checked = self.links_checked_against(&rules, links);
         self.link_rules = Some(rules);
         checked
     }
@@ -4402,18 +4610,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn links_checked_against(
         &mut self,
         rules: &LinkRules<'i, 'm>,
-        text: Vec<u8>,
+        links: LinksInAText,
     ) -> Result<Flow, ScanFailure> {
         let work = self.ledger.shared_work();
-        let references = self.content_switches()?.character_references;
         let mut alerted = Vec::new();
-        let links = links_in(
-            text,
-            references,
-            self.content.being_scanned(),
-            &work,
-            &self.regenerated_reading,
-        )?;
         if !links.had_room()
             && self.limit_reached_silently(Limit::RegeneratedReadingMemory) == Flow::Abort
         {
@@ -4968,6 +5168,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     Some(name) => {
                         let indicator = self.program_rules()?.name_classes.class_of(&name);
                         self.alert(
+                            FoundThrough::AnythingElse,
                             DetectedName::Text(&String::from_utf8_lossy(&name)),
                             indicator,
                         )?
@@ -5059,21 +5260,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         cause: NotScannedCause,
         may_be_opened: Option<MayBeOpened>,
     ) {
-        if self.ledger.charges_signature_trust() {
-            self.end_signature_trusts_work();
+        let Some(left) = self.content_not_scanned(what, cause) else {
             return;
-        }
-        if !self.content_left_unscanned_matters() {
-            return;
-        }
-        self.layers.mark_each_from_the_current_up_not_to_be_cached();
-        if self.results.tell_of_content_not_scanned(&what, cause) {
-            return;
-        }
-        let left = ContentNotScanned {
-            first: self.layers.nearest_object_and_its_parent().0,
-            what,
-            cause,
         };
         let (left, place) = match may_be_opened {
             Some(MayBeOpened::AsABinHexFileAt(at)) => (Name::ABinHexFileNotOpened(left), Some(at)),
@@ -5086,8 +5274,42 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         } else {
             within.nearest()
         }
-        .map(|text| self.name_met_in(text, place));
+        .map(|text| MetIn::a_text_of_a_message(self.name_met_in(text, place)));
         self.named_unless_held_back(met_in, left);
+    }
+
+    fn record_left_unscanned_in(&mut self, reading: ReadingId, left: LeftUnscanned) {
+        if let Some(left) =
+            self.content_not_scanned(WhatWasNotScanned::Content(left.what), left.cause)
+        {
+            self.named_unless_held_back(
+                Some(MetIn::a_reading_of_other_parts(reading)),
+                Name::NotScanned(left),
+            );
+        }
+    }
+
+    fn content_not_scanned(
+        &mut self,
+        what: WhatWasNotScanned,
+        cause: NotScannedCause,
+    ) -> Option<ContentNotScanned> {
+        if self.ledger.charges_signature_trust() {
+            self.end_signature_trusts_work();
+            return None;
+        }
+        if !self.content_left_unscanned_matters() {
+            return None;
+        }
+        self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        if self.results.tell_of_content_not_scanned(&what, cause) {
+            return None;
+        }
+        Some(ContentNotScanned {
+            first: self.layers.nearest_object_and_its_parent().0,
+            what,
+            cause,
+        })
     }
 
     fn record_fact(&mut self, fact: Fact) {
@@ -5374,7 +5596,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 0,
                 sought,
                 &mut OpenedStretches::default(),
-                &mut 0,
+                &mut LastTaken::default(),
             )? == Flow::Abort
             {
                 return Ok(Flow::Abort);
@@ -5517,7 +5739,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         types_found: &[TypeFound],
         opened: &mut OpenedStretches,
     ) -> Result<Flow, ScanFailure> {
-        let mut last_taken = 0u64;
+        let mut last_taken = LastTaken::default();
         let mut last_checked_end = 0u64;
         for found in types_found {
             let description = self.description(found.kind)?;
@@ -5539,22 +5761,25 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 match found.recording {
                     Recording::NotRecorded => continue,
-                    Recording::PastTheCount if is_looked_for_to_the_end => {
+                    Recording::PastTheCount | Recording::PastTheCountForSeveral
+                        if is_looked_for_to_the_end =>
+                    {
+                        self.note_a_find_passed_over(found, action, last_taken);
                         opened.one_is_past_the_count(found.kind);
                         continue;
                     }
-                    Recording::PastTheCount => {
-                        if found.offset > last_taken
-                            && self.would_act_on_a_find(action, &description, found.kind, passed_as)
-                        {
-                            self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
-                            opened.everything_is_named_from(found.offset);
+                    Recording::PastTheCount | Recording::PastTheCountForSeveral => {
+                        if self.would_act_on_a_find(action, &description, found.kind, passed_as) {
+                            self.find_past_the_count(found, action, last_taken, opened);
                         }
                         continue;
                     }
                     Recording::WithinTheCount => {}
                 }
-                if found.offset <= last_taken {
+                if found.offset <= last_taken.up_to {
+                    if self.would_act_on_a_find(action, &description, found.kind, passed_as) {
+                        self.note_a_find_passed_over(found, action, last_taken);
+                    }
                     if found.offset < last_checked_end
                         && last_checked_end < found.offset.saturating_add(SHORTEST_MARK)
                     {
@@ -5562,7 +5787,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     }
                     continue;
                 }
-                last_taken = found.offset;
+                last_taken = LastTaken::at(found.offset);
             }
             let current_kind = self.current().kind.unwrap_or(passed_as);
             match action {
@@ -5606,13 +5831,128 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     if checked == Flow::Abort {
                         return Ok(Flow::Abort);
                     }
-                    if last_taken > taken_before {
-                        last_checked_end = last_taken.saturating_add(1);
+                    if last_taken.up_to > taken_before.up_to {
+                        last_checked_end = last_taken.up_to.saturating_add(1);
                     }
                 }
             }
         }
         Ok(Flow::Continue)
+    }
+
+    fn find_past_the_count(
+        &mut self,
+        found: &TypeFound,
+        action: OffsetAction,
+        last_taken: LastTaken,
+        opened: &mut OpenedStretches,
+    ) {
+        if found.offset > last_taken.up_to {
+            self.name_a_find_past_the_count(found, action, opened);
+        } else {
+            self.note_a_find_passed_over(found, action, last_taken);
+        }
+    }
+
+    fn name_a_find_past_the_count(
+        &mut self,
+        found: &TypeFound,
+        action: OffsetAction,
+        opened: &mut OpenedStretches,
+    ) {
+        let marked = if self.its_parts_lie_in_sectors() {
+            self.object_marked_at(found, action)
+        } else {
+            None
+        };
+        if marked.is_some_and(|marked| self.is_no_program(marked.begun)) {
+            return;
+        }
+        let inside = self.current().reading_of_other_parts;
+        let reading = marked.and_then(|marked| {
+            self.names_held_back
+                .readings
+                .one_of_a_mark_that_may_lie_in_a_part(marked, inside, &self.accounts)
+        });
+        if let Some(reading) = reading {
+            self.record_left_unscanned_in(reading, OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
+        } else {
+            self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
+            opened.everything_is_named_from(found.offset);
+        }
+    }
+
+    fn object_marked_at(&self, found: &TypeFound, action: OffsetAction) -> Option<ObjectMarked> {
+        if found.recording == Recording::PastTheCountForSeveral {
+            return None;
+        }
+        let (kind, starts_before_the_match) = match action {
+            OffsetAction::Embedded(embedded) => {
+                (embedded.scanned_as, embedded.starts_before_the_match)
+            }
+            OffsetAction::Recorded => (found.kind, 0),
+            OffsetAction::RetypesTheObject => return None,
+        };
+        Some(ObjectMarked {
+            begun: ObjectBegun {
+                begins: WhereAPartBegins {
+                    container: self.current().id,
+                    offset: found
+                        .offset
+                        .checked_sub(u64::from(starts_before_the_match))?,
+                },
+                kind,
+            },
+            mark_ends_at: found.offset.saturating_add(SHORTEST_MARK),
+        })
+    }
+
+    fn is_no_program(&self, begun: ObjectBegun) -> bool {
+        begun.kind == ObjectKind::WindowsExecutable
+            && self
+                .accounts
+                .read_apart(&self.current().bytes)
+                .onward_from(begun.begins.offset)
+                .is_some_and(|onward| {
+                    matches!(
+                        self.modules
+                            .header_check(begun.kind, &onward, &mut |_| AfterTheEntry::GoOn),
+                        Ok(HeaderCheck::HoldsNothingOfItsFormat { .. })
+                    )
+                })
+    }
+
+    fn note_a_find_passed_over(&mut self, found: &TypeFound, action: OffsetAction, by: LastTaken) {
+        let Some(reading) = by.read_in else {
+            return;
+        };
+        if let Some(stands_unopened_in) = stands_unopened(found.kind)
+            && found.recording != Recording::PastTheCountForSeveral
+        {
+            let at_the_mark = ObjectWindow {
+                offset: found.offset,
+                length: 1,
+            };
+            let read_apart = self.accounts.read_apart(&self.current().bytes);
+            if matches!(stands_unopened_in(&read_apart, at_the_mark), Ok(false)) {
+                return;
+            }
+        }
+        let marked = self.object_marked_at(found, action);
+        if marked.is_some_and(|marked| self.is_no_program(marked.begun)) {
+            return;
+        }
+        let readings = &mut self.names_held_back.readings;
+        if let Some(marked) = marked {
+            readings.passed_over_a_mark(reading, marked, &self.accounts);
+        } else {
+            readings.is_answered_for_by_nothing(reading);
+        }
+    }
+
+    fn its_parts_lie_in_sectors(&self) -> bool {
+        let account = self.current().account.as_ref();
+        account.is_some_and(|account| account.its_parts_lie == ItsPartsLie::InSectors)
     }
 
     fn name_a_find_cut_by_the_one_before(
@@ -5640,7 +5980,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         starts_before_the_match: u64,
         sought: TypesSought,
         opened: &mut OpenedStretches,
-        last_taken: &mut u64,
+        last_taken: &mut LastTaken,
     ) -> Result<Flow, ScanFailure> {
         let beyond_the_reference = find.found_by == FoundBy::DebarAlone;
         if find.starts_at <= starts_before_the_match
@@ -5663,17 +6003,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         self.work_of_content_found_by(find.found_by)
             .charge_setup(SetupWork::EmbeddedFindChecked);
-        let host_kind = self.current_kind();
         let modules = self.modules;
         let mut tested = Ok(Flow::Continue);
         let check = modules.header_check(find.scanned_as, &from, &mut |entry| {
-            self.entry_tested_while(host_kind, &entry, &mut tested)
+            self.entry_tested_while(&entry, &mut tested)
         });
         if tested? == Flow::Abort {
             return Ok(Flow::Abort);
         }
         let mut opened_beside_what_is_left = OpenedStretches::default();
         let mut opened = opened;
+        let mut reading = None;
         let (bytes, its_end) = match check {
             Ok(HeaderCheck::HoldsFewerBytesThanItsHeader { length }) => {
                 opened = &mut opened_beside_what_is_left;
@@ -5699,12 +6039,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 return self.limit_reached(limit);
             }
             Ok(HeaderCheck::Holds { length }) => {
+                reading = self.reading_of_what_begins_at(starts_at, find.scanned_as);
                 if !beyond_the_reference {
-                    *last_taken = end_of_checked_header(find.starts_at, length);
+                    *last_taken = LastTaken {
+                        up_to: end_of_checked_header(find.starts_at, length),
+                        read_in: reading,
+                    };
                 }
                 checked_extent(from, length)
             }
         };
+        let reading =
+            reading.or_else(|| self.reading_of_what_begins_at(starts_at, find.scanned_as));
         if self.is_described_as_an_executable(find.scanned_as)?
             && self
                 .settings
@@ -5712,11 +6058,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .largest_embedded_executable
                 .is_some_and(|largest| bytes.length() > largest)
         {
-            return Ok(self.limit_reached_silently(Limit::LargestEmbeddedExecutable));
+            return Ok(self.as_met_in_a_reading(reading, |scan| {
+                scan.limit_reached_silently(Limit::LargestEmbeddedExecutable)
+            }));
         }
         let find = EmbeddedFind { starts_at, ..find };
         Ok(
-            match self.embedded_find_scanned(find, sought, (bytes, its_end), opened)? {
+            match self.embedded_find_scanned(find, sought, (bytes, its_end), reading, opened)? {
                 Child::Aborted => Flow::Abort,
                 Child::Scanned
                 | Child::Trusted
@@ -5761,7 +6109,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .push((find.starts_at, left_out));
             return Flow::Continue;
         }
-        self.name_what_was_left_out(left_out)
+        let reading = self.reading_of_what_begins_at(find.starts_at, find.scanned_as);
+        self.as_met_in_a_reading(reading, |scan| scan.name_what_was_left_out(left_out))
+    }
+
+    fn as_met_in_a_reading<T>(
+        &mut self,
+        reading: Option<ReadingId>,
+        naming: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let around = self.current().reading_of_other_parts;
+        self.current_mut().reading_of_other_parts = reading.or(around);
+        let named = naming(self);
+        self.current_mut().reading_of_other_parts = around;
+        named
     }
 
     fn name_what_was_left_out(&mut self, left_out: LeftOutOfAFind) -> Flow {
@@ -5806,6 +6167,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         find: EmbeddedFind,
         sought: TypesSought,
         (bytes, its_end): (Object<'o>, ItsEnd),
+        reading: Option<ReadingId>,
         opened: &mut OpenedStretches,
     ) -> Result<Child, ScanFailure> {
         if self.nested_in_a_certificate_table() {
@@ -5836,12 +6198,39 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         bytes.note_the_object_it_was_found_in(&self.current().bytes);
         let opened_in_place = opened.opened(find.starts_at, bytes, its_end);
-        let child = FoundChild::embedded(self.embedding_of(&find), kind, opened_in_place);
+        let mut child = FoundChild::embedded(self.embedding_of(&find), kind, opened_in_place);
+        child.begins.reading_of_other_parts = reading;
         let outcome = self.found_child(found_by, child)?;
         if kind == FOUND_AS_ONE_MEMBER && outcome.is_scanned_or_answered_for_by_the_queue() {
             self.note_a_member_scanned_where_it_starts(find.starts_at);
         }
         Ok(outcome)
+    }
+
+    fn where_a_part_begins(&self, part: &PartInTheAccount) -> Option<(WhereAPartBegins, ReadBy)> {
+        let current = self.current();
+        let (offset, read_by) = current.account.as_ref()?.where_a_part_begins(part)?;
+        let container = current.id;
+        Some((WhereAPartBegins { container, offset }, read_by))
+    }
+
+    fn reading_of_what_begins_at(&mut self, offset: u64, kind: ObjectKind) -> Option<ReadingId> {
+        let current = self.current();
+        if kind == FOUND_AS_ONE_MEMBER || !self.its_parts_lie_in_sectors() {
+            return None;
+        }
+        let begins = WhereAPartBegins {
+            container: current.id,
+            offset,
+        };
+        let inside = current.reading_of_other_parts;
+        self.names_held_back
+            .readings
+            .one_of_an_object_found_where_it_begins(
+                ObjectBegun { begins, kind },
+                inside,
+                &self.accounts,
+            )
     }
 
     fn within_its_proved_extent(
@@ -6059,12 +6448,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         marked: ObjectKind,
     ) -> Result<Stepped<ObjectKind>, ScanFailure> {
-        let host_kind = self.current_kind();
         let bytes = self.current().bytes.clone();
         let modules = self.modules;
         let mut tested = Ok(Flow::Continue);
-        let mut each_entry =
-            |entry: ContainerEntry| self.entry_tested_while(host_kind, &entry, &mut tested);
+        let mut each_entry = |entry: ContainerEntry| self.entry_tested_while(&entry, &mut tested);
         let checked = modules.header_check(marked, &bytes, &mut each_entry);
         let refined = match checked {
             Ok(HeaderCheck::HoldsNothingOfItsFormat { because: _ }) | Err(_) => Ok(None),
@@ -6436,6 +6823,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         for detection in whole_object_detections(self.image, length, &digests, hashes)? {
             if self.alert(
+                FoundThrough::AnythingElse,
                 DetectedName::OfTheImage(detection.name),
                 detection.indicator,
             )? == Flow::Abort
@@ -6459,23 +6847,30 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn alert_each_found(&mut self, outcomes: &PatternOutcomes) -> Result<Flow, ScanFailure> {
         let listed = outcomes.detections.iter().map(|detection| {
             (
+                FoundThrough::PatternsAlone,
                 DetectedName::OfTheImage(detection.name),
                 detection.indicator,
             )
         });
-        let unlisted = outcomes.unlisted.joined_with(outcomes.logical.unlisted);
         let left_unlisted = [
-            (unlisted.strong, Indicator::Strong),
-            (
-                unlisted.potentially_unwanted,
-                Indicator::PotentiallyUnwanted,
-            ),
+            (FoundThrough::PatternsAlone, outcomes.unlisted),
+            (FoundThrough::ALogicalSignature, outcomes.logical.unlisted),
         ]
         .into_iter()
-        .filter(|(found, _)| *found)
-        .map(|(_, indicator)| (DetectedName::LeftUnlisted, indicator));
-        for (name, indicator) in listed.chain(left_unlisted) {
-            if self.alert(name, indicator)? == Flow::Abort {
+        .flat_map(|(through, unlisted)| {
+            [
+                (unlisted.strong, Indicator::Strong),
+                (
+                    unlisted.potentially_unwanted,
+                    Indicator::PotentiallyUnwanted,
+                ),
+            ]
+            .into_iter()
+            .filter(|(found, _)| *found)
+            .map(move |(_, indicator)| (through, DetectedName::LeftUnlisted, indicator))
+        });
+        for (through, name, indicator) in listed.chain(left_unlisted) {
+            if self.alert(through, name, indicator)? == Flow::Abort {
                 if outcomes.unlisted.strong {
                     self.results.something_found_no_room();
                 }
@@ -6508,6 +6903,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let child = match event {
                 LogicalEvent::Detection(detection) => {
                     match self.alert(
+                        FoundThrough::ALogicalSignature,
                         DetectedName::OfTheImage(detection.name),
                         detection.indicator,
                     )? {
@@ -6699,8 +7095,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn alert(&mut self, name: DetectedName<'_>, indicator: Indicator) -> Result<Flow, ScanFailure> {
-        self.alert_made(name, indicator, Repeats::EachTime)
+    fn alert(
+        &mut self,
+        found: FoundThrough,
+        name: DetectedName<'_>,
+        indicator: Indicator,
+    ) -> Result<Flow, ScanFailure> {
+        self.alert_made(found, name, indicator, Repeats::EachTime)
     }
 
     fn alert_once_until_the_next_pass(
@@ -6708,11 +7109,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         name: DetectedName<'_>,
         indicator: Indicator,
     ) -> Result<Flow, ScanFailure> {
-        self.alert_made(name, indicator, Repeats::OnceUntilTheNextPass)
+        self.alert_made(
+            FoundThrough::AnythingElse,
+            name,
+            indicator,
+            Repeats::OnceUntilTheNextPass,
+        )
     }
 
     fn alert_made(
         &mut self,
+        found: FoundThrough,
         name: DetectedName<'_>,
         indicator: Indicator,
         repeats: Repeats,
@@ -6741,8 +7148,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Content::Required => TrustWork::UnstoppedForADetection,
             Content::Extra => TrustWork::Charged,
         };
+        let made_in = self.layers.layer_a_find_is_made_in(found);
         let trust_checked =
-            alerting.map(|_| self.trusted_by_a_layer_each_from_the_current_up(trust_work));
+            alerting.map(|_| self.trusted_by_a_layer_each_up_from(made_in, trust_work));
         if self.observer.records_sightings()
             && let Some(name) = self.text_of(name)?
         {
@@ -6761,7 +7169,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             Err(failure) if failure.leaves_the_scanned_file_unconfirmed() => {
                 if let Some(alerting) = alerting {
-                    self.record_the_alert(name, alerting, repeats)?;
+                    self.record_the_alert(made_in, name, alerting, repeats)?;
                 }
                 return Err(failure);
             }
@@ -6773,7 +7181,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if trusted == Some(true) {
             return Ok(Flow::Continue);
         }
-        self.record_the_alert(name, alerting, repeats)
+        self.record_the_alert(made_in, name, alerting, repeats)
     }
 
     fn text_of<'n>(&self, name: DetectedName<'n>) -> Result<Option<Cow<'n, str>>, ScanFailure> {
@@ -6788,14 +7196,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn record_the_alert(
         &mut self,
+        made_in: LayerOfAFind,
         name: DetectedName<'_>,
         alerting: Alerting,
         repeats: Repeats,
     ) -> Result<Flow, ScanFailure> {
         let made = MadeOrder(self.detections_made);
         self.detections_made = self.detections_made.saturating_add(1);
-        let layer = self.current().id;
-        self.current_mut().evidence.record(alerting);
+        let nearest_object = self.layers.nearest_object();
+        let found_in = self.layers.layer_of_a_find(made_in);
+        let layer = found_in.id;
+        found_in.evidence.record(alerting);
         if alerting == Alerting::Strong {
             self.strong_made.made_in(layer);
         }
@@ -6803,7 +7214,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Some(name) => {
                 let at = MadeAt {
                     layer,
-                    object: self.layers.nearest_object(),
+                    object: nearest_object,
                     made,
                 };
                 self.results.list_a_detection(&name, alerting, repeats, at);
@@ -6829,7 +7240,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !nothing_else_decides || !content_left_unread {
             return Ok(());
         }
-        match self.trusted_by_a_layer_each_from_the_current_up(TrustWork::Charged) {
+        match self.trusted_by_a_layer_each_up_from(LayerOfAFind::TheCurrent, TrustWork::Charged) {
             Err(failure) if failure.is_work_spent() => {
                 self.limit_reached(Limit::ScanTime)?;
                 Ok(())
@@ -6838,14 +7249,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn trusted_by_a_layer_each_from_the_current_up(
+    fn trusted_by_a_layer_each_up_from(
         &mut self,
+        lowest: LayerOfAFind,
         work: TrustWork,
     ) -> Result<bool, ScanFailure> {
         let image = self.image;
         let catalogued = self.settings.catalogued_files();
         let mut trusted_from = None;
-        let mut levels_up = 0;
+        let mut levels_up = lowest.levels_up();
         loop {
             let read = {
                 let Some(layer) = self.layers.each_from_the_current_up().nth(levels_up) else {
@@ -7064,11 +7476,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn limit_event_kept(&mut self, reached: LimitEvent) {
         let current = self.current();
         let met_in = match (reached.limit, current.reading_of_other_parts) {
-            (Limit::DamagedStructure, Some(reading)) => Some(MetIn::AReadingOfOtherParts(reading)),
-            (Limit::DamagedStructure | Limit::ExtraSize, _) => {
+            (Limit::LargestEmbeddedExecutable | Limit::RegeneratedReadingMemory, Some(reading))
+                if self
+                    .names_held_back
+                    .readings
+                    .is_of_an_object_read_past_its_part(reading) =>
+            {
+                Some(MetIn::a_reading_of_other_parts(reading))
+            }
+            (limit @ (Limit::DamagedStructure | Limit::ExtraSize), reading) => {
                 let at = self.damage_in_the_lines_at;
                 let nearest = current.within.nearest();
-                nearest.map(|text| self.name_met_in(text, at))
+                let text = nearest.map(|text| self.name_met_in(text, at));
+                let reading = reading.filter(|_| limit == Limit::DamagedStructure);
+                (reading.is_some() || text.is_some()).then_some(MetIn { reading, text })
             }
             _ => None,
         };
@@ -7151,7 +7572,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(name) = self.image.engine_alert_name(alert)? else {
             return Ok(Flow::Continue);
         };
-        self.alert(DetectedName::Text(&name.text), name.indicator)
+        self.alert(
+            FoundThrough::AnythingElse,
+            DetectedName::Text(&name.text),
+            name.indicator,
+        )
     }
 
     fn type_finds_limits_reached(&mut self, type_finds: TypeFindsHeld) {
@@ -7182,7 +7607,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let modules = self.modules;
         let mut tested = Ok(Flow::Continue);
         let refined = modules.refined_kind(typed, &bytes, &mut |entry| {
-            self.entry_tested_while(ObjectKind::Untyped, &entry, &mut tested)
+            self.entry_tested_while(&entry, &mut tested)
         });
         tested?;
         match refined {
@@ -7204,12 +7629,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn entry_tested_while(
         &mut self,
-        container: ObjectKind,
         entry: &ContainerEntry,
         tested: &mut Result<Flow, ScanFailure>,
     ) -> AfterTheEntry {
         if matches!(tested, Ok(Flow::Continue)) {
-            *tested = self.container_entry(container, entry);
+            *tested = self.container_entry(entry);
         }
         match tested {
             Ok(Flow::Continue) => AfterTheEntry::GoOn,
@@ -7279,6 +7703,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Content::Required => FoundBy::TheReference,
             Content::Extra => FoundBy::DebarAlone,
         };
+        let only_examined_before_trust = self.examining_a_certificate_table;
         let layer = self.layers.current();
         let observer = &mut self.observer;
         self.ledger.shared_work().uncharged_while(|| {
@@ -7289,6 +7714,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 kind: layer.kind,
                 found_by,
                 cacheable: !layer.do_not_cache,
+                only_examined_before_trust,
                 bytes: &layer.bytes,
             });
         });

@@ -22,7 +22,7 @@ use crate::logical_expression::{
 };
 use crate::logical_group::{
     self, LogicalGroup, LogicalGroupNotBuilt, LogicalSignatureId, MatchingPass,
-    PendingLogicalSignature, PendingSubsignature,
+    PendingLogicalSignature, PendingSubsignature, place_bytes_of_the_forms,
 };
 use crate::macro_subsignatures::{
     self, BodyNotSeen, MacroBodyId, MacroSubsignatures, NewBody, PendingBodyId, PendingMacros,
@@ -67,6 +67,7 @@ pub enum BuildError {
         name: String,
     },
     TooManySignatures,
+    TooManyForms(String),
     HashPartition {
         key: PartitionKey,
         reason: String,
@@ -129,6 +130,7 @@ impl fmt::Display for BuildError {
                 formatter,
                 "more signatures than an image can number with 32 bits"
             ),
+            Self::TooManyForms(name) => write!(formatter, "{name:?} has a body of too many forms"),
             Self::HashPartition { key, reason } => {
                 write!(formatter, "cannot build the hash table {key:?}: {reason}")
             }
@@ -436,6 +438,7 @@ struct PendingLogical {
     placed_anywhere: Vec<bool>,
 }
 
+const MOST_FORMS_OF_A_BODY: usize = 2;
 const HITS_SCALE_BITS: u32 = 48;
 const RECORDED_STARTS_OF_A_COMPARED_SUBSIGNATURE: u32 = 1024;
 const SIXTEENTHS_PER_BIT: u32 = 16;
@@ -638,16 +641,15 @@ impl ImageBuilder {
                 continue;
             }
             let in_gate = gate.as_ref().is_none_or(|gate| gate.contains(&index));
-            let pass = if in_gate || content.placement != Placement::Anywhere {
-                MatchingPass::Main
-            } else {
-                MatchingPass::Second
-            };
+            let pass = pass_of(in_gate, content.placement);
             let pattern = PatternSignatureId(
                 u32::try_from(group.patterns.len()).map_err(|_| BuildError::TooManySignatures)?,
             );
-            let pattern_count =
-                u8::try_from(patterns.len()).map_err(|_| BuildError::TooManySignatures)?;
+            let pattern_count = u8::try_from(patterns.len())
+                .ok()
+                .filter(|forms| usize::from(*forms) <= MOST_FORMS_OF_A_BODY)
+                .ok_or_else(|| BuildError::TooManyForms(signature.name.to_owned()))?;
+            let place_bytes = place_bytes_of(&patterns);
             for segments in patterns {
                 group.patterns.push(PendingPattern {
                     outcome: PendingOutcome::Subsignature { logical, index },
@@ -663,6 +665,7 @@ impl ImageBuilder {
                 pattern_count,
                 ceiling,
                 pass,
+                place_bytes,
             });
         }
         group.logical.push(PendingLogical {
@@ -736,6 +739,13 @@ impl ImageBuilder {
         let id = u32::try_from(self.programs.len()).map_err(|_| BuildError::TooManySignatures)?;
         self.programs.push(program);
         Ok(SignatureProgramId(id))
+    }
+
+    pub fn run_no_signature_program(&mut self) {
+        for program in &mut self.programs {
+            program.body = None;
+            program.proven_inert = true;
+        }
     }
 
     pub fn add_container_signature(
@@ -967,12 +977,15 @@ fn segmented_contents(
         };
         let mut patterns = Vec::with_capacity(content.patterns.len());
         for pattern in &content.patterns {
-            patterns.push(
-                segments_of(pattern, matched).map_err(|reason| BuildError::Pattern {
-                    name: signature.name.to_owned(),
-                    reason,
-                })?,
-            );
+            let segments = segments_of(pattern, matched).map_err(|reason| BuildError::Pattern {
+                name: signature.name.to_owned(),
+                reason,
+            })?;
+            patterns.push(if content.in_either_case {
+                segments.into_iter().map(Segment::in_either_case).collect()
+            } else {
+                segments
+            });
         }
         segmented.push(Some(patterns));
     }
@@ -1329,6 +1342,25 @@ fn sections_of_kind(sections: &[Section], kind: SectionKind) -> BTreeMap<Signatu
         .filter(|section| section.kind == kind)
         .map(|section| (SignatureGroup(section.qualifier), section.bytes.as_slice()))
         .collect()
+}
+
+fn pass_of(in_gate: bool, placement: Placement) -> MatchingPass {
+    if in_gate || placement != Placement::Anywhere {
+        MatchingPass::Main
+    } else {
+        MatchingPass::Second
+    }
+}
+
+fn place_bytes_of(patterns: &[Vec<Segment>]) -> u64 {
+    place_bytes_of_the_forms(
+        patterns
+            .iter()
+            .filter(|segments| segments.len() > 1)
+            .filter_map(|segments| segments.last())
+            .filter(|last| last.shortest != last.longest)
+            .map(|last| last.longest),
+    )
 }
 
 fn matching_counts_of_groups(

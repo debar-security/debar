@@ -5,6 +5,7 @@ mod certificates;
 mod digests;
 mod encoded_elements;
 mod held_certificates;
+mod purposes;
 mod rsa;
 mod security_catalogues;
 mod signed_data;

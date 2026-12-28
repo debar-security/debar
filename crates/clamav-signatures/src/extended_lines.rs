@@ -2,7 +2,10 @@ use std::fmt;
 
 use debar_image::{Category, ExecutableAnchor, Indicator, MacroGroup, Pattern, Placement};
 
-use crate::body_pattern::{ByteWidth, MalformedBody, ReadBody, read_body, read_subsignature_body};
+use crate::body_pattern::{
+    ByteWidth, MalformedBody, ReadBody, ShortestPlainBody, WrittenWith, read_body,
+    read_subsignature_body,
+};
 use crate::ignore_list::IgnoreList;
 use crate::macro_subsignatures::macro_group;
 use crate::name_classes::indicator_named;
@@ -22,6 +25,7 @@ const ANYWHERE: &[u8] = b"*";
 const BEFORE_END: &[u8] = b"EOF-";
 const LONGEST_OFFSET: usize = 64;
 const MACRO_MARK: u8 = b'$';
+const SHIFT_MARK: u8 = b',';
 const OFFSET_STANDING_FOR_ANYWHERE: u32 = u32::MAX;
 const EXECUTABLE_OFFSET_PREFIXES: [&[u8]; 2] = [b"EP+", b"EP-"];
 const LARGEST_OBJECT_WITH_WHOLE_SECTION_PLACEMENT: u32 = 262_144;
@@ -90,6 +94,8 @@ pub enum ReadExtendedLine<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoadedBody {
     pub target: u32,
+    pub category: Category,
+    pub placement: Placement,
     pub longest_part: u32,
 }
 
@@ -200,8 +206,17 @@ fn signature_of<'a>(
     let name = std::str::from_utf8(name_field).ok();
     let offset = read_offset(offset_field, target)?;
     let body = match offset {
-        Offset::SeenByMacros(_) => read_subsignature_body(body_field, ByteWidth::Narrow, target),
-        Offset::Placed(_) => read_body(body_field, target),
+        Offset::SeenByMacros(_) => read_subsignature_body(
+            body_field,
+            ByteWidth::Narrow,
+            target,
+            WrittenWith::NoModifiers,
+        ),
+        Offset::Placed(_) => read_body(
+            body_field,
+            target,
+            shortest_plain_body(target, offset_field),
+        ),
     }
     .map_err(MalformedExtendedLine::Body)?;
     let ReadBody {
@@ -224,6 +239,8 @@ fn signature_of<'a>(
     let Some(name) = name else {
         return Ok(ReadExtendedLine::NeverReports(LoadedBody {
             target,
+            category,
+            placement: offset,
             longest_part,
         }));
     };
@@ -237,7 +254,7 @@ fn signature_of<'a>(
             shift: 0,
         } if target == PORTABLE_EXECUTABLE_TARGET
             && plain_bytes
-            && !offset_field.contains(&b',') =>
+            && !offset_field.contains(&SHIFT_MARK) =>
         {
             Placement::InExecutable {
                 anchor: ExecutableAnchor::WholeSection {
@@ -259,6 +276,19 @@ fn signature_of<'a>(
         plain_bytes,
         longest_part,
     }))
+}
+
+fn shortest_plain_body(target: u32, offset_field: &[u8]) -> ShortestPlainBody {
+    let placed_at_one_position = || {
+        offset_field != ANYWHERE
+            && !offset_field.contains(&SHIFT_MARK)
+            && !offset_field.starts_with(VERSION_INFO)
+    };
+    match target {
+        GENERIC_TARGET => ShortestPlainBody::OfThreeBytes,
+        PORTABLE_EXECUTABLE_TARGET if placed_at_one_position() => ShortestPlainBody::OfThreeBytes,
+        _ => ShortestPlainBody::OfTwoBytes,
+    }
 }
 
 fn outside_functionality_level(levels: &[&[u8]]) -> Result<bool, MalformedExtendedLine> {
@@ -322,7 +352,7 @@ pub fn read_offset(field: &[u8], target: u32) -> Result<Offset, MalformedExtende
 }
 
 fn split_shift(field: &[u8]) -> Result<(&[u8], u32), MalformedExtendedLine> {
-    match field.iter().position(|byte| *byte == b',') {
+    match field.iter().position(|byte| *byte == SHIFT_MARK) {
         Some(comma) => Ok((
             field.get(..comma).unwrap_or_default(),
             offset_number(field.get(comma.saturating_add(1)..).unwrap_or_default())?,

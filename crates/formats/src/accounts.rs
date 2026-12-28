@@ -31,6 +31,7 @@ struct AccountOfOneObject {
     scanned: Rc<RefCell<Covered>>,
     judged_whole: Rc<Cell<Option<JudgedWhole>>>,
     left_beside_structures: Rc<RefCell<LeftBesideStructures>>,
+    parts_read_as_the_format_states: RefCell<ChargedList<u64>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +93,7 @@ impl Accounts {
             scanned: Rc::new(RefCell::new(Covered::within(&memory))),
             judged_whole: Rc::new(Cell::new(None)),
             left_beside_structures: Rc::new(RefCell::new(LeftBesideStructures::within(&memory))),
+            parts_read_as_the_format_states: RefCell::new(ChargedList::within(&memory)),
             memory,
             work,
             content_left_unsaid: Cell::new(false),
@@ -119,6 +121,9 @@ impl Accounts {
             scanned: Rc::clone(&of_the_runs_before.scanned),
             judged_whole: Rc::clone(&of_the_runs_before.judged_whole),
             left_beside_structures: Rc::clone(&of_the_runs_before.left_beside_structures),
+            parts_read_as_the_format_states: RefCell::new(ChargedList::within(
+                &of_the_runs_before.memory,
+            )),
         }))
     }
 
@@ -225,6 +230,28 @@ impl Accounts {
 
     pub fn scanned(&self, lies: WhereItLies) {
         lies.added_to(&mut self.0.scanned.borrow_mut(), &self.0.work);
+    }
+
+    pub fn a_part_was_read_as_the_format_states(&self, begins_at: u64) {
+        if self
+            .0
+            .work
+            .charge_within_the_budget(UNITS_FOR_A_WINDOW)
+            .is_ok()
+        {
+            let _its_names_stay_without_room = self
+                .0
+                .parts_read_as_the_format_states
+                .borrow_mut()
+                .pushed(begins_at);
+        }
+    }
+
+    #[must_use]
+    pub fn take_parts_read_as_the_format_states(&self) -> ChargedList<u64> {
+        self.0
+            .parts_read_as_the_format_states
+            .replace(ChargedList::within(&self.0.memory))
     }
 
     pub fn scanned_window(&self, window: ObjectWindow) {
@@ -564,11 +591,18 @@ pub enum Holds {
     LessThanItDeclares,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReadBy {
+    TheFormat,
+    TheReferenceAlone,
+}
+
 pub struct WhereItLies {
     in_the_order_read: Option<ChargedList<ObjectWindow>>,
     work: Option<WorkMeter>,
     beside_its_end: Option<ObjectWindow>,
     holds: Holds,
+    read_by: ReadBy,
 }
 
 impl WhereItLies {
@@ -579,6 +613,7 @@ impl WhereItLies {
             work: accounts.map(|accounts| accounts.work().clone()),
             beside_its_end: None,
             holds: Holds::WhatItDeclares,
+            read_by: ReadBy::TheFormat,
         }
     }
 
@@ -602,6 +637,15 @@ impl WhereItLies {
 
     pub const fn ends_beside(&mut self, unused: ObjectWindow) {
         self.beside_its_end = Some(unused);
+    }
+
+    pub const fn is_read_by(&mut self, read_by: ReadBy) {
+        self.read_by = read_by;
+    }
+
+    #[must_use]
+    pub const fn read_by(&self) -> ReadBy {
+        self.read_by
     }
 
     pub const fn now_holds(&mut self, holds: Holds) {
