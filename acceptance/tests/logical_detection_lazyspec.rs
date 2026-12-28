@@ -751,6 +751,7 @@ const FORMS_OF_REGULAR_EXPRESSIONS: &[Form] = &[
     (r"q(?(DEFINE)(a))z", "", b"qz", b"qaz"),
     (r"\GMARK qz", "", b"qz", b"MARK qz"),
     (r"q\Ka\Kz", "", b"qaz", b"qz"),
+    (r"(*NOTEMPTY)qa\K(?:z|)", "", b"qaz", b"qab"),
     (r"(?!x?(y)?+x)x12", "", b"start x12 end", b"start x1 end"),
     (r"(*NO_AUTO_POSSESS)x?(y)?+x12", "", b"x12", b"x13"),
     (r"(?!\S+\h)q\xa0()", "", b"q\xa0", b"q "),
@@ -771,6 +772,16 @@ const CALLS_OF_GROUPS: &[Form] = &[
     (r"q(?:(?R)|a)z", "", b"qqazz", b"qqz"),
     (r"q((a)|b)(?1)\2z", "", b"qabaz", b"qbaaz"),
     (r"q(?1){2,}+y(|b)", "", b"qby", b"qbb"),
+    (r"q(a(b)c)(?1)(?2)z", "", b"qabcabcbz", b"qabcabbz"),
+    (r"q(a+)b(?1)az", "", b"qabaaz", b"qabaz"),
+    (r"q((?:(?(R)a|b(?1))?)*)z", "", b"qbaabaz", b"qbaabcz"),
+    (
+        r"q(?:(a(?2))){2}z(?(DEFINE)(\1b|c))",
+        "",
+        b"qacaacbz",
+        b"qacaabz",
+    ),
+    (r"q\w+(?1)!(?(DEFINE)(a))", "", b"qbba!", b"qbb!"),
     (
         r"a(?R)?b+",
         "",
@@ -802,6 +813,10 @@ const CONDITIONS: &[Form] = &[
     (r"(?(?=(a|bc))\1|q)(?<=(?1))z", "", b"bcz", b"qz"),
     (r"q(a(?(R)b|c)(?1)?)z", "", b"qacabz", b"qabacz"),
     (r"q(?<n>a(?(R&n)b|c)(?&n)?)z", "", b"qacabz", b"qabz"),
+    (r"q(a(?>(?(R1)b|c)))(?1)z", "", b"qacabz", b"qacacz"),
+    (r"(q)?(?(1)aaaaaa|xz)", "", b"xz", b"xy"),
+    (r"(x)?qa+(?(1)|ab)", "", b"qaaab", b"qab"),
+    (r"q(?(VERSION=10.4)a|b)z", "", b"qbz", b"qaz"),
 ];
 
 fn each_form_is_detected_only_where_it_matches(requirement: &str, name: &str, forms: &[Form]) {

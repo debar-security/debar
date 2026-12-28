@@ -1248,3 +1248,38 @@ fn an_expression_that_takes_too_long_to_compile_is_refused_as_too_large() {
     let nothing = concat(vec![capture(1, bytes(b"a")), nested, reference(1)]);
     assert_eq!(found(&nothing, b"xaa"), Some((1, 3)));
 }
+
+#[test]
+fn the_start_a_condition_moved_while_it_looked_is_put_back() {
+    let looks = |negated| {
+        ExpressionTree::Conditional(Box::new(TreeConditional {
+            condition: TreeCondition::Look {
+                direction: LookDirection::Ahead,
+                negated,
+                item: Box::new(concat(vec![bytes(b"a"), ExpressionTree::MatchStart])),
+            },
+            yes: bytes(b"ab"),
+            no: Some(bytes(b"cd")),
+        }))
+    };
+    assert_eq!(found(&looks(false), b"xab"), Some((1, 3)));
+    assert_eq!(found(&looks(true), b"xcd"), None);
+    assert_eq!(found(&looks(false), b"xcd"), Some((1, 3)));
+}
+
+#[test]
+fn what_an_atomic_group_captured_is_kept_once_for_each_capture() {
+    let group = ExpressionTree::Atomic(Box::new(repeat(
+        capture(1, bytes(b"a")),
+        200,
+        Some(200),
+        Greed::Greedy,
+    )));
+    let groups = concat(vec![
+        repeat(group, 1, None, Greed::Greedy),
+        bytes(b"b"),
+        reference(1),
+    ]);
+    let subject = [b"a".repeat(200_000).as_slice(), b"ba"].concat();
+    assert_eq!(found(&groups, &subject), Some((0, 200_002)));
+}

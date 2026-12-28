@@ -140,6 +140,8 @@ fn an_expression_the_signature_format_refuses_is_malformed() {
     all_are(
         &Read::Malformed,
         &[
+            r"(a|(?<=(?1))b)",
+            r"(?(DEFINE)a|b)",
             "*a",
             "a**",
             "a+?+",
@@ -249,4 +251,18 @@ fn nesting_up_to_its_bound_is_read_and_past_it_is_malformed() {
         assert_eq!(read(&nested(opening, 251)), Read::Malformed, "{opening}");
     }
     assert_eq!(read(&"(".repeat(32_000)), Read::Malformed);
+}
+
+#[test]
+fn an_expression_whose_names_stand_for_too_many_groups_is_malformed() {
+    let named = |groups, references| {
+        [
+            "(?J)".to_owned(),
+            "(?<n>a)".repeat(groups),
+            r"\k<n>".repeat(references),
+        ]
+        .concat()
+    };
+    all_are(&Read::Compiled, &[&named(20, 20)]);
+    all_are(&Read::Malformed, &[&named(400, 400)]);
 }

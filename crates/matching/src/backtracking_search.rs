@@ -2011,4 +2011,63 @@ mod tests {
             assert_eq!(found_by(&mut machine, start), Some((start, start + 9)));
         }
     }
+
+    fn work_for_each_turn(item: ExpressionTree, length: usize) -> u64 {
+        let turns = 50;
+        let tree = ExpressionTree::Concat(vec![
+            ExpressionTree::Repetition(Box::new(TreeRepetition {
+                min: 0,
+                max: None,
+                greed: Greed::Greedy,
+                item,
+            })),
+            ExpressionTree::literal(b"b"),
+        ]);
+        let compiled = compile_backtracking(&tree).unwrap();
+        let program = BacktrackingProgram::read(&compiled).unwrap();
+        let subject = [vec![b'a'; turns * length].as_slice(), b"b"].concat();
+        let mut work = WorkMeter::unlimited();
+        let searched = search_subject(
+            &program,
+            &mut subject.as_slice(),
+            0,
+            true,
+            BacktrackingBounds::default(),
+            &mut work,
+        )
+        .unwrap();
+        assert!(matches!(searched, BacktrackingSearch::Found { .. }));
+        work.spent() / u64::try_from(turns).unwrap()
+    }
+
+    fn captured(group: u32, item: ExpressionTree) -> ExpressionTree {
+        ExpressionTree::Capture {
+            group,
+            item: Box::new(item),
+        }
+    }
+
+    #[test]
+    fn frames_what_they_leave_and_what_calls_keep_are_charged() {
+        let one = || ExpressionTree::literal(b"a");
+        let atomic = |item| ExpressionTree::Atomic(Box::new(item));
+        let captures =
+            || ExpressionTree::Concat((1..=100).map(|group| captured(group, one())).collect());
+        let plain = work_for_each_turn(one(), 1);
+        let framed = work_for_each_turn(atomic(one()), 1);
+        assert!(framed >= plain + 4, "{framed} after {plain} units");
+        let with_captures = work_for_each_turn(captures(), 100);
+        let framed_with_captures = work_for_each_turn(atomic(captures()), 100);
+        assert!(
+            framed_with_captures >= with_captures + 200,
+            "{framed_with_captures} after {with_captures} units"
+        );
+        let many = captured(101, captures());
+        let called = ExpressionTree::Concat(vec![many, ExpressionTree::Call { group: 101 }]);
+        let called = work_for_each_turn(called, 200);
+        assert!(
+            called >= 2 * with_captures + 350,
+            "{called} after {with_captures} units"
+        );
+    }
 }
