@@ -7,8 +7,10 @@ use super::{
 use crate::work_meter::{PARTS_OF_A_UNIT, WorkMeter};
 
 const PARTS_FOR_A_FRAME: u64 = 3 * PARTS_OF_A_UNIT;
-const PARTS_FOR_AN_ENTRY_LOOKED_AT: u64 = PARTS_OF_A_UNIT / 4;
-const PARTS_FOR_A_SLOT_KEPT: u64 = PARTS_OF_A_UNIT / 2;
+const PARTS_FOR_AN_ENTRY_LOOKED_AT: u64 = PARTS_OF_A_UNIT / 2;
+const PARTS_FOR_AN_ENTRY_LEFT_IN_PLACE: u64 = PARTS_OF_A_UNIT / 2;
+const PARTS_FOR_A_SLOT_KEPT: u64 = PARTS_OF_A_UNIT * 3 / 4;
+const PARTS_FOR_A_SLOT_PUT_BACK: u64 = PARTS_OF_A_UNIT / 2;
 const PARTS_FOR_A_CALL: u64 = 2 * PARTS_OF_A_UNIT;
 pub(super) const NO_FRAME: u32 = u32::MAX;
 pub(super) const NO_GROUP: u32 = u32::MAX;
@@ -218,6 +220,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             for (offset, value) in values.into_iter().take(usize::from(count)).enumerate() {
                 let slot = first.saturating_add(offset);
                 if self.slots.get(slot) != Some(&value) {
+                    Self::charge(work, PARTS_FOR_A_SLOT_PUT_BACK)?;
                     self.set_slot(slot, value)?;
                 }
             }
@@ -320,7 +323,11 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             }
         }
         self.stack.truncate(kept);
-        Ok(())
+        Self::charge_entries(
+            work,
+            kept.saturating_sub(frame),
+            PARTS_FOR_AN_ENTRY_LEFT_IN_PLACE,
+        )
     }
 
     fn drop_repeated_restores(&mut self, work: &WorkMeter) -> Result<(), Halt> {
@@ -351,6 +358,11 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             }
         }
         self.stack.truncate(kept);
+        Self::charge_entries(
+            work,
+            kept.saturating_sub(first),
+            PARTS_FOR_AN_ENTRY_LEFT_IN_PLACE,
+        )?;
         self.wait_to_drop_repeated_restores(kept);
         Ok(())
     }
