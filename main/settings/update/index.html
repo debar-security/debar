@@ -965,7 +965,7 @@
 </tbody>
 </table>
 <p><strong>When to change it.</strong> Raise it to keep more earlier generations for your own recovery from a bad update; lower it to save disk.</p>
-<p><strong>How to size it.</strong> Each generation kept holds its image and the databases that changed, in <code>update.directory</code>. Going back is your infrastructure’s job: put a kept generation’s image back at <code>image.path</code> with your update timer paused.</p>
+<p><strong>How to size it.</strong> Each generation kept holds its image and the databases that changed, in <code>update.directory</code>. Going back is your infrastructure’s job: put a kept generation’s image back at <code>image.path</code> with your update timer paused. A Debar with another image layout refuses that image and starts no scan: when the bad update came with a new Debar, put the earlier Debar back as well, on scanners and updaters alike.</p>
 <p><strong>What it bounds.</strong> the generations kept in <code>update.directory</code></p>
 <p><strong>What it costs.</strong> each generation holds its image, about 493MiB for the official databases, and the databases that changed</p>
 <p><a id="update-keep-replaced-images-for"></a></p>

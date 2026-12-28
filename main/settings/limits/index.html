@@ -172,7 +172,7 @@
 <p><strong>What it costs.</strong> processor time grows in proportion to the bytes scanned; <code>debar measure-scan</code> measures it on this machine</p>
 <p><a id="limits-scan-size"></a></p>
 <h2 id="limitsscan-size"><code>limits.scan-size</code></h2>
-<p>The most bytes one scan covers, the file and every object extracted from it together; an object that does not fit what is left is skipped.</p>
+<p>The most bytes one scan covers, the file and every object extracted from it together; an object that does not fit what is left is skipped. Extra content (see <code>memory.extra-content</code>) counts against as much again of its own, never against this.</p>
 <table>
 <thead>
 <tr>
