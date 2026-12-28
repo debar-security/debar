@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-28T02:42:36Z",
+ "generatedAt": "2026-12-28T02:43:24Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -5666,6 +5666,16 @@
    "number": 1230,
    "title": "Scan every stream of a decryptable PDF decoded, or name it",
    "url": "https://github.com/debar-security/debar/issues/1230",
+   "state": "open",
+   "closedAt": null,
+   "progress": "Open",
+   "claim": null,
+   "pr": null
+  },
+  {
+   "number": 1265,
+   "title": "A signature program is told too few matches of a body in parts when they are found out of order",
+   "url": "https://github.com/debar-security/debar/issues/1265",
    "state": "open",
    "closedAt": null,
    "progress": "Open",
