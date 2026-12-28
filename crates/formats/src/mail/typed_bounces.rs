@@ -71,6 +71,18 @@ impl<'m> LineTyping<'m> {
         }
     }
 
+    pub fn knows_a_file_by(
+        &self,
+        object: &Object<'_>,
+        first_bytes: &[u8],
+    ) -> Result<bool, InputError> {
+        charge_a_look_at_every_rule(object, self.magic)?;
+        Ok(self
+            .magic
+            .rules(MagicTable::Files)
+            .any(|rule| rule.holds(first_bytes)))
+    }
+
     pub fn types_as_mail(&self, object: &Object<'_>, line: &[u8]) -> Result<bool, InputError> {
         if !line
             .first()

@@ -37,11 +37,13 @@ use crate::mail::open_sections::{
     starts_a_part_of,
 };
 use crate::mail::typed_bounces::LineTyping;
-use crate::mail::written_encodings::WrittenEncodings;
+use crate::mail::written_encodings::{WrittenEncodings, letters_of_a_line_of_base64};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
 use crate::object::Object;
 
 const BYTES_OF_CR_LF: u64 = 2;
+const BYTES_THAT_SHOW_A_FILE: u64 = 1024;
+const FEWEST_LETTERS_OF_BASE64_NAMED: usize = 8;
 const WORK_OF_READING_A_LINE_AGAIN_IN_BYTES: usize = 12;
 const WORK_OF_READING_WHAT_HEADERS_STATE_IN_BYTES: usize = 384;
 const COMMUNIGATE_PREFIX: &[u8] = b"P I ";
@@ -234,6 +236,36 @@ struct Content {
     facts: Vec<Fact>,
     only_one_decoding_is_stated: bool,
     is_read_where_it_stands: bool,
+    base64: Base64,
+    letters_in_lines_of_base64: usize,
+    header_above: HeaderAbove,
+    may_start_at: Vec<PlaceItMayStart>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PlaceItMayStart {
+    at: u64,
+    first_bytes: FirstBytesThere,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstBytesThere {
+    ShowAFile,
+    ShowText,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Base64 {
+    AsStated,
+    BesideANumberOfBits,
+    BesideANumberOfBitsFromAnotherPlace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeaderAbove {
+    Ended,
+    MayGoOnToTheNextLineThatIsNoHeader,
+    MayGoOnToTheNextHeader,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -579,12 +611,14 @@ impl<'o> GenerousReader<'o> {
             };
         let goes_on_after_all = match broken_off {
             BrokenOff::No => false,
-            BrokenOff::AtTheLineBefore => is_a_header(&line.text),
+            BrokenOff::AtTheLineBefore => {
+                is_a_header(&line.text) && !self.header_goes_on_above_text(line)
+            }
             BrokenOff::BeforeTheNextBlankLine => {
                 changes_how_what_follows_is_read(&line.text, &self.memory)
             }
         };
-        if goes_on_after_all {
+        if goes_on_after_all || !self.places_the_text_may_start_at_are_kept(line, context)? {
             self.may_be_read_in_another_way();
         }
         if let Some(possible) = self.possible_message {
@@ -653,6 +687,116 @@ impl<'o> GenerousReader<'o> {
             }
         }
         self.within_what_is_open(line, context)
+    }
+
+    fn encoded_text_may_start_at_another_place(&mut self) {
+        match &mut self.at {
+            At::Content(content) if content.base64 != Base64::AsStated => {
+                content.base64_may_start_at_another_place();
+                content.header_above = HeaderAbove::MayGoOnToTheNextHeader;
+            }
+            _ => self.may_be_read_in_another_way(),
+        }
+    }
+
+    fn header_goes_on_above_text(&mut self, line: &RawLine) -> bool {
+        let At::Content(content) = &mut self.at else {
+            return false;
+        };
+        let is_text_as_written = match content.holds {
+            Holds::AFile | Holds::TextOfTheFileItself => {
+                content.base64 != Base64::AsStated || !content.encodings.is_encoded()
+            }
+            Holds::AReport | Holds::AMessage | Holds::ASectionWithoutABoundary => false,
+        };
+        if self.manner != Manner::EveryMailMessage
+            || !is_text_as_written
+            || line.text.starts_with(MAILBOX_SEPARATOR)
+        {
+            return false;
+        }
+        content.base64_may_start_at_another_place();
+        content.header_above = HeaderAbove::MayGoOnToTheNextLineThatIsNoHeader;
+        true
+    }
+
+    fn places_the_text_may_start_at_are_kept(
+        &mut self,
+        line: &RawLine,
+        context: &ModuleContext,
+    ) -> Result<bool, InputError> {
+        let At::Content(content) = &mut self.at else {
+            return Ok(true);
+        };
+        if content.header_above == HeaderAbove::Ended {
+            return Ok(true);
+        }
+        if is_a_content_header(&line.text) {
+            content.header_above = HeaderAbove::Ended;
+            return Ok(false);
+        }
+        let blank = line.text.trim_ascii().is_empty();
+        let ends_the_header = if blank {
+            true
+        } else if is_a_header(&line.text) {
+            content.header_above = HeaderAbove::MayGoOnToTheNextLineThatIsNoHeader;
+            false
+        } else {
+            let is_folded = matches!(line.text.first(), Some(b' ' | b'\t'));
+            !is_folded
+                && std::mem::replace(
+                    &mut content.header_above,
+                    HeaderAbove::MayGoOnToTheNextHeader,
+                ) == HeaderAbove::MayGoOnToTheNextLineThatIsNoHeader
+        };
+        if line.text.is_empty() && !line.leaves_bytes_out() {
+            content.header_above = HeaderAbove::Ended;
+        }
+        if !ends_the_header {
+            return Ok(true);
+        }
+        let at = if blank { self.read_up_to } else { line.start };
+        let first_bytes = if self.a_file_is_known_at(at, line, context)? {
+            FirstBytesThere::ShowAFile
+        } else if blank {
+            FirstBytesThere::ShowText
+        } else {
+            return Ok(true);
+        };
+        let At::Content(content) = &mut self.at else {
+            return Ok(true);
+        };
+        let fits = u32::try_from(content.may_start_at.len())
+            .is_ok_and(|places| places < self.deepest_level);
+        if fits {
+            content
+                .may_start_at
+                .push(PlaceItMayStart { at, first_bytes });
+        } else {
+            content.header_above = HeaderAbove::Ended;
+        }
+        Ok(fits)
+    }
+
+    fn a_file_is_known_at(
+        &self,
+        at: u64,
+        line: &RawLine,
+        context: &ModuleContext,
+    ) -> Result<bool, InputError> {
+        let Some(magic) = context.type_magic() else {
+            return Ok(false);
+        };
+        let present = self
+            .object
+            .length()
+            .saturating_sub(at)
+            .min(BYTES_THAT_SHOW_A_FILE);
+        let mut first_bytes = vec![0u8; usize::try_from(present).unwrap_or(0)];
+        self.object.read_at(at, &mut first_bytes)?;
+        let typing = LineTyping::charged_to(&self.object, magic)?;
+        Ok(typing.knows_a_file_by(&self.object, &first_bytes)?
+            || line.start == at && typing.knows_a_file_by(&self.object, &line.text)?)
     }
 
     fn what_a_header_broken_off_holds_starts(&mut self) {
@@ -1027,10 +1171,12 @@ impl<'o> GenerousReader<'o> {
                 self.at = At::Headers(headers);
                 return Ok(());
             }
-            if ended_at.is_none() && headers.read.states_an_encoding() {
-                self.may_be_read_in_another_way();
-            }
+            let breaks_off_below_an_encoding =
+                ended_at.is_none() && headers.read.states_an_encoding();
             self.headers_ended(headers, ended_at.unwrap_or(line.start), context)?;
+            if breaks_off_below_an_encoding {
+                self.encoded_text_may_start_at_another_place();
+            }
             self.a_line(line, context)?;
             if !starts_a_block(text) {
                 self.headers_broken_off = BrokenOff::AtTheLineBefore;
@@ -1076,6 +1222,14 @@ impl<'o> GenerousReader<'o> {
             self.may_be_read_in_another_way();
         }
         let stated = read.finished();
+        let base64 = if self.manner == Manner::EveryMailMessage
+            && !within.is_encoded()
+            && stated.states_only_a_number_of_bits()
+        {
+            Base64::BesideANumberOfBits
+        } else {
+            Base64::AsStated
+        };
         if self.manner == Manner::EveryMailMessage {
             for fact in &stated.facts {
                 self.facts.note(*fact);
@@ -1126,6 +1280,7 @@ impl<'o> GenerousReader<'o> {
             };
             At::Content(Content {
                 stands,
+                base64,
                 ..Content::starting(from, stated.readings_within(within), holds)
                     .stated_with(stated.facts)
             })
@@ -1261,7 +1416,7 @@ impl<'o> GenerousReader<'o> {
 
     fn judge(&mut self, line: &RawLine, goes_on: bool) -> Result<(), InputError> {
         if self.manner == Manner::EveryMailMessage {
-            return Ok(());
+            return self.count_letters_of_base64_in(line);
         }
         let open = match &self.at {
             At::Content(content)
@@ -1283,6 +1438,18 @@ impl<'o> GenerousReader<'o> {
             sought.quoted_printable |= content.encodings.quoted_printable;
         }
         self.written.read(line, goes_on, sought, &self.object)
+    }
+
+    fn count_letters_of_base64_in(&mut self, line: &RawLine) -> Result<(), InputError> {
+        if let At::Content(content) = &mut self.at
+            && content.base64 == Base64::BesideANumberOfBitsFromAnotherPlace
+        {
+            charge_work_on(&self.object, line.text.len())?;
+            content.letters_in_lines_of_base64 = content
+                .letters_in_lines_of_base64
+                .saturating_add(letters_of_a_line_of_base64(&line.text));
+        }
+        Ok(())
     }
 
     const fn may_be_read_in_another_way(&mut self) {
@@ -1564,6 +1731,44 @@ impl<'o> GenerousReader<'o> {
             )?;
             if part.irregular.goes_on_after_padding() {
                 self.account_for_what_goes_on_after_padding(found, context)?;
+            }
+        }
+        self.text_ended_that_may_start_at_another_place(part, to, context)
+    }
+
+    fn text_ended_that_may_start_at_another_place(
+        &mut self,
+        part: &Content,
+        to: u64,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
+        let from = |from, decoded| ContentLeft {
+            from,
+            to,
+            decoded,
+            is_a_message: false,
+            because: ReadBecause::ItMayBeReadSoToo,
+        };
+        let is_decoded_from_each = part.base64 == Base64::BesideANumberOfBitsFromAnotherPlace;
+        if is_decoded_from_each && part.letters_in_lines_of_base64 >= FEWEST_LETTERS_OF_BASE64_NAMED
+        {
+            self.may_be_read_in_another_way();
+        }
+        for place in part.may_start_at.iter().filter(|place| place.at < to) {
+            let found = from(place.at, Decoded::AsWritten);
+            let scanned = match place.first_bytes {
+                FirstBytesThere::ShowAFile
+                    if part.irregular.another_reading_of(Reading::AsWritten) =>
+                {
+                    None
+                }
+                FirstBytesThere::ShowAFile | FirstBytesThere::ShowText => {
+                    AlreadyScanned::in_a_part_handed_on(&self.handed_on, &found, place.at)
+                }
+            };
+            self.account_for(found, scanned, context)?;
+            if is_decoded_from_each {
+                self.account_for(from(place.at, Decoded::Base64), None, context)?;
             }
         }
         Ok(())
@@ -1882,6 +2087,16 @@ impl Content {
             only_one_decoding_is_stated: encodings.base64 != encodings.quoted_printable
                 && !encodings.as_written,
             is_read_where_it_stands: false,
+            base64: Base64::AsStated,
+            letters_in_lines_of_base64: 0,
+            header_above: HeaderAbove::Ended,
+            may_start_at: Vec::new(),
+        }
+    }
+
+    fn base64_may_start_at_another_place(&mut self) {
+        if self.base64 == Base64::BesideANumberOfBits {
+            self.base64 = Base64::BesideANumberOfBitsFromAnotherPlace;
         }
     }
 }

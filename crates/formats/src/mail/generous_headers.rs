@@ -56,6 +56,7 @@ const PARAMETERS_OF_CONTENT: [&[u8]; 17] = [
 ];
 const START_OF_A_PRIVATE_NAME: &[u8] = b"x-";
 const BINHEX: &[u8] = b"binhex";
+const BITS_COUNTED: [&[u8]; 2] = [b"bit", b"bits"];
 const KNOWN_PLAIN_ENCODINGS: [&[u8]; 6] = [b"7bit", b"8bit", b"binary", b"uu", b"yenc", BINHEX];
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +91,7 @@ pub enum StatedType {
 pub struct Stated {
     types: Vec<StatedType>,
     encodings: Option<Encodings>,
+    any_encoding_is_more_than_a_number_of_bits: bool,
     pub boundaries: Boundaries,
     pub facts: Vec<Fact>,
     pub limits: Vec<Limit>,
@@ -120,6 +122,7 @@ impl HeadersRead {
             stated: Stated {
                 types: Vec::new(),
                 encodings: None,
+                any_encoding_is_more_than_a_number_of_bits: false,
                 boundaries: Boundaries::within(memory),
                 facts: Vec::new(),
                 limits: Vec::new(),
@@ -315,6 +318,8 @@ impl Stated {
     fn read_encoding(&mut self, cleaned: &[u8]) {
         self.is_a_binhex_file |= names(cleaned, BINHEX);
         let named = encodings_named_in(cleaned);
+        self.any_encoding_is_more_than_a_number_of_bits |=
+            named.is_encoded() && !counts_bits(cleaned);
         let encodings = self.encodings.get_or_insert_default();
         encodings.base64 |= named.base64;
         encodings.quoted_printable |= named.quoted_printable;
@@ -325,6 +330,7 @@ impl Stated {
         let Some(known) = encoding_a_mail_reader_knows(value) else {
             return;
         };
+        self.any_encoding_is_more_than_a_number_of_bits |= known.changes_what_is_written();
         let encodings = self.encodings.get_or_insert_default();
         match known {
             KnownEncoding::Base64 => encodings.base64 = true,
@@ -367,6 +373,10 @@ impl Stated {
             })
     }
 
+    pub fn states_only_a_number_of_bits(&self) -> bool {
+        self.encodings.is_some() && !self.any_encoding_is_more_than_a_number_of_bits
+    }
+
     pub fn readings_within(&self, section: Encodings) -> Encodings {
         let stated = self.readings();
         if stated.is_encoded() {
@@ -390,6 +400,24 @@ impl Stated {
 
 fn names(cleaned: &[u8], name: &[u8]) -> bool {
     cleaned.windows(name.len()).any(|window| window == name)
+}
+
+fn counts_bits(cleaned: &[u8]) -> bool {
+    let named = cleaned.trim_ascii();
+    let named = named
+        .strip_prefix(b"\"")
+        .and_then(|quoted| quoted.strip_suffix(b"\""))
+        .unwrap_or(named);
+    let digits = named
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    let counted = named.get(digits..).unwrap_or_default();
+    let counted = counted
+        .split_first()
+        .filter(|(between, _)| matches!(between, b'-' | b'_' | b' '))
+        .map_or(counted, |(_, after)| after);
+    digits > 0 && BITS_COUNTED.contains(&counted)
 }
 
 fn encodings_named_in(cleaned: &[u8]) -> Encodings {

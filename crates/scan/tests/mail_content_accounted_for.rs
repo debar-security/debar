@@ -3015,3 +3015,130 @@ fn an_encoded_part_cut_past_the_deepest_level_is_named() {
         assert_eq!(found_in(&image, message.as_bytes()), expected, "{parts}");
     }
 }
+
+const A_CATALOGUE: &str = "From: a@b.c\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n\
+Content-Transfer-Encoding: 8bit\nPlural-Forms: nplurals=2; plural=(n != 1);\n";
+
+fn a_catalogue_in(encoding: &str, translations: &str) -> String {
+    A_CATALOGUE.replace("8bit", encoding) + translations
+}
+
+#[test]
+fn a_catalogue_whose_translations_follow_its_header_at_once_is_clean() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let words = "The picture could not be read\nNo memory for a picture of %d pixels\n";
+    let texts = [
+        words.to_owned(),
+        format!("{words}\n{words}"),
+        format!("No account\n<b>Account:</b> %s\n<b>Status:</b> %s\n{words}\n{words}"),
+        format!("No account\n<b>Account:</b> %s\n{words}<b>Status:</b> %s\nwords\n<b>Alias:</b>\n"),
+    ];
+    let mut wrong = Vec::new();
+    for encoding in [
+        "8bit",
+        "7bit",
+        "8-bit",
+        "7-Bit",
+        "16bit",
+        "8 bit",
+        "8_bits",
+        "\"8-bit\"",
+    ] {
+        for translations in &texts {
+            for line_end in ["\n", "\r\n"] {
+                let catalogue = a_catalogue_in(encoding, translations).replace('\n', line_end);
+                let found = found_in(&image, catalogue.as_bytes());
+                if found != Found::Clean {
+                    wrong.push(format!("{found:?}: {catalogue:?}"));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn a_file_below_a_header_that_breaks_off_and_goes_on_is_an_object_from_where_it_starts() {
+    const STARTS_A_FILE: &[u8] = b"%FILE";
+    let mut builder = ImageBuilder::new();
+    builder.add_type_magic(MagicTable::Files, 0, STARTS_A_FILE, ObjectKind::BinaryData);
+    let image = image_of(builder, MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let header_that_breaks_off = "words that end the header\nX-Id: 1\n";
+    for encoding in ["8bit", "8-bit"] {
+        for (between, file) in [
+            ("", "%FILE of a text\n"),
+            ("", "%FILE\0of\0a text\n"),
+            ("X-Id: 2\n\n", "%FILE of a text\n"),
+            ("X-Id: 2\n\n", "%FILE\0of\0a text\n"),
+            ("words\nX-Id: 2\n \nX-Id: 3\n", "%FILE\0\nof words\n"),
+            ("X-Id: 2\n\n", "a text no type knows\n"),
+        ] {
+            let below = [header_that_breaks_off, between, file].concat();
+            let message = a_catalogue_in(encoding, &below);
+            let scanned = lengths_scanned_in(&image, &message);
+            for length in [below.len(), file.len()] {
+                assert!(
+                    scanned.contains(&u64::try_from(length).unwrap()),
+                    "{encoding}, {length}: {scanned:?}: {message:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_header_that_breaks_off_is_named_where_what_follows_may_be_read_in_another_way() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let in_base64 = format!("{FIRST_LINE_IN_BASE64}\n{MARKER_IN_BASE64}\n");
+    let words = "words of a text\n".repeat(30);
+    let mut unnamed = Vec::new();
+    for (encoding, below) in [
+        ("8-bit", format!("words\n{in_base64}")),
+        ("8-bit", format!("words\n\n{in_base64}")),
+        ("8-bit", format!("words\nX-Id: 1\n\n{in_base64}")),
+        (
+            "16bit",
+            format!("words\nX-Id: 1\n{words}\n{in_base64}{words}"),
+        ),
+        ("x-words", format!("words\n{words}")),
+        ("8-bit-base64", format!("words\n{words}")),
+        ("base64", format!("words\n{words}")),
+        ("quoted-printable", format!("words\nX-Id: 1\n{words}")),
+        (
+            "8bit",
+            format!("words\nX-Id: 1\nContent-Transfer-Encoding: base64\n\n{in_base64}"),
+        ),
+        (
+            "8bit",
+            format!("words\nX-Id: 1\nContent-Transfer-Encoding: quoted-printable\n\n{words}"),
+        ),
+        (
+            "8bit",
+            format!("words\nX-Id: 1\nContent-Type: application/pkcs7-mime\n\n{words}"),
+        ),
+        (
+            "8bit",
+            format!("words\nContent-Disposition: attachment; filename=a\n\n{words}"),
+        ),
+        ("8bit", format!("words\nFrom the start: words\n\n{words}")),
+        (
+            "8bit",
+            format!("words\n{}\n{words}", "X-Id: 1\n \n".repeat(200)),
+        ),
+    ] {
+        for line_end in ["\n", "\r\n"] {
+            let message = a_catalogue_in(encoding, &below).replace('\n', line_end);
+            let found = found_in(&image, message.as_bytes());
+            if !matches!(found, Found::Named | Found::DetectedAndNamed) {
+                unnamed.push(format!(
+                    "{found:?}: {:?}",
+                    &message[..300.min(message.len())]
+                ));
+            }
+        }
+    }
+    assert_eq!(unnamed, Vec::<String>::new());
+}

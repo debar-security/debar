@@ -134,6 +134,17 @@ fn is_a_short_body_in_base64(object: &Object<'_>, body: &ContentLeft) -> Result<
     Ok(letters_outside_fields.are_those_of_a_short_body_in_base64())
 }
 
+pub fn letters_of_a_line_of_base64(line: &[u8]) -> usize {
+    let text = line.trim_ascii();
+    let is_of_whole_groups = text.len().is_multiple_of(LETTERS_OF_A_GROUP)
+        || text.len() >= FEWEST_LETTERS_TOGETHER_THAT_ARE_NO_WORD;
+    if is_of_whole_groups && is_a_line_of_base64(text) {
+        text.len()
+    } else {
+        0
+    }
+}
+
 fn is_a_line_of_base64(text: &[u8]) -> bool {
     text.iter()
         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
