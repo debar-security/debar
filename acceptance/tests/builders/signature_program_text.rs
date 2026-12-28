@@ -11,6 +11,8 @@ pub const A_CALL_NO_DEBAR_KNOWS: Unbuilt = Unbuilt {
     needs: "calls up to number 200, where this Debar knows 107",
 };
 
+pub const COPYING_INTO_A_CONSTANT: &str = "support for a copy into a constant or global";
+
 pub const THE_PDF_PLACE: Unbuilt = Unbuilt {
     number: PDF_HOOK,
     needs: "running programs on PDF documents",
@@ -118,6 +120,36 @@ pub fn that_stops_what_runs_it(kind: u64, trigger: &str, call: Option<&Unbuilt>)
 
 pub fn using_a_call_no_debar_knows(trigger: &str) -> String {
     that_stops_what_runs_it(TRIGGERED, trigger, Some(&A_CALL_NO_DEBAR_KNOWS))
+}
+
+pub fn using_an_operation_not_supported_yet(trigger: &str) -> String {
+    text(&[
+        header(TRIGGERED, FIRST_LEVEL_WITH_PROGRAMS, 0),
+        trigger.to_owned(),
+        format!("T{}", fixed(FIRST_DEFINED_TYPE, 2)),
+        format!("E{}{}", number(0), number(0)),
+        format!("G{}{}", number(0), number(0)),
+        format!(
+            "A{}{}L{}F{}{}",
+            fixed(0, 1),
+            number(I32),
+            number(0),
+            number(2),
+            number(1)
+        ),
+        format!(
+            "B{}{}{}{}{}T{}{}{}E",
+            number(I32),
+            number(0),
+            fixed(COPY, 2),
+            constant(1, 4),
+            constant(2, 4),
+            fixed(RETURN, 2),
+            number(I32),
+            constant(RESULT_THAT_STOPS, 4)
+        ),
+        "S source".to_owned(),
+    ])
 }
 
 pub fn for_a_later_functionality_level(trigger: &str) -> String {

@@ -27,9 +27,10 @@ use rar_archive::{Checksum, Entry, Format, rar_archive};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use signature_program_text::{
-    A_CALL_NO_DEBAR_KNOWS, A_CALL_THE_PDF_PLACE_WAITS_FOR, PLACES_NOT_BUILT_YET, THE_PDF_PLACE,
-    TRIGGERED, for_a_later_functionality_level, that_stops_what_runs_it,
-    triggerless_pdf_hook_copying_into_one_more_value_in_each_of, using_a_call_no_debar_knows,
+    A_CALL_NO_DEBAR_KNOWS, A_CALL_THE_PDF_PLACE_WAITS_FOR, COPYING_INTO_A_CONSTANT,
+    PLACES_NOT_BUILT_YET, THE_PDF_PLACE, TRIGGERED, for_a_later_functionality_level,
+    that_stops_what_runs_it, triggerless_pdf_hook_copying_into_one_more_value_in_each_of,
+    using_a_call_no_debar_knows, using_an_operation_not_supported_yet,
 };
 
 const HASH_LINE_OUTCOMES: [&str; 5] = [
@@ -744,6 +745,11 @@ fn a_signature_program_of_an_operators_own_that_debar_cannot_run_fails_the_compi
     let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
     let mut cases = vec![
         (
+            "operation".to_owned(),
+            using_an_operation_not_supported_yet(PROGRAM_TRIGGER),
+            vec![COPYING_INTO_A_CONSTANT],
+        ),
+        (
             "unknown-call".to_owned(),
             using_a_call_no_debar_knows(PROGRAM_TRIGGER),
             vec![A_CALL_NO_DEBAR_KNOWS.needs],
@@ -844,7 +850,7 @@ fn a_program_left_out_is_said_by_every_result_and_named_where_its_trigger_matche
     const REQUIREMENT: &str =
         "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
     let directory = scratch_directory("own-program-left-out").unwrap();
-    let program = using_a_call_no_debar_knows(PROGRAM_TRIGGER);
+    let program = using_an_operation_not_supported_yet(PROGRAM_TRIGGER);
     let databases = folder_of(
         &directory,
         "databases",
