@@ -268,6 +268,7 @@ pub enum ModuleOutput<'o> {
     },
     TextReadAsAPage(Vec<u8>),
     Links(LinksInAText),
+    ReadAgainAfterAllElse(&'static dyn FormatModule),
 }
 
 impl ModuleOutput<'_> {

@@ -38,7 +38,7 @@ const QUIET: Marks = [
     b"FIFTHMARK",
 ];
 const FILE_TYPES: &str = "daily.ftm";
-const FORMATS_THAT_TELL_THEIR_END: [&str; 12] = [
+const FORMATS_THAT_TELL_THEIR_END: [&str; 11] = [
     "zip",
     "rar",
     "seven_zip",
@@ -50,12 +50,10 @@ const FORMATS_THAT_TELL_THEIR_END: [&str; 12] = [
     "nullsoft_installer",
     "ole2",
     "hangul",
-    "uuencoded_files",
 ];
-const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 21] = [
+const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 19] = [
     "autoit-ea06",
     "binhex",
-    "cryptff",
     "hangul",
     "hangul-3",
     "help-file",
@@ -71,7 +69,6 @@ const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 21] = [
     "symbian-Later-Compressed",
     "symbian-of-fields-Compressed",
     "szdd",
-    "uuencoded",
     "word-2003-xml",
     "xdp",
 ];

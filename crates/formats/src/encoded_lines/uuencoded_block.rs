@@ -22,19 +22,9 @@ pub fn is_uuencode_begin(line: &[u8]) -> bool {
         && line.get(9) == Some(&b' ')
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UuencodedLine {
+enum UuencodedLine {
     Decoded { exactly: bool },
-    EndsTheBlock(EndedBy),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EndedBy {
-    TheEndLine,
-    ALineOfNoData,
-    ABlankLine,
-    NoMoreLines,
-    ALineThatDoesNotDecode,
+    EndsTheBlock { as_a_block_ends: bool },
 }
 
 pub fn next_uudecoded_line(
@@ -47,42 +37,24 @@ pub fn next_uudecoded_line(
     ))
 }
 
-pub fn next_line_of_a_uuencoded_block(
+fn next_line_of_a_uuencoded_block(
     reader: &mut LineReader<'_>,
     out: &mut Vec<u8>,
 ) -> Result<UuencodedLine, InputError> {
     let Some(raw) = reader.next_line_up_to_a_line_feed()? else {
-        return Ok(UuencodedLine::EndsTheBlock(EndedBy::NoMoreLines));
-    };
-    let line = without_line_ends(up_to_the_first_nul(&raw.text));
-    let ended_by = if line.is_empty() {
-        EndedBy::ABlankLine
-    } else if line.eq_ignore_ascii_case(UUENCODE_END) {
-        EndedBy::TheEndLine
-    } else if matches!(line, [b' ' | b'`']) {
-        EndedBy::ALineOfNoData
-    } else if is_uuencode_begin(line) || !uudecoded_line(line, out) {
-        EndedBy::ALineThatDoesNotDecode
-    } else {
-        return Ok(UuencodedLine::Decoded {
-            exactly: is_exactly_one_uuencoded_line(line),
+        return Ok(UuencodedLine::EndsTheBlock {
+            as_a_block_ends: true,
         });
     };
-    Ok(UuencodedLine::EndsTheBlock(ended_by))
-}
-
-pub fn reached_the_end_line(
-    reader: &mut LineReader<'_>,
-    ended_by: EndedBy,
-) -> Result<bool, InputError> {
-    match ended_by {
-        EndedBy::TheEndLine => Ok(true),
-        EndedBy::ALineOfNoData | EndedBy::ABlankLine => {
-            Ok(next_line_of_a_uuencoded_block(reader, &mut Vec::new())?
-                == UuencodedLine::EndsTheBlock(EndedBy::TheEndLine))
-        }
-        EndedBy::NoMoreLines | EndedBy::ALineThatDoesNotDecode => Ok(false),
+    let line = without_line_ends(up_to_the_first_nul(&raw.text));
+    let as_a_block_ends =
+        line.is_empty() || line.eq_ignore_ascii_case(UUENCODE_END) || matches!(line, [b' ' | b'`']);
+    if as_a_block_ends || is_uuencode_begin(line) || !uudecoded_line(line, out) {
+        return Ok(UuencodedLine::EndsTheBlock { as_a_block_ends });
     }
+    Ok(UuencodedLine::Decoded {
+        exactly: is_exactly_one_uuencoded_line(line),
+    })
 }
 
 pub fn skip_uuencoded_block(reader: &mut LineReader<'_>) -> Result<bool, InputError> {
@@ -91,8 +63,8 @@ pub fn skip_uuencoded_block(reader: &mut LineReader<'_>) -> Result<bool, InputEr
     loop {
         match next_line_of_a_uuencoded_block(reader, &mut out)? {
             UuencodedLine::Decoded { exactly } => every_line_is_uuencoded &= exactly,
-            UuencodedLine::EndsTheBlock(ended_by) => {
-                return Ok(every_line_is_uuencoded && ended_by != EndedBy::ALineThatDoesNotDecode);
+            UuencodedLine::EndsTheBlock { as_a_block_ends } => {
+                return Ok(every_line_is_uuencoded && as_a_block_ends);
             }
         }
         out.clear();

@@ -133,9 +133,9 @@ use cpio_archive::{Variant, cpio_archive};
 use cryptff_file::cryptff_file;
 use debar_formats::{
     ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, AfterTheEntry, BINHEX_FILES,
-    CABINET_ARCHIVES, CPIO_ARCHIVES, CRYPTFF_FILES, ContainerEntry, EGG_ARCHIVES, FormatModule,
-    HANGUL_3_DOCUMENTS, HANGUL_XML_DOCUMENTS, HeaderCheck, INSTALL_SHIELD_PACKAGES, LHA_ARCHIVES,
-    ModuleContext, ModuleError, ModuleOutput, NULLSOFT_INSTALLERS, OLE2_DOCUMENTS,
+    CABINET_ARCHIVES, CPIO_ARCHIVES, CRYPTFF_FILES, ContainerEntry, EGG_ARCHIVES, ENCODED_BLOCKS,
+    FormatModule, HANGUL_3_DOCUMENTS, HANGUL_XML_DOCUMENTS, HeaderCheck, INSTALL_SHIELD_PACKAGES,
+    LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput, NULLSOFT_INSTALLERS, OLE2_DOCUMENTS,
     ONENOTE_SECTIONS, Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SYMBIAN_PACKAGES,
     SZDD_FILES, Stage, TAR_ARCHIVES, TNEF_FILES, UUENCODED_FILES, WORD_XML_DOCUMENTS, XAR_ARCHIVES,
     XML_DATA_PACKAGES, ZIP_ARCHIVES,
@@ -177,6 +177,30 @@ const END_OF_CHAIN: u32 = 0xffff_fffe;
 const PARTS_OF_THE_HANGUL_DOCUMENT: usize = 9;
 const PARTS_OF_THE_HANGUL_3_DOCUMENT: usize = 12;
 const THE_HISTORY_AS_STORED: usize = 4;
+
+struct EveryBlockOfAUuencodedFile;
+
+impl FormatModule for EveryBlockOfAUuencodedFile {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[ObjectKind::Uuencoded]
+    }
+
+    fn stage(&self) -> Stage {
+        ENCODED_BLOCKS.stage()
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        ENCODED_BLOCKS.accounts_for_itself()
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        ENCODED_BLOCKS.open(object, context)
+    }
+}
 
 struct Forgetting {
     by: &'static dyn FormatModule,
@@ -561,11 +585,10 @@ fn a_block_of_a_uuencoded_file_or_what_a_cryptff_file_holds_a_module_forgets_is_
         in_base64("third", &text(2, 900)),
     ];
     each_part_forgotten_is_named(&UUENCODED_FILES, &blocks[0], 1);
-    let every_block = blocks.concat();
     each_part_forgotten_is_named_beside_what_is_not_built(
-        &UUENCODED_FILES,
-        &every_block,
-        blocks.len(),
+        &EveryBlockOfAUuencodedFile,
+        &blocks.concat(),
+        blocks.len() - 1,
     );
     let encrypted = cryptff_file(&text(0, 6_000));
     each_part_forgotten_is_named_beside_what_is_not_built(&CRYPTFF_FILES, &encrypted, 1);

@@ -156,10 +156,6 @@ fn texts_holding_one_block_of(contents: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
         ),
         ("quoted", after_words(&each_line_after("> ", &block))),
         (
-            "in a shell archive",
-            after_words(&each_line_after("X", &block)),
-        ),
-        (
             "far into a text, after lines like it",
             [
                 b"A long text:\n".to_vec(),
@@ -197,7 +193,7 @@ fn returned(text: &[u8]) -> Vec<u8> {
 
 type TextAndItsBlocks = (&'static str, Vec<u8>, Vec<String>, Vec<String>);
 
-fn texts_with_a_block_written_otherwise(second: &[u8]) -> [TextAndItsBlocks; 3] {
+fn texts_with_a_block_written_otherwise(second: &[u8]) -> [TextAndItsBlocks; 4] {
     let in_lines = in_base64("b", second);
     let first_line = in_lines.iter().position(|byte| *byte == b'\n').unwrap() + 1;
     let padded = (
@@ -218,7 +214,17 @@ fn texts_with_a_block_written_otherwise(second: &[u8]) -> [TextAndItsBlocks; 3] 
         vec![],
         vec![sha256(second)],
     );
-    [padded, no_end, like_a_message]
+    let shell_archive = (
+        "a shell archive behind a block",
+        [
+            uuencoded("a", &words(9)),
+            each_line_after("X", &uuencoded("b", second)),
+        ]
+        .concat(),
+        vec![sha256(&words(9))],
+        vec![sha256(&words(9)), sha256(second)],
+    );
+    [padded, no_end, like_a_message, shell_archive]
 }
 
 #[test]
@@ -294,11 +300,7 @@ fn every_encoded_block_of_a_text_is_scanned_in_native_mode() {
         );
         assert_eq!(
             named_in(&record),
-            if case == "in a shell archive" {
-                Vec::new()
-            } else {
-                vec!["uuencoded-file"]
-            },
+            ["uuencoded-file"],
             "{REQUIREMENT}: {case}: {record}"
         );
     }

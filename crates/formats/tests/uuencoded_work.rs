@@ -7,8 +7,9 @@ use std::sync::Mutex;
 use cap::Cap;
 use debar_formats::{
     BoundedMemory, ByteStore, CRYPTFF_FILES, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-    DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError, Object, ProducedBytesHeld,
-    Production, Room, StoreError, StoreFault, UUENCODED_FILES, WorkBeyondTheReference,
+    DecoderHistoryHeld, ENCODED_BLOCKS, FormatModule, ModuleContext, ModuleError, Object,
+    ProducedBytesHeld, Production, Room, StoreError, StoreFault, UUENCODED_FILES,
+    WorkBeyondTheReference,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -86,16 +87,12 @@ impl ObjectBytes for Length {
 
 fn opened(
     module: &dyn FormatModule,
+    current_kind: ObjectKind,
     file: Vec<u8>,
     work: &WorkMeter,
     beyond: &BeyondTheReference,
 ) -> Result<usize, ModuleError> {
     let held = ProducedBytesHeld::default();
-    let current_kind = module
-        .kinds()
-        .first()
-        .copied()
-        .unwrap_or(ObjectKind::Untyped);
     let memory_given = u64::try_from(MEMORY_GIVEN_FOR_THE_READING).unwrap_or(u64::MAX);
     let mut context = ModuleContext::new(
         ContextOfTheObject {
@@ -195,12 +192,23 @@ fn decoding_every_block_costs_work_in_step_with_the_text_and_memory_that_does_no
     for doubling in 0..DOUBLINGS {
         let length = FEWEST_BYTES << doubling;
         let encrypted = repeated_to(length, b"\xb6\xb9\xac\xae\xfe\xff\xff\xff", b"x");
-        let uuencoded: &dyn FormatModule = &UUENCODED_FILES;
+        let first_block: &dyn FormatModule = &UUENCODED_FILES;
+        let every_block: &dyn FormatModule = &ENCODED_BLOCKS;
         let cryptff: &dyn FormatModule = &CRYPTFF_FILES;
+        let one_block = repeated_to(length, b"begin 644 a\n", &[&[b'M'; 61][..], b"\n"].concat());
         let texts = hostile_texts(length)
             .into_iter()
-            .map(|(case, text)| (case, uuencoded, text));
-        for (case, module, file) in texts.chain([("cryptff", cryptff, encrypted)]) {
+            .map(|(case, text)| (case, every_block, ObjectKind::Uuencoded, text));
+        let of_other_modules = [
+            (
+                "a first block",
+                first_block,
+                ObjectKind::Uuencoded,
+                one_block,
+            ),
+            ("cryptff", cryptff, ObjectKind::CryptFf, encrypted),
+        ];
+        for (case, module, kind, file) in texts.chain(of_other_modules) {
             let work = WorkMeter::unlimited();
             let beyond = BeyondTheReference(WorkMeter::unlimited());
             limit_the_allocator(
@@ -209,7 +217,7 @@ fn decoding_every_block_costs_work_in_step_with_the_text_and_memory_that_does_no
                     .saturating_add(HELD_WHILE_DECODING)
                     .saturating_add(MEMORY_GIVEN_FOR_THE_READING),
             )?;
-            let handed_on = opened(module, file, &work, &beyond);
+            let handed_on = opened(module, kind, file, &work, &beyond);
             limit_the_allocator(usize::MAX)?;
 
             handed_on.map_err(|error| format!("{case}: {error:?}"))?;

@@ -60,7 +60,6 @@ pub struct EncodedDataInAText<'o> {
     text: Object<'o>,
     held: Vec<u8>,
     held_from: u64,
-    quotes: fn(u8) -> bool,
 }
 
 impl<'o> EncodedDataInAText<'o> {
@@ -70,15 +69,6 @@ impl<'o> EncodedDataInAText<'o> {
             text,
             held: Vec::new(),
             held_from: 0,
-            quotes,
-        }
-    }
-
-    #[must_use]
-    pub fn in_a_shell_archive_too(self) -> Self {
-        Self {
-            quotes: quotes_or_is_of_a_shell_archive,
-            ..self
         }
     }
 
@@ -274,7 +264,6 @@ impl Reading<'_, '_> {
     }
 
     fn line_prefix(&mut self) -> Result<Option<LinePrefix>, InputError> {
-        let quotes = self.text.quotes;
         let mut start = self.at;
         loop {
             let Some(before) = start.checked_sub(self.characters.bytes_each()) else {

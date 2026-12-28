@@ -233,6 +233,11 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
+    pub fn is_kept(&self) -> bool {
+        self.source == Source::Kept
+    }
+
+    #[must_use]
     pub fn bytes_held_to_join_it(&self) -> u64 {
         self.whole.bytes_held_to_join_it()
     }

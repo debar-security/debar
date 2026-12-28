@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use debar_image::FoundBy;
+use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{DecodingEnd, ReadFrom, WhereItLies};
@@ -16,7 +16,7 @@ use crate::limits::Limit;
 use crate::lines_read::Decoded;
 use crate::module::{ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
-use crate::uuencoded_files::first_block::ReadAlready;
+use crate::uuencoded_files::first_block::{LinesOfABlock, lines_of_the_first_block};
 use crate::uuencoded_files::one_byte_a_character::OneByteACharacter;
 use crate::uuencoded_files::prefixed_blocks::{EndedBehindAPrefix, PrefixedBlocks};
 
@@ -41,7 +41,7 @@ pub struct EveryBlock<'o> {
     text: Object<'o>,
     characters: Characters,
     lines: LineReader<'o>,
-    read_already: ReadAlready,
+    read_already: Option<LinesOfABlock>,
     search: BlockSearch,
     prefixed: Option<PrefixedBlocks>,
     a_line_goes_on: bool,
@@ -55,13 +55,17 @@ pub struct EveryBlock<'o> {
 impl<'o> EveryBlock<'o> {
     pub fn of_one_byte_a_character(
         text: &Object<'o>,
-        read_already: ReadAlready,
         context: &ModuleContext,
     ) -> Result<Option<Self>, InputError> {
         let Some(beyond) = context.beyond_the_reference() else {
             return Ok(None);
         };
         let text = text.clone().read_again_and_metered_by(beyond.work());
+        let read_already = if context.current_kind() == ObjectKind::Uuencoded {
+            lines_of_the_first_block(&text)?
+        } else {
+            None
+        };
         let wide = OneByteACharacter::of_a_text_typed(&text, context.current_kind())?;
         let characters = Characters {
             first_at: 0,
@@ -89,12 +93,7 @@ impl<'o> EveryBlock<'o> {
                 bytes_each: 2,
             };
             let text = Object::kept(Rc::new(wide), beyond.work());
-            Self::of(
-                text,
-                written.is_regenerated(),
-                characters,
-                ReadAlready::Nothing,
-            )
+            Self::of(text, written.is_regenerated(), characters, None)
         }))
     }
 
@@ -102,14 +101,10 @@ impl<'o> EveryBlock<'o> {
         text: Object<'o>,
         is_made_again_as_it_is_read: bool,
         characters: Characters,
-        read_already: ReadAlready,
+        read_already: Option<LinesOfABlock>,
     ) -> Self {
-        let from = match read_already {
-            ReadAlready::AWholeBlock { up_to } => up_to,
-            ReadAlready::Nothing | ReadAlready::Lines { .. } => 0,
-        };
         Self {
-            lines: LineReader::new(&text, from, text.length(), Reading::Again),
+            lines: LineReader::new(&text, 0, text.length(), Reading::Again),
             text,
             characters,
             is_made_again_as_it_is_read,
@@ -259,10 +254,10 @@ impl<'o> EveryBlock<'o> {
 
     fn lines_found(&mut self, block: EncodedBlock, characters_before_each: usize) {
         let was_read = self.read_already
-            == ReadAlready::Lines {
+            == Some(LinesOfABlock {
                 from: block.from,
                 to: block.to,
-            };
+            });
         if was_read && !block.has_another_reading {
             return;
         }
