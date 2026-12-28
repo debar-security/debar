@@ -8,6 +8,7 @@
 use std::io::Write as _;
 use std::path::Path;
 
+use acceptance::binhex::BinHexFile;
 use acceptance::uuencoded_text::{each_line_after, in_base64, lines_without_an_end, uuencoded};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
@@ -529,10 +530,9 @@ fn what_a_message_in_a_block_leaves_is_named(
         .replace('&', "&amp;")
         .replace('<', "&lt;");
     let encrypted = b"words\n-----BEGIN PGP MESSAGE-----\n\nhQEMA\n-----END PGP MESSAGE-----\n";
-    let in_binhex = format!(
-        "words\n(This file must be converted with BinHex 4.0)\n\n:{}\n:\n",
-        "$f*TEQKPH#jdCA0d,R0TG!\"6594".repeat(3)
-    );
+    let in_binhex = b"words\n(This file must be converted with BinHex 4.0)\n\n\
+        :69paG7wsTq2y3wTMn!MHSD6X0bxghdElhd!N7PGl4pT--aAtSG8K1CydrR-VfANB\n:\n";
+    let opened = BinHexFile::holding(&words(20), b"").bytes();
     for (held, named) in [
         ([header, &block[..]].concat(), vec![]),
         (
@@ -544,7 +544,8 @@ fn what_a_message_in_a_block_leaves_is_named(
             vec!["uuencoded-file"],
         ),
         (encrypted.to_vec(), vec!["encrypted-mail-part"]),
-        (in_binhex.as_bytes().to_vec(), vec!["binhex-file"]),
+        (in_binhex.to_vec(), vec!["binhex-file"]),
+        (opened, vec![]),
     ] {
         let record = scanned(made, &a_message_known_by_its_header(&held), &[]);
         assert_eq!(named_in(&record), named, "{requirement}: {record}");
@@ -657,6 +658,12 @@ fn a_block_in_a_mail_messages_text_is_scanned_once() {
     let block = uuencoded("a", &innermost);
     for held in [
         [&b"<html><body>\n"[..], &block, b"</body></html>\n"].concat(),
+        [
+            &b"words\n"[..],
+            &block,
+            b"words <html><body>x</body></html>\n",
+        ]
+        .concat(),
         [&b"\0\x01\x02\x80\xff\n".repeat(3)[..], &block].concat(),
     ] {
         let text = [&b"words\n"[..], &uuencoded("a", &held)].concat();
