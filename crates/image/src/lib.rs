@@ -104,8 +104,8 @@ pub use names::NameId;
 pub use object_kind::ObjectKind;
 pub use object_kinds::{
     EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts, KindDescription, KindView,
-    KindsMalformed, KindsNotBuilt, ObjectKinds, OffsetAction, OffsetsRecorded, OwnBytes,
-    RecognitionRank, TextNormalisation, TypingRules, WideTextRetry,
+    KindsMalformed, KindsNotBuilt, NormalisedTextTrusted, ObjectKinds, OffsetAction,
+    OffsetsRecorded, OwnBytes, RecognitionRank, TextNormalisation, TypingRules, WideTextRetry,
 };
 pub use pattern_group::{
     AnchorTables, AnchoredProgram, GroupMalformed, LongAnchorFilter, LongAnchorTable, PatternGroup,
@@ -116,7 +116,7 @@ pub use pattern_group::{
 pub use pattern_program::{
     AnchorBytes, AnchorCase, AnchorNeighbours, ArmedAnchor, ContextView, Displacement,
     LONG_ANCHOR_LENGTH, MOST_NEIGHBOURS, MaskedRun, PatternNotCompiled, ProgramAnchor,
-    ProgramHeader, ProgramMalformed, ProgramView, Runs, SHORT_ANCHOR_LENGTH, StepView,
+    ProgramHeader, ProgramMalformed, ProgramView, Runs, SHORT_ANCHOR_LENGTH, StepView, Steps,
     ascii_lowercase, set_in_sequence_contains,
 };
 pub use plug_in_subsignatures::{

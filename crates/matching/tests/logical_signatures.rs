@@ -275,6 +275,7 @@ fn image_of(signatures: &[Signature], category: Category) -> Vec<u8> {
             .iter()
             .map(|subsignature| {
                 ModelSubsignature::Content(ContentSubsignature {
+                    in_either_case: false,
                     placement: Placement::Anywhere,
                     patterns: vec![subsignature.pattern()],
                 })
@@ -649,6 +650,7 @@ fn a_subsignature_in_parts_counts_every_completed_occurrence() {
         after: None,
     };
     let subsignatures = [ModelSubsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![pattern],
     })];
