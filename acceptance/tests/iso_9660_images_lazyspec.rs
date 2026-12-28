@@ -482,6 +482,45 @@ fn each_session_of_an_iso_9660_image_is_read_and_no_file_is_scanned_twice() {
     );
 }
 
+fn starting_with_the_descriptors_of_its_disk(partition: &[u8], root_stands: bool) -> Vec<u8> {
+    const DESCRIPTORS_AT: usize = 16 * SECTOR_BYTES;
+    const ROOT_RECORD_AT: usize = 156;
+    const PATH_TABLES: std::ops::Range<usize> = 132..156;
+    let little_endian = |bytes: &[u8]| {
+        let field = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+        usize::try_from(field).unwrap()
+    };
+    let place_at = |record: &mut [u8], block: usize| {
+        let block = u32::try_from(block).unwrap();
+        record[2..6].copy_from_slice(&block.to_le_bytes());
+        record[6..10].copy_from_slice(&block.to_be_bytes());
+    };
+    let mut descriptors = partition[DESCRIPTORS_AT..DESCRIPTORS_AT + 2 * SECTOR_BYTES].to_vec();
+    let root_at = little_endian(&descriptors[ROOT_RECORD_AT + 2..]) * SECTOR_BYTES;
+    let mut root = partition[root_at..root_at + SECTOR_BYTES].to_vec();
+    let place_of_the_root = partition.len() / SECTOR_BYTES + 16;
+    let mut at = 0;
+    while root[at] != 0 {
+        let length = usize::from(root[at]);
+        let names_a_directory_itself = root[at + 33] <= 1;
+        let place = if names_a_directory_itself {
+            place_of_the_root
+        } else {
+            little_endian(&root[at + 2..]) + 16
+        };
+        place_at(&mut root[at..], place);
+        at += length;
+    }
+    if !root_stands {
+        root.fill(0);
+    }
+    place_at(&mut descriptors[ROOT_RECORD_AT..], place_of_the_root);
+    descriptors[PATH_TABLES].fill(0);
+    let mut both = [partition, &root].concat();
+    both[..descriptors.len()].copy_from_slice(&descriptors);
+    both
+}
+
 #[test]
 fn what_nothing_in_an_iso_9660_image_leads_to_is_named() {
     const REQUIREMENT: &str = "What Nothing In An ISO 9660 Image Leads To Is Named";
@@ -539,6 +578,10 @@ fn what_nothing_in_an_iso_9660_image_leads_to_is_named() {
     let old_bytes = text_holding(b"nothing", "bytes around the image", 90);
     let inside = [&old_bytes[..], &disc, &old_bytes].concat();
     assert_eq!(found_in(&inside), nothing, "{REQUIREMENT}");
+    let of_a_disk = starting_with_the_descriptors_of_its_disk(&disc, true);
+    assert_eq!(found_in(&of_a_disk), nothing, "{REQUIREMENT}");
+    let with_a_lost_root = starting_with_the_descriptors_of_its_disk(&disc, false);
+    assert_eq!(found_in(&with_a_lost_root), named, "{REQUIREMENT}");
 
     let kept = [&b"FIRSTBODY"[..], &[b'k'; 91]].concat();
     let record_at = disc

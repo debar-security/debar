@@ -222,12 +222,7 @@ impl VolumeListing {
         used: StructuresUsed,
         object: &Object<'_>,
     ) -> Result<Self, InputError> {
-        let volume = Volume {
-            starts_at: 0,
-            sector_bytes: SECTOR_DATA_BYTES,
-            block_bytes: 2048,
-            object_length: object.length(),
-        };
+        let volume = Volume::of_the_whole_object_in_sectors_of_data(object);
         let marks = MarksOfTheStandard::in_the_first_structures_of(object)?;
         let mut listing = Self::with_no_steps(volume, files, memory, used);
         listing.udf = UdfBeside::NotLookedFor {

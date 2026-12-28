@@ -44,6 +44,7 @@ impl Stretch {
     fn volume(&self, object: &Object<'_>) -> Volume {
         Volume {
             starts_at: u64::from(self.sectors.starts_at),
+            sectors_before_the_object: 0,
             sector_bytes: u64::from(self.sectors.sector_bytes),
             block_bytes: BYTES_OF_A_BLOCK_AS_LONG_AS_A_SECTOR,
             object_length: object.length(),
@@ -115,9 +116,13 @@ impl LeftBesideStructures {
             )
         };
         let as_u32 = |value: u64| u32::try_from(value).unwrap_or(u32::MAX);
+        let before_the_object = volume
+            .sectors_before_the_object
+            .saturating_mul(SECTOR_DATA_BYTES);
         let stretch = Stretch {
             address: address
                 .saturating_add(ahead)
+                .saturating_sub(before_the_object)
                 .saturating_add(u64::try_from(from).unwrap_or(u64::MAX)),
             sectors: SectorsRead {
                 starts_at: as_u32(starts_at),
@@ -338,6 +343,7 @@ mod tests {
     fn a_volume(starts_at: u64, sector_bytes: u64) -> Volume {
         Volume {
             starts_at,
+            sectors_before_the_object: 0,
             sector_bytes,
             block_bytes: 2_048,
             object_length: 20_000,

@@ -50,7 +50,10 @@ impl DescriptorsRead {
     }
 
     pub fn system_area(&self, object: &Object<'_>) -> Result<Option<Strided>, InputError> {
-        let first = self.from_sector.saturating_sub(SYSTEM_AREA_SECTORS);
+        let first = self
+            .from_sector
+            .saturating_sub(SYSTEM_AREA_SECTORS)
+            .max(self.volume.sectors_before_the_object);
         let mut filled: Option<(u64, u64)> = None;
         for sector in first..self.from_sector {
             let Some(bytes) = Descriptor::read(object, &self.volume, sector)? else {
@@ -125,7 +128,10 @@ impl DescriptorsRead {
         let first = files
             .end_of_the_last_starting_before(tag_at)
             .and_then(|end| end.checked_sub(self.volume.starts_at))
-            .map(|end| end.div_ceil(self.volume.sector_bytes.max(1)));
+            .map(|end| {
+                end.div_ceil(self.volume.sector_bytes.max(1))
+                    .saturating_add(self.volume.sectors_before_the_object)
+            });
         let Some(first) = first.filter(|first| *first < tag && tag.saturating_sub(*first) <= most)
         else {
             return Ok(None);

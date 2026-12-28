@@ -32,6 +32,7 @@ const PATH_TABLE_SIZE_AT: usize = 132;
 const FIELDS_THAT_AGREE_IN_A_DESCRIPTOR: usize = 3;
 const MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE: u64 = 15;
 const BOOT_RECORD: u8 = 0;
+const PRIMARY: u8 = 1;
 const TERMINATOR: u8 = 0xff;
 const LAST_SECTOR_A_PARTITION_MAY_BE_DESCRIBED_IN: u64 = 100;
 const SECTORS_A_SYSTEM_LOOKS_IN: std::ops::RangeInclusive<u64> = 16..=100;
@@ -480,7 +481,65 @@ impl Place<'_, '_> {
         for first_at in self.descriptors_behind_the_first_ones()? {
             self.add_another_place(&mut placed, Some(first_at), RootEvidence::StatesItsPlace)?;
         }
+        let read_last = self.volumes_that_start_before_the_object()?;
+        placed.other_places.splice(0..0, read_last);
         Ok(Placement::At(placed))
+    }
+
+    fn volumes_that_start_before_the_object(&self) -> Result<Vec<Placed>, InputError> {
+        let mut found = Vec::new();
+        if self.sector_bytes != SECTOR_DATA_BYTES || !self.mark_at.is_multiple_of(SECTOR_DATA_BYTES)
+        {
+            return Ok(found);
+        }
+        let whole = Volume::of_the_whole_object_in_sectors_of_data(self.object);
+        let mut set_starts_in = None;
+        for sector in 0..SYSTEM_AREA_SECTORS {
+            let Some(descriptor) = Descriptor::read(self.object, &whole, sector)?
+                .filter(Descriptor::is_of_the_standard)
+            else {
+                set_starts_in = None;
+                continue;
+            };
+            let first = *set_starts_in.get_or_insert(sector);
+            if descriptor.kind() != PRIMARY {
+                continue;
+            }
+            let root = root_record_of(&descriptor.0);
+            let of_the_set = Place {
+                object: self.object,
+                mark_at: whole.sector_at(sector),
+                sector_bytes: SECTOR_DATA_BYTES,
+                block_sizes: block_sizes_to_try(&descriptor.0),
+                root: &root,
+            };
+            let sectors_before = SYSTEM_AREA_SECTORS.saturating_sub(first);
+            let placed = of_the_set.volume_that_starts_before_the_object(sectors_before)?;
+            let is_read_already = |placed: &Placed| {
+                found
+                    .last()
+                    .is_some_and(|last: &Placed| last.volume == placed.volume)
+            };
+            found.extend(placed.filter(|placed| !is_read_already(placed)));
+        }
+        Ok(found)
+    }
+
+    fn volume_that_starts_before_the_object(
+        &self,
+        sectors: u64,
+    ) -> Result<Option<Placed>, InputError> {
+        for block_bytes in self.block_sizes.iter().copied() {
+            let volume = Volume {
+                sectors_before_the_object: sectors,
+                block_bytes,
+                ..Volume::of_the_whole_object_in_sectors_of_data(self.object)
+            };
+            if self.evidence_of_a_root_in(&volume)? == Some(RootEvidence::StatesItsPlace) {
+                return Ok(Some(Placed::alone(volume)));
+            }
+        }
+        Ok(None)
     }
 
     fn add_another_place(
@@ -492,7 +551,10 @@ impl Place<'_, '_> {
         let is_known = |starts_at: u64| {
             std::iter::once(&*placed)
                 .chain(&placed.other_places)
-                .any(|known| known.volume.starts_at == starts_at)
+                .any(|known| {
+                    known.volume.starts_at == starts_at
+                        && known.volume.sectors_before_the_object == 0
+                })
         };
         let starts_at = first_descriptor_at
             .and_then(|at| at.checked_sub(self.sector_bytes.checked_mul(SYSTEM_AREA_SECTORS)?));
@@ -554,6 +616,7 @@ impl Place<'_, '_> {
     fn descriptors_behind_the_first_ones(&self) -> Result<Vec<u64>, InputError> {
         let whole = Volume {
             starts_at: 0,
+            sectors_before_the_object: 0,
             sector_bytes: self.sector_bytes,
             block_bytes: BYTES_OF_A_BLOCK_AS_LONG_AS_A_SECTOR,
             object_length: self.object.length(),
@@ -601,11 +664,8 @@ pub fn a_volume_of_its_own_starts_at(
         block_sizes: vec![volume.block_bytes],
         root: &root,
     };
-    let of_its_own = Volume {
-        starts_at: volume.sector_at(sector.saturating_sub(first_descriptor)),
-        ..*volume
-    };
-    Ok(of_its_own.starts_at != volume.starts_at
+    let of_its_own = volume.from_its_sector(sector.saturating_sub(first_descriptor));
+    Ok(of_its_own != *volume
         && place.evidence_of_a_root_in(&of_its_own)? == Some(RootEvidence::StatesItsPlace)
         && !place.a_root_is_its_own_parent_in(volume)?)
 }

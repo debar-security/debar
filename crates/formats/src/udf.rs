@@ -15,7 +15,7 @@ pub mod volume_descriptors;
 pub mod volume_listing;
 
 use debar_image::ObjectKind;
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::InputError;
 
 use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
@@ -23,7 +23,7 @@ use crate::formats::Format;
 use crate::held_bytes::BoundedMemory;
 use crate::iso_9660::files_listed::FilesListed;
 use crate::iso_9660::structures_used::StructuresUsed;
-use crate::iso_9660::volume::{SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume};
+use crate::iso_9660::volume::{SYSTEM_AREA_SECTORS, Volume};
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
 use crate::udf::files_of_an_image::FilesOfAUdfImage;
@@ -86,12 +86,7 @@ fn listing_of(
     if !is_the_first_mark_of_an_image(object) {
         return Ok(None);
     }
-    let volume = Volume {
-        starts_at: 0,
-        sector_bytes: SECTOR_DATA_BYTES,
-        block_bytes: 2048,
-        object_length: object.length(),
-    };
+    let volume = Volume::of_the_whole_object_in_sectors_of_data(object);
     let mut listing = UdfListing::of(
         volume,
         SYSTEM_AREA_SECTORS,

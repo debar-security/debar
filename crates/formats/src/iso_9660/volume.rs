@@ -11,6 +11,7 @@ pub const BYTES_OF_A_BLOCK_AS_LONG_AS_A_SECTOR: u32 = 2048;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Volume {
     pub starts_at: u64,
+    pub sectors_before_the_object: u64,
     pub sector_bytes: u64,
     pub block_bytes: u32,
     pub object_length: u64,
@@ -26,10 +27,33 @@ impl Volume {
         Some(Self {
             starts_at: first_descriptor_at
                 .checked_sub(sector_bytes.checked_mul(SYSTEM_AREA_SECTORS)?)?,
+            sectors_before_the_object: 0,
             sector_bytes,
             block_bytes,
             object_length: object.length(),
         })
+    }
+
+    pub fn of_the_whole_object_in_sectors_of_data(object: &Object<'_>) -> Self {
+        Self {
+            starts_at: 0,
+            sectors_before_the_object: 0,
+            sector_bytes: SECTOR_DATA_BYTES,
+            block_bytes: BYTES_OF_A_BLOCK_AS_LONG_AS_A_SECTOR,
+            object_length: object.length(),
+        }
+    }
+
+    pub const fn from_its_sector(self, first: u64) -> Self {
+        Self {
+            starts_at: self.starts_at.saturating_add(
+                first
+                    .saturating_sub(self.sectors_before_the_object)
+                    .saturating_mul(self.sector_bytes),
+            ),
+            sectors_before_the_object: self.sectors_before_the_object.saturating_sub(first),
+            ..self
+        }
     }
 
     pub fn in_sectors_and_in_blocks(self) -> impl Iterator<Item = Self> {
@@ -41,8 +65,12 @@ impl Volume {
     }
 
     pub const fn sector_at(&self, sector: u64) -> u64 {
-        self.starts_at
-            .saturating_add(sector.saturating_mul(self.sector_bytes))
+        match sector.checked_sub(self.sectors_before_the_object) {
+            Some(sector) => self
+                .starts_at
+                .saturating_add(sector.saturating_mul(self.sector_bytes)),
+            None => u64::MAX,
+        }
     }
 
     pub fn address_of(&self, block: u64) -> u64 {
@@ -60,6 +88,7 @@ impl Volume {
         let sector = from_the_start.checked_div(self.sector_bytes)?;
         (into_the_sector < SECTOR_DATA_BYTES).then(|| {
             sector
+                .saturating_add(self.sectors_before_the_object)
                 .saturating_mul(SECTOR_DATA_BYTES)
                 .saturating_add(into_the_sector)
         })
@@ -71,13 +100,17 @@ impl Volume {
 
     pub fn addresses_in_the_object(&self) -> u64 {
         let length = self.object_length.saturating_sub(self.starts_at);
+        let before = self
+            .sectors_before_the_object
+            .saturating_mul(SECTOR_DATA_BYTES);
         if self.sector_bytes == SECTOR_DATA_BYTES {
-            return length;
+            return length.saturating_add(before);
         }
         length
             .checked_div(self.sector_bytes)
             .unwrap_or(0)
             .saturating_mul(SECTOR_DATA_BYTES)
+            .saturating_add(before)
     }
 
     pub fn holds(&self, address: u64) -> bool {
@@ -155,7 +188,8 @@ impl Volume {
         let sectors = self
             .object_length
             .saturating_sub(self.starts_at)
-            .checked_div(self.sector_bytes)?;
+            .checked_div(self.sector_bytes)?
+            .saturating_add(self.sectors_before_the_object);
         if block > sectors.saturating_mul(blocks_in_a_sector) {
             return None;
         }

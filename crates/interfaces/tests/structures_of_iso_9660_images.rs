@@ -293,6 +293,84 @@ fn a_volume_of_a_partition_behind_the_terminator_is_read_for_its_own_mark() {
     is_named_as_damaged(&lost, &["first"]);
 }
 
+const PARTITION_AT: usize = 16;
+
+fn partition_of_a_disk_described_twice(on_the_disk: &[Vec<u8>], in_it: &[Vec<u8>]) -> Disc {
+    let root_of_the_partition = 60;
+    let disk = Disc::of(on_the_disk)
+        .with(
+            root_of_the_partition,
+            &listing_of_a_root(root_of_the_partition - PARTITION_AT, in_it),
+        )
+        .described_at(
+            DESCRIPTORS + PARTITION_AT,
+            &[
+                descriptor(PRIMARY, b"", root_of_the_partition - PARTITION_AT),
+                terminator(),
+            ],
+        );
+    let moved = 36;
+    let on_the_disk = listing_of_a_root(moved, on_the_disk);
+    let described_in_the_partition = disk.with(ROOT, &[0; SECTOR]).with(moved, &on_the_disk);
+    let described = described_in_the_partition.described_at(
+        DESCRIPTORS,
+        &[descriptor(PRIMARY, b"", moved), terminator()],
+    );
+    Disc(described.0[PARTITION_AT * SECTOR..].to_vec())
+}
+
+fn first_as_the_partition_lists_it() -> Vec<u8> {
+    file("FIRST.TXT;1", FIRST - PARTITION_AT, 60)
+}
+
+#[test]
+fn a_partition_that_starts_with_the_descriptors_of_its_disk_is_read_as_the_disk_lists_it_too() {
+    let of_the_same_file =
+        partition_of_a_disk_described_twice(&[first()], &[first_as_the_partition_lists_it()])
+            .with(SECOND - PARTITION_AT, &[0; SECTOR]);
+    let found = of_the_same_file.scanned();
+    assert_eq!(found.left(), Vec::<String>::new());
+    let copies = found.handed_on.iter();
+    assert_eq!(
+        copies.filter(|part| part.contents == text("first")).count(),
+        1
+    );
+
+    let of_another_file =
+        partition_of_a_disk_described_twice(&[second()], &[first_as_the_partition_lists_it()]);
+    let found = of_another_file.scanned();
+    assert!(holds(&found, "first") && holds(&found, "second"));
+    assert_eq!(found.left(), Vec::<String>::new());
+}
+
+#[test]
+fn a_file_a_disk_keeps_before_a_partition_is_named_in_the_partition() {
+    let before = file("BEFORE.TXT;1", 3, 60);
+    let partition = partition_of_a_disk_described_twice(
+        &[first(), before],
+        &[first_as_the_partition_lists_it()],
+    )
+    .with(SECOND - PARTITION_AT, &[0; SECTOR]);
+
+    let found = partition.scanned();
+
+    assert!(holds(&found, "first"));
+    assert_eq!(found.left(), [NAMED]);
+}
+
+#[test]
+fn descriptors_before_a_volume_that_lead_to_no_root_are_named() {
+    let partition =
+        partition_of_a_disk_described_twice(&[first()], &[first_as_the_partition_lists_it()])
+            .with(SECOND - PARTITION_AT, &[0; SECTOR])
+            .described_at(0, &[descriptor(PRIMARY, b"", 50), terminator()]);
+
+    let found = partition.scanned();
+
+    assert!(holds(&found, "first"));
+    assert_ne!(found.left(), Vec::<String>::new());
+}
+
 #[test]
 fn a_later_session_of_a_partition_is_read_from_where_the_partition_starts() {
     let (partition_at, session_at) = (4, 48);

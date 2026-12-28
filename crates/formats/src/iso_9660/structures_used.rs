@@ -440,6 +440,7 @@ mod tests {
 
     const VOLUME: Volume = Volume {
         starts_at: 0,
+        sectors_before_the_object: 0,
         sector_bytes: 2_352,
         block_bytes: 2_048,
         object_length: 100_000,

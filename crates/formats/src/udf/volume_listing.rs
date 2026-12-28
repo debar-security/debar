@@ -945,6 +945,7 @@ mod tests {
         let object = Object::held(vec![0; 40 * SECTOR_BYTES], WorkMeter::unlimited());
         let volume = Volume {
             starts_at: 0,
+            sectors_before_the_object: 0,
             sector_bytes: 2_048,
             block_bytes: 2_048,
             object_length: 40 * 2_048,
@@ -986,6 +987,7 @@ mod tests {
         let object = Object::held(vec![1; 40 * SECTOR_BYTES], WorkMeter::unlimited());
         let volume = Volume {
             starts_at: 0,
+            sectors_before_the_object: 0,
             sector_bytes: 2_048,
             block_bytes: 2_048,
             object_length: 40 * 2_048,
