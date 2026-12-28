@@ -713,12 +713,9 @@ fn page_made_again<'o>(
     refused: ModuleError,
     each_chunk: impl FnMut(&PageInChunks<'o>),
 ) -> Result<Rc<PageMadeAgain<'o>>, ModuleError> {
-    let Some(memory) = context.places_kept_where_extra_content_did_not_fit(&refused) else {
-        return Err(refused);
-    };
-    PageMadeAgain::of(page, reading, &memory, each_chunk)?
-        .map(Rc::new)
-        .ok_or(refused)
+    context.made_again_where_extra_content_did_not_fit(refused, |memory| {
+        Ok(PageMadeAgain::of(page, reading, memory, each_chunk)?.map(Rc::new))
+    })
 }
 
 #[derive(Default)]
@@ -904,12 +901,8 @@ impl<'o> ScriptsLeft<'o> {
                 Err(refused) => {
                     let refused = ModuleError::Store(refused);
                     released_unfinished(production);
-                    if context
-                        .places_kept_where_extra_content_did_not_fit(&refused)
-                        .is_none()
-                    {
-                        return Err(refused);
-                    }
+                    context
+                        .made_again_where_extra_content_did_not_fit(refused, |_| Ok(Some(())))?;
                 }
             }
         }

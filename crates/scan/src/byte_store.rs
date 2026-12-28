@@ -459,8 +459,13 @@ impl Stack {
         }
         match self.when_full {
             WhenMemoryIsFull::Spill(_) => self.spill_chunk(index),
-            WhenMemoryIsFull::Refuse(limit) => Err(StoreError::Refused(limit)),
+            WhenMemoryIsFull::Refuse(limit) => Err(self.refused_room(limit)),
         }
+    }
+
+    fn refused_room(&self, limit: Limit) -> StoreError {
+        self.held.refuses_room();
+        StoreError::Refused(limit)
     }
 
     fn spill_chunk(&mut self, index: usize) -> Result<(), StoreError> {
@@ -552,7 +557,7 @@ impl Stack {
 
     fn room_charged_for_a_chunk(&mut self) -> Result<ChargedRoom, StoreError> {
         if !self.room_to_hold_a_chunk() {
-            return Err(StoreError::Refused(self.limit_when_full()));
+            return Err(self.refused_room(self.limit_when_full()));
         }
         self.chunks_held = self.chunks_held.saturating_add(1);
         Ok(ChargedRoom::charged_to(&self.held, CHUNK_LENGTH))

@@ -164,6 +164,24 @@ pub enum Reached {
     DecliningTrust(Limit),
 }
 
+impl Reached {
+    pub(crate) fn told_of(self, named: Limit, instead: Limit) -> Self {
+        let told = |limit| if limit == named { instead } else { limit };
+        match self {
+            Self::Alerting(limit) => Self::Alerting(told(limit)),
+            Self::Silently(limit) => Self::Silently(told(limit)),
+            Self::InTheLinesAt { limit, place } => Self::InTheLinesAt {
+                limit: told(limit),
+                place,
+            },
+            Self::CuttingShort(limit) => Self::CuttingShort(told(limit)),
+            Self::BeyondTheReference(limit) => Self::BeyondTheReference(told(limit)),
+            Self::ByTheReferenceAlone(limit) => Self::ByTheReferenceAlone(limit),
+            Self::DecliningTrust(limit) => Self::DecliningTrust(limit),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Room {
     pub scan_time_spent: bool,

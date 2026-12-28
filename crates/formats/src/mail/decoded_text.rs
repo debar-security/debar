@@ -70,7 +70,7 @@ impl DecodedLast {
             .iter()
             .any(|stretch| stretch.room_of_a_whole_text.is_some());
         (length <= share && no_other_is_whole)
-            .then(|| self.memory.room_for(length))
+            .then(|| self.memory.to_read_faster().room_for(length))
             .flatten()
     }
 

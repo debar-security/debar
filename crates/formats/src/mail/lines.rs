@@ -79,7 +79,7 @@ impl<'o> LineReader<'o> {
 
     pub fn reading_ahead_within(self, memory: &BoundedMemory) -> Self {
         Self {
-            room_ahead: Some(memory.growing_room()),
+            room_ahead: Some(memory.to_read_faster().growing_room()),
             ..self
         }
     }

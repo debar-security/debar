@@ -640,6 +640,7 @@ impl<'o> Entries<'o> {
             Some(CommentDecoded::FailingItsCheck(text, extent, reading, whole)) => {
                 self.not_scanned_where_found(NotScanned::Damaged, walked_by, context);
                 if !failing_its_check_is_scanned(comment, context) {
+                    whole.is_left_out_whatever_room_it_has(context);
                     return Ok(None);
                 }
                 CommentRead {
@@ -782,6 +783,7 @@ impl<'o> Entries<'o> {
             }
         };
         if decoded.limits.contains(&Limit::UndecodedCompression) {
+            decoded.whole.is_left_out_whatever_room_it_has(context);
             return Ok(CommentDecoded::NotDecoded(vec![
                 Limit::UndecodedCompression,
             ]));

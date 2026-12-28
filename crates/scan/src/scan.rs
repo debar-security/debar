@@ -1308,6 +1308,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    fn name_the_memory_refused_to_extra_content(&mut self) {
+        if self.held_beyond_the_reference.take_any_refusal_unanswered() {
+            self.record_the_limit_of(Limit::ExtraSize, FoundBy::DebarAlone);
+        }
+    }
+
     fn name_the_work_refused_to_extra_content(&mut self) {
         if !self.extra_work.refused_some_work() {
             return;
@@ -3490,6 +3496,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
             };
         }
+        self.name_the_memory_refused_to_extra_content();
         Ok(flow)
     }
 
@@ -7374,6 +7381,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn finish_layer(&mut self) {
+        self.name_the_memory_refused_to_extra_content();
         if self.ledger.asked_to_stop() || self.extra_work.refused_some_work() {
             self.layers.mark_each_from_the_current_up_not_to_be_cached();
         }

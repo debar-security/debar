@@ -60,7 +60,7 @@ impl<P> Places<P> {
         Self {
             noted: Vec::new(),
             apart_for_each_byte_held: BYTES_BETWEEN_PLACES_FOR_EACH_BYTE_A_PLACE_HOLDS,
-            room: memory.growing_room(),
+            room: memory.to_read_faster().growing_room(),
             most_bytes_held: memory
                 .most()
                 .map(|most| most / SHARE_OF_THE_ROOM_PLACES_KEEP_TO),

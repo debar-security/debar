@@ -34,6 +34,7 @@ const FILE_TYPES: &str = "\
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 0:0:504152544954494f4e:PARTITION:CL_TYPE_ANY:CL_TYPE_PART_ANY
+0:0:46726f6d3a20:MAIL:CL_TYPE_ANY:CL_TYPE_MAIL
 ";
 const MEMBER: &str = "Test.Member.UNOFFICIAL";
 const INNER: &str = "Test.Inner.UNOFFICIAL";
@@ -225,6 +226,42 @@ fn an_extra_size_over_a_gibibyte_is_refused(
     assert_eq!(record["verdict"], "detected", "{requirement}: {record}");
 }
 
+fn a_mail_is_scanned_whole_or_names_the_memory_extra_content_lacked(
+    directory: &Path,
+    compiled: &CompiledImage,
+    text: &[u8],
+    requirement: &str,
+) {
+    let headers = b"From: a@example.org\nTo: b@example.org\nSubject: a file\nMIME-Version: 1.0\n\n";
+    let mail = [headers.as_slice(), text].concat();
+    let carrier = self_extractor(&rar_archive(
+        Format::Rar5,
+        &[Entry::file("mail.eml", &mail)],
+    ));
+    let scanned_within = |bytes: u64| {
+        let setting = format!("--memory.extra-content={bytes}B");
+        debar_scan(directory, &compiled.image, &carrier, &[&setting])
+    };
+    assert_eq!(
+        scanned_within(0).limits_named,
+        ["extra-content"],
+        "{requirement}"
+    );
+    let with_room = scanned_within(1 << 20);
+    assert_eq!(with_room.detections, [INNER], "{requirement}");
+    assert!(with_room.limits_named.is_empty(), "{requirement}");
+    for bytes in (0..=1_000).step_by(50) {
+        let scanned = scanned_within(bytes);
+        assert!(
+            (scanned.detections == [INNER] && scanned.limits_named.is_empty())
+                || scanned.limits_named == ["extra-content"],
+            "{requirement} {bytes}: {} {:?}",
+            scanned.verdict,
+            scanned.limits_named
+        );
+    }
+}
+
 fn a_walk_past_the_reference_out_of_time_leaves_the_next_member_scanned(
     directory: &Path,
     compiled: &CompiledImage,
@@ -376,6 +413,12 @@ fn limits_extra_content_objects_memory_extra_content_and_limits_extra_content_wo
         &[Entry::file("inside.gz", &encoder.finish().unwrap())],
     ));
     an_extra_size_over_a_gibibyte_is_refused(&directory, &compiled.image, &carrier, REQUIREMENT);
+    a_mail_is_scanned_whole_or_names_the_memory_extra_content_lacked(
+        &directory,
+        &compiled,
+        &file,
+        REQUIREMENT,
+    );
     a_trusted_file_with_more_extra_content_than_the_count_is_clean(REQUIREMENT);
     let decompressed = debar_scan(&directory, &compiled.image, &carrying_a_gzip_file, &[]);
     assert_eq!(decompressed.verdict, "detected", "{REQUIREMENT}");

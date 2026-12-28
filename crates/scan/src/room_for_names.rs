@@ -9,7 +9,7 @@ impl RoomForNames {
     pub(crate) fn within(accounts: &Accounts, extra_content: &BoundedMemory) -> Self {
         Self {
             of_the_accounts: accounts.memory().growing_room(),
-            of_extra_content: extra_content.growing_room(),
+            of_extra_content: extra_content.to_read_faster().growing_room(),
         }
     }
 

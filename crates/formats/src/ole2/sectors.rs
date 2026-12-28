@@ -126,8 +126,8 @@ impl<'o> Sectors<'o> {
             chains: RefCell::new(Chains::default()),
             difat: RefCell::new(Chain::default()),
             mini_stream_start: Cell::new(None),
-            remembered: RefCell::new(memory.growing_room()),
-            chains_held: RefCell::new(memory.growing_room()),
+            remembered: RefCell::new(memory.to_read_faster().growing_room()),
+            chains_held: RefCell::new(memory.to_read_faster().growing_room()),
             memory: memory.clone(),
             reading_refused: Cell::new(false),
             tables_kept: TablesKept::WhileTheDocumentIsRead,
@@ -236,10 +236,13 @@ impl<'o> Sectors<'o> {
     }
 
     pub fn required<T>(&self, mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
-        let held = attempt().or_else(|| {
-            self.forget_what_is_remembered();
-            attempt()
-        });
+        let held = self
+            .memory
+            .tried_before_another_way(&mut attempt)
+            .or_else(|| {
+                self.forget_what_is_remembered();
+                attempt()
+            });
         if held.is_none() {
             self.reading_refused.set(true);
         }
@@ -275,7 +278,7 @@ impl<'o> Sectors<'o> {
         };
         fat.clear();
         tables.clear();
-        *remembered = self.memory.growing_room();
+        *remembered = self.memory.to_read_faster().growing_room();
     }
 
     fn forget_the_chains(&self) {
@@ -288,7 +291,7 @@ impl<'o> Sectors<'o> {
         };
         *chains = Chains::default();
         *difat = Chain::default();
-        *held = self.memory.growing_room();
+        *held = self.memory.to_read_faster().growing_room();
     }
 
     pub fn take_reading_refused(&self) -> bool {

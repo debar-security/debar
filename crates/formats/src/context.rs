@@ -1019,7 +1019,7 @@ impl<'s> ModuleContext<'s> {
             self.rooms_for_the_lines = [self.reading_beyond_the_reference(), kept_in_the_accounts]
                 .into_iter()
                 .flatten()
-                .map(|memory| Rc::new(RefCell::new(memory.growing_room())))
+                .map(|memory| Rc::new(RefCell::new(memory.to_read_faster().growing_room())))
                 .collect();
         }
         let bytes = u64::try_from(size_of::<Entry>())
@@ -1261,17 +1261,26 @@ impl<'s> ModuleContext<'s> {
         &self.regenerated_reading
     }
 
-    pub(crate) fn places_kept_where_extra_content_did_not_fit(
+    pub(crate) fn made_again_where_extra_content_did_not_fit<T>(
         &self,
-        refused: &ModuleError,
-    ) -> Option<BoundedMemory> {
-        match (self.content_being_scanned(), refused) {
+        refused: ModuleError,
+        made_from_places_kept_in: impl FnOnce(&BoundedMemory) -> Result<Option<T>, ModuleError>,
+    ) -> Result<T, ModuleError> {
+        let memory = match (self.content_being_scanned(), &refused) {
             (
                 ContentBeingScanned::Extra,
                 ModuleError::Store(StoreError::Refused(Limit::ExtraSize)),
-            ) => self.reading_beyond_the_reference.clone(),
+            ) => self.reading_beyond_the_reference.as_ref(),
             _ => None,
-        }
+        };
+        let Some(memory) = memory else {
+            return Err(refused);
+        };
+        let Some(made) = made_from_places_kept_in(memory)? else {
+            return Err(refused);
+        };
+        memory.a_refusal_is_answered();
+        Ok(made)
     }
 
     pub fn regenerated_reading_charged(
@@ -1375,8 +1384,24 @@ impl<'s> ModuleContext<'s> {
         }
     }
 
+    fn name_the_memory_that_refused(&mut self) {
+        let Some(of_extra_content) = self.reading_beyond_the_reference().cloned() else {
+            return;
+        };
+        let of_extra_content = of_extra_content.counts();
+        if of_extra_content.refused_ever() && !self.regenerated_reading.counts().refused_ever() {
+            for reached in std::mem::take(&mut self.refusals) {
+                self.record(reached.told_of(Limit::RegeneratedReadingMemory, Limit::ExtraSize));
+            }
+        }
+        if of_extra_content.take_any_refusal_unanswered() && !self.has_recorded(Limit::ExtraSize) {
+            self.reached_beyond_the_reference(Limit::ExtraSize);
+        }
+    }
+
     #[must_use]
-    pub fn into_refusals(self) -> Vec<Reached> {
+    pub fn into_refusals(mut self) -> Vec<Reached> {
+        self.name_the_memory_that_refused();
         let damaged = self
             .damaged_in_the_lines_at
             .into_iter()

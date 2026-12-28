@@ -23,6 +23,7 @@ What Debar scans beyond what the signature format's reference scanner scans, and
 - An extra object whose bytes are not read straight from the scanned file, such as a member decompressed from an archive, and that does not fit `memory.extra-content` is not scanned, and `extra-content` is named.
 - Extra content left when `limits.extra-content-work` is spent is not scanned, and `extra-content-work` is named.
 - What a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is held in memory, never spilled, within `memory.extra-content`; what does not fit is not scanned, `extra-content` is named and the scan is not wholly scanned.
+- What finds and reads extra content, such as the boundaries of a mail message or the objects of a PDF document, is held within `memory.extra-content` too. At any value of it, whatever is left out for want of that room names `extra-content`; room that only makes reading faster is done without, and names nothing.
 - `memory.extra-content` takes no `unbounded`, and a value over 1 GiB is refused, since extra content is held in memory.
 - A file whose hash is listed as a false positive is `clean`, however much extra content they leave out.
 - None of them changes what the file's other objects give.

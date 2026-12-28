@@ -15,6 +15,8 @@ pub struct ProducedBytesHeld(Rc<HeldCounts>);
 struct HeldCounts {
     now: Cell<u64>,
     most: Cell<u64>,
+    refusals_unanswered: Cell<u64>,
+    refused_ever: Cell<bool>,
 }
 
 impl ProducedBytesHeld {
@@ -26,6 +28,32 @@ impl ProducedBytesHeld {
     #[must_use]
     pub fn most_bytes(&self) -> u64 {
         self.0.most.get()
+    }
+
+    pub fn refuses_room(&self) {
+        self.0.refused_ever.set(true);
+        self.refuse(1);
+    }
+
+    #[must_use]
+    pub fn take_any_refusal_unanswered(&self) -> bool {
+        self.0.refusals_unanswered.take() > 0
+    }
+
+    pub(crate) fn refused_ever(&self) -> bool {
+        self.0.refused_ever.get()
+    }
+
+    pub(crate) fn a_refusal_is_answered(&self) {
+        let unanswered = self.0.refusals_unanswered.get();
+        self.0.refusals_unanswered.set(unanswered.saturating_sub(1));
+    }
+
+    fn refuse(&self, times: u64) {
+        let unanswered = self.0.refusals_unanswered.get();
+        self.0
+            .refusals_unanswered
+            .set(unanswered.saturating_add(times));
     }
 
     fn charge(&self, bytes: u64) {
@@ -47,7 +75,15 @@ pub fn bytes_held_by(buffer: &Vec<u8>) -> u64 {
 #[derive(Debug, Clone, Default)]
 pub struct BoundedMemory {
     held: ProducedBytesHeld,
-    most: Option<u64>,
+    bound: Bound,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+enum Bound {
+    #[default]
+    None,
+    AtMost(u64),
+    AtMostToReadFaster(u64),
 }
 
 impl BoundedMemory {
@@ -55,7 +91,7 @@ impl BoundedMemory {
     pub fn bounded_by(most: Option<u64>) -> Self {
         Self {
             held: ProducedBytesHeld::default(),
-            most,
+            bound: most.map_or(Bound::None, Bound::AtMost),
         }
     }
 
@@ -63,7 +99,15 @@ impl BoundedMemory {
     pub fn sharing(held: &ProducedBytesHeld, most: u64) -> Self {
         Self {
             held: held.clone(),
-            most: Some(most),
+            bound: Bound::AtMost(most),
+        }
+    }
+
+    #[must_use]
+    pub fn to_read_faster(&self) -> Self {
+        Self {
+            held: self.held.clone(),
+            bound: self.most().map_or(Bound::None, Bound::AtMostToReadFaster),
         }
     }
 
@@ -72,7 +116,39 @@ impl BoundedMemory {
     }
 
     pub(crate) const fn most(&self) -> Option<u64> {
-        self.most
+        match self.bound {
+            Bound::None => None,
+            Bound::AtMost(most) | Bound::AtMostToReadFaster(most) => Some(most),
+        }
+    }
+
+    pub(crate) fn a_refusal_is_answered(&self) {
+        self.held.a_refusal_is_answered();
+    }
+
+    pub(crate) fn tried_before_another_way<T>(
+        &self,
+        attempt: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        let unanswered_before = self.held.0.refusals_unanswered.get();
+        let made = attempt();
+        if made.is_none() {
+            self.held.0.refusals_unanswered.set(unanswered_before);
+        }
+        made
+    }
+
+    fn admits(&self, bytes: u64) -> bool {
+        let fits = self
+            .held
+            .bytes()
+            .checked_add(bytes)
+            .is_some_and(|held_with_it| self.most().is_none_or(|most| held_with_it <= most));
+        match self.bound {
+            Bound::None | Bound::AtMost(_) if !fits => self.held.refuses_room(),
+            Bound::None | Bound::AtMost(_) | Bound::AtMostToReadFaster(_) => {}
+        }
+        fits
     }
 
     #[must_use]
@@ -82,9 +158,8 @@ impl BoundedMemory {
 
     #[must_use]
     pub fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
-        let held_with_it = self.held.bytes().checked_add(bytes)?;
-        let fits = self.most.is_none_or(|most| held_with_it <= most);
-        fits.then(|| ChargedRoom::charged_to(&self.held, bytes))
+        self.admits(bytes)
+            .then(|| ChargedRoom::charged_to(&self.held, bytes))
     }
 
     #[must_use]
@@ -109,10 +184,7 @@ impl GrowingRoom {
 
     #[must_use]
     pub fn grown_by(&mut self, bytes: u64) -> bool {
-        let Some(held_with_it) = self.memory.held.bytes().checked_add(bytes) else {
-            return false;
-        };
-        if self.memory.most.is_some_and(|most| held_with_it > most) {
+        if !self.memory.admits(bytes) {
             return false;
         }
         self.memory.held.charge(bytes);
@@ -135,6 +207,35 @@ impl GrowingRoom {
 impl Drop for GrowingRoom {
     fn drop(&mut self) {
         self.memory.held.release(self.charged);
+    }
+}
+
+pub struct RefusalsToAnswer {
+    held: ProducedBytesHeld,
+    count: u64,
+}
+
+impl RefusalsToAnswer {
+    pub fn of(memory: &BoundedMemory) -> Self {
+        Self {
+            held: memory.held.clone(),
+            count: 0,
+        }
+    }
+
+    pub fn take_on_the_last(&mut self) {
+        self.held.a_refusal_is_answered();
+        self.count = self.count.saturating_add(1);
+    }
+
+    pub const fn are_answered(&mut self) {
+        self.count = 0;
+    }
+}
+
+impl Drop for RefusalsToAnswer {
+    fn drop(&mut self) {
+        self.held.refuse(self.count);
     }
 }
 
@@ -324,7 +425,10 @@ mod tests {
 
     use debar_platform::input::{InputError, ObjectBytes};
 
-    use super::{BoundedMemory, HeldBytes, HeldPieces, PIECE_BYTES, Pieces, ProducedBytesHeld};
+    use super::{
+        BoundedMemory, HeldBytes, HeldPieces, PIECE_BYTES, Pieces, ProducedBytesHeld,
+        RefusalsToAnswer,
+    };
     use crate::byte_store::{Production, StoreError, StoreFault};
 
     struct ChargedLikeTheStore {
@@ -390,6 +494,55 @@ mod tests {
             most_held.get()
         );
         assert_eq!(held.bytes(), whole, "only the store's copy stays charged");
+    }
+
+    #[test]
+    fn room_refused_stays_unanswered_until_told_of_once_unless_it_only_made_reading_faster() {
+        let memory = BoundedMemory::bounded_by(Some(10));
+        let held = memory.counts();
+        assert!(memory.to_read_faster().room_for(11).is_none());
+        assert!(!memory.to_read_faster().growing_room().grown_by(11));
+        assert!(!held.take_any_refusal_unanswered());
+
+        assert!(memory.room_for(11).is_none());
+        assert!(held.take_any_refusal_unanswered());
+        assert!(!held.take_any_refusal_unanswered());
+
+        assert!(!memory.growing_room().grown_by(11));
+        assert!(held.take_any_refusal_unanswered());
+    }
+
+    #[test]
+    fn an_attempt_made_another_way_answers_for_its_own_refusals_alone() {
+        let memory = BoundedMemory::bounded_by(Some(10));
+        let tried = |bytes| {
+            memory
+                .tried_before_another_way(|| memory.room_for(bytes))
+                .is_some()
+        };
+        assert!(!tried(11));
+        assert!(!memory.counts().take_any_refusal_unanswered());
+
+        assert!(memory.room_for(12).is_none());
+        assert!(!tried(11));
+        assert!(tried(10));
+        assert!(memory.counts().take_any_refusal_unanswered());
+    }
+
+    #[test]
+    fn a_refusal_taken_on_is_told_of_when_dropped_unless_it_was_answered() {
+        let memory = BoundedMemory::bounded_by(Some(10));
+        for is_answered in [false, true] {
+            assert!(memory.room_for(11).is_none());
+            let mut taken_on = RefusalsToAnswer::of(&memory);
+            taken_on.take_on_the_last();
+            assert!(!memory.counts().take_any_refusal_unanswered());
+            if is_answered {
+                taken_on.are_answered();
+            }
+            drop(taken_on);
+            assert_eq!(memory.counts().take_any_refusal_unanswered(), !is_answered);
+        }
     }
 
     #[test]

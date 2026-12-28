@@ -246,6 +246,7 @@ enum IsMail {
 enum WaysToReadIt {
     One,
     Several,
+    NotKnownForWantOfRoom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -495,9 +496,7 @@ impl<'o> GenerousReader<'o> {
             self.contents_around_ended(end, context)?;
             let closed = self.sections.close_every_one();
             self.name_the_sections_never_read(&closed);
-            if self.handed_on.left_out.any_was_never_read() {
-                context.reached_beyond_the_reference(Limit::ExtraSize);
-            }
+            self.handed_on.left_out.every_line_was_gone_through();
             self.at = At::TheEnd;
             return Ok(());
         };
@@ -1086,9 +1085,12 @@ impl<'o> GenerousReader<'o> {
         for limit in &stated.limits {
             if *limit == Limit::DamagedStructure {
                 self.may_be_read_in_another_way();
-            } else {
-                context.reached_silently(*limit);
+                continue;
             }
+            if *limit == Limit::ExtraSize {
+                self.ways_to_read_it = WaysToReadIt::NotKnownForWantOfRoom;
+            }
+            context.reached_silently(*limit);
         }
         self.written.a_body_starts_at(from);
         let stands = match of {
@@ -1286,7 +1288,10 @@ impl<'o> GenerousReader<'o> {
     }
 
     const fn may_be_read_in_another_way(&mut self) {
-        self.ways_to_read_it = WaysToReadIt::Several;
+        self.ways_to_read_it = match self.ways_to_read_it {
+            WaysToReadIt::One | WaysToReadIt::Several => WaysToReadIt::Several,
+            WaysToReadIt::NotKnownForWantOfRoom => WaysToReadIt::NotKnownForWantOfRoom,
+        };
     }
 
     fn name_the_sections_never_read(&mut self, closed: &[Closed]) {
@@ -1534,15 +1539,10 @@ impl<'o> GenerousReader<'o> {
                 is_a_message: part.holds == Holds::AMessage,
                 because: self.why_read(part, reading),
             };
-            let lies_in_the_text_of_the_object =
-                part.holds == Holds::TextOfTheFileItself && decoded == Decoded::AsWritten;
-            let last_start = if lies_in_the_text_of_the_object {
-                to
-            } else {
-                first_text
-            };
-            self.note_what_was_left_out_is_read_in(&found, last_start);
+            let left_out = self.read_as_it_was_left_out(found, first_text);
+            let found = left_out.unwrap_or(found);
             let scanned = match part.holds {
+                Holds::TextOfTheFileItself if left_out.is_some() => None,
                 Holds::TextOfTheFileItself => {
                     AlreadyScanned::as_the_text_of_the_object(&self.object, &found)
                 }
@@ -1644,7 +1644,11 @@ impl<'o> GenerousReader<'o> {
         Ok(())
     }
 
-    fn note_what_was_left_out_is_read_in(&mut self, found: &ContentLeft, last_start: u64) {
+    fn read_as_it_was_left_out(
+        &mut self,
+        found: ContentLeft,
+        last_start: u64,
+    ) -> Option<ContentLeft> {
         let left_out = &mut self.handed_on.left_out;
         if found.is_a_message && found.decoded == Decoded::AsWritten {
             left_out.is_read_in_the_object_handed_on(found.from, found.to);
@@ -1656,7 +1660,16 @@ impl<'o> GenerousReader<'o> {
         } else {
             found.to
         };
-        left_out.is_read_from_between(found.from, last_start, up_to, reading_of(found.decoded));
+        let ends = left_out.is_read_from_between(
+            found.from,
+            last_start,
+            up_to,
+            reading_of(found.decoded),
+        )?;
+        Some(ContentLeft {
+            to: ends.max(found.to),
+            ..found
+        })
     }
 
     fn why_read(&self, part: &Content, reading: Reading) -> ReadBecause {
@@ -1821,7 +1834,9 @@ impl<'o> GenerousReader<'o> {
                 whole,
             },
         };
-        self.note_what_was_left_out_is_read_in(&found, block.from);
+        let found = self
+            .read_as_it_was_left_out(found, block.from)
+            .unwrap_or(found);
         let taken_out = AlreadyScanned::in_a_part_handed_on(&self.handed_on, &found, block.from);
         let left_in_the_object_around_it =
             taken_out.is_none() && matches!(self.at, At::ScannedAsAnObject { .. });

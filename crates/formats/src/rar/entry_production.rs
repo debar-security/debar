@@ -78,6 +78,16 @@ pub enum WholeComment {
     Kept(Rc<dyn ObjectBytes>),
 }
 
+impl WholeComment {
+    pub fn is_left_out_whatever_room_it_has(&self, context: &ModuleContext) {
+        if let (Self::Refused(Limit::ExtraSize), Some(memory)) =
+            (self, context.reading_beyond_the_reference())
+        {
+            memory.a_refusal_is_answered();
+        }
+    }
+}
+
 pub enum WholeCommentBeingKept {
     NotWanted,
     Refused(Limit),

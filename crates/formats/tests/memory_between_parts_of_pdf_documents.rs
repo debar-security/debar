@@ -167,7 +167,7 @@ fn readings_of_a_stream_that_find_no_room_to_wait_are_left_out_by_name() {
     assert_eq!(whole.limits, []);
     let refused = walked(&file, Some(LESS_THAN_AN_INFLATER));
     assert!(refused.parts.len() < whole.parts.len());
-    assert_eq!(refused.limits, [Limit::RegeneratedReadingMemory]);
+    assert_eq!(refused.limits, [Limit::ExtraSize]);
 }
 
 #[test]
@@ -181,7 +181,8 @@ fn an_object_stream_that_finds_no_room_to_be_known_is_never_passed_over_silently
         ContentBeingScanned::Required,
     );
     assert!(
-        refused.limits.contains(&Limit::RegeneratedReadingMemory),
+        refused.limits.contains(&Limit::ExtraSize)
+            && !refused.limits.contains(&Limit::RegeneratedReadingMemory),
         "{:?}",
         refused.limits
     );

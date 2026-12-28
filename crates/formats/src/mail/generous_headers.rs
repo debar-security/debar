@@ -189,7 +189,7 @@ impl HeadersRead {
         self.finish_the_header();
         self.stated
             .limits
-            .retain(|limit| *limit == Limit::DamagedStructure);
+            .retain(|limit| matches!(limit, Limit::DamagedStructure | Limit::ExtraSize));
     }
 
     pub fn finished(mut self) -> Stated {

@@ -169,13 +169,10 @@ impl<'o> PartSource<'o> for TextView<'o> {
             Ok(length) => (length, PartBytes::Kept(production.finished())),
             Err(refused) => {
                 released_unfinished(production);
-                let Some(memory) = context.places_kept_where_extra_content_did_not_fit(&refused)
-                else {
-                    return Err(refused);
-                };
-                let Some(text) = made_again_from_places(&object, piece, &memory)? else {
-                    return Err(refused);
-                };
+                let text = context
+                    .made_again_where_extra_content_did_not_fit(refused, |memory| {
+                        Ok(made_again_from_places(&object, piece, memory)?)
+                    })?;
                 (text.length(), PartBytes::Regenerable(Box::new(text)))
             }
         };

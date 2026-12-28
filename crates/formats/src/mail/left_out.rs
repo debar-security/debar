@@ -1,5 +1,5 @@
 use crate::charged_list::ChargedList;
-use crate::held_bytes::BoundedMemory;
+use crate::held_bytes::{BoundedMemory, RefusalsToAnswer};
 use crate::mail::handed_on::Reading;
 
 #[derive(Debug, Clone, Copy)]
@@ -12,23 +12,29 @@ struct PartLeftOut {
 
 pub struct LeftOut {
     parts: ChargedList<PartLeftOut>,
+    refusals: RefusalsToAnswer,
 }
 
 impl LeftOut {
     pub fn within(memory: &BoundedMemory) -> Self {
         Self {
             parts: ChargedList::within(memory),
+            refusals: RefusalsToAnswer::of(memory),
         }
     }
 
     #[must_use]
     pub fn noted(&mut self, starts: u64, ends: Option<u64>, reading: Reading) -> bool {
-        self.parts.pushed(PartLeftOut {
+        let is_noted = self.parts.pushed(PartLeftOut {
             starts,
             ends,
             reading,
             was_read_since: false,
-        })
+        });
+        if is_noted {
+            self.refusals.take_on_the_last();
+        }
+        is_noted
     }
 
     pub fn sorted(mut self) -> Self {
@@ -36,11 +42,22 @@ impl LeftOut {
         self
     }
 
-    pub fn is_read_from_between(&mut self, first: u64, last: u64, to: u64, reading: Reading) {
+    pub fn is_read_from_between(
+        &mut self,
+        first: u64,
+        last: u64,
+        to: u64,
+        reading: Reading,
+    ) -> Option<u64> {
+        let mut last_of_them_ends = None;
         for part in self.starting_from(first, last.saturating_add(1)) {
             let to_its_end = part.ends.is_none_or(|ends| ends <= to);
-            part.was_read_since |= part.reading == reading && to_its_end;
+            if part.reading == reading && to_its_end {
+                part.was_read_since = true;
+                last_of_them_ends = last_of_them_ends.max(part.ends);
+            }
         }
+        last_of_them_ends
     }
 
     pub fn is_read_in_the_object_handed_on(&mut self, from: u64, to: u64) {
@@ -49,7 +66,13 @@ impl LeftOut {
         }
     }
 
-    pub fn any_was_never_read(&self) -> bool {
+    pub fn every_line_was_gone_through(&mut self) {
+        if !self.any_was_never_read() {
+            self.refusals.are_answered();
+        }
+    }
+
+    fn any_was_never_read(&self) -> bool {
         self.parts
             .as_slice()
             .iter()
