@@ -2809,6 +2809,42 @@ fn a_search_among_bytes_like_its_needles_is_charged_for_what_it_compares() {
     }
 }
 
+#[test]
+fn making_a_buffer_is_charged_for_every_page_it_needs_and_not_for_its_length() {
+    let work_of_making = |length: u64| {
+        let program = Program {
+            globals: starting_with(Vec::new()),
+            frame_bytes: 0,
+            constants: vec![length],
+            instructions: vec![
+                I::Host {
+                    call: HostCall::AllocateBuffer,
+                    width: Width::Double,
+                    destination: 0,
+                    arguments: ArgumentRange { first: 0, count: 1 },
+                },
+                I::ReturnNothing,
+            ],
+            arguments: vec![argument(Program::constant(0), Width::Word)],
+        };
+        let run = program
+            .run_with(
+                &b"".as_slice(),
+                u64::MAX,
+                ScanTimeCharge {
+                    meter: &WorkMeter::unlimited(),
+                    units_for_program_work: 1,
+                },
+                &ProgramBuffersInMemory::bounded_by(None),
+            )
+            .unwrap();
+        assert!(matches!(run.end, RunEnd::Finished { .. }), "{run:?}");
+        run.work
+    };
+    assert_eq!(work_of_making(1), work_of_making(4_096));
+    assert_eq!(work_of_making(4_097) - work_of_making(4_096), 14);
+}
+
 struct PagesMovedByEachAccess {
     buffers: ProgramBuffersInMemory,
     moved: PagesMoved,
