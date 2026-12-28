@@ -30,6 +30,7 @@ mod matching_state_bound;
 mod measured_cache;
 mod part_ends;
 mod pattern_scan;
+mod places_counted;
 mod places_marked;
 mod plug_in_matching;
 mod released_bytes;

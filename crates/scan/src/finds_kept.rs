@@ -65,7 +65,7 @@ impl FindsKept {
         let first_of_its_kind = kinds_kept.insert(found.kind);
         let is_kept = match found.recording {
             Recording::WithinTheCount | Recording::NotRecorded => true,
-            Recording::PastTheCount => {
+            Recording::PastTheCount | Recording::PastTheCountForSeveral => {
                 let has_room = first_of_its_kind
                     || self
                         .room_for_those_past_the_count

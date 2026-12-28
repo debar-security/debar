@@ -7,10 +7,15 @@
 
 mod default_password;
 
+#[path = "builders/arj_archive.rs"]
+#[allow(dead_code)]
+mod arj_archive;
+
 use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 
+use acceptance::cabinet::{Compression as CabinetCompression, File, Folder, cabinet};
 use acceptance::excel_workbook::{
     BEGINNING_OF_FILE, BYTES_BEFORE_A_PNG_PICTURE, CONTINUED, DRAWING_GROUP, END_OF_FILE, SHEET,
     beginning_of_file, biff_record, office_art, picture_record, sheet, workbook_with_pictures,
@@ -34,13 +39,14 @@ use acceptance::word_6_document::{
     WordBasicMacro, WordVersion, macro_entry, macro_table, word_document_stream,
     word_document_with_macros, word_document_without_macros,
 };
-use acceptance::zip_archive::{Member, zip_archive};
+use acceptance::xml_document::base64_lines;
+use acceptance::zip_archive::{Member, deflate, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     run, scratch_directory, write_file,
 };
-use flate2::Compression;
 use flate2::write::ZlibEncoder;
+use flate2::{Compression, GzBuilder};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -6519,4 +6525,417 @@ fn macros_beside_or_inside_a_decrypted_package_are_read_as_in_any_document() {
 fn a_protected_document_is_named_whether_or_not_it_is_decrypted() {
     const REQUIREMENT: &str = "A Protected Document Is Named Whether Or Not It Is Decrypted";
     default_password::assert_a_protected_document_is_named(REQUIREMENT);
+}
+
+const CABINET_TYPES: &str = "\
+0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ
+0:0:4d534346:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
+1:*:4d534346:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
+1:*:60ea{7}0002:ARJ-SFX:CL_TYPE_ANY:CL_TYPE_ARJSFX
+";
+const MINI_STREAM_CUTOFF_BYTES: usize = 4096;
+const BYTES_OF_A_FILE_PAST_THE_EXTRA_MEMORY: usize = 6 << 20;
+const BYTES_OF_A_FILE_PAST_WHAT_THE_REFERENCE_READS: usize = 640 << 10;
+
+fn bytes_that_do_not_compress(length: usize) -> Vec<u8> {
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    std::iter::repeat_with(|| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state.to_le_bytes()
+    })
+    .flatten()
+    .take(length)
+    .collect()
+}
+
+fn large_sector_at(sector: usize) -> usize {
+    (sector + 1) * LARGE_SECTOR_BYTES
+}
+
+fn with_two_sectors_exchanged(mut document: Vec<u8>, first: usize) -> Vec<u8> {
+    let second = first + 1;
+    let (one, other) = (large_sector_at(first), large_sector_at(second));
+    for byte in 0..LARGE_SECTOR_BYTES {
+        document.swap(one + byte, other + byte);
+    }
+    let entry_of = |sector: usize| large_sector_at(0) + 4 * sector;
+    let mut link = |from: usize, to: usize| {
+        document[entry_of(from)..entry_of(from) + 4]
+            .copy_from_slice(&u32::try_from(to).unwrap().to_le_bytes());
+    };
+    link(first - 1, second);
+    link(second, first);
+    link(first, second + 1);
+    document
+}
+
+fn scanned_at_the_defaults(
+    directory: &Path,
+    compiled: &CompiledImage,
+    contents: &[u8],
+) -> (String, Vec<String>, Vec<String>) {
+    let input = directory.join("installer");
+    write_file(&input, contents).unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .arg("scan")
+        .arg("--image")
+        .arg(&compiled.image)
+        .arg(&input)
+        .output()
+        .unwrap();
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let texts = |field: &str, keys: &[&str]| -> Vec<String> {
+        record[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| keys.iter().find_map(|key| entry[*key].as_str()))
+            .map(str::to_owned)
+            .collect()
+    };
+    (
+        record["verdict"].as_str().unwrap().to_owned(),
+        texts("detections", &["name"]),
+        texts("findings", &["limit", "what"]),
+    )
+}
+
+fn installer_of(packed: &[u8]) -> (Vec<u8>, usize) {
+    let (document, _) =
+        ole2_document_in_sectors_of(LARGE_SECTOR_BYTES, &[Node::stream("installed.cab", packed)]);
+    let starts = document
+        .windows(packed.len().min(64))
+        .position(|window| packed.starts_with(window))
+        .unwrap();
+    (document, starts / LARGE_SECTOR_BYTES - 1)
+}
+
+fn small_cabinet(contents: &[u8]) -> Vec<u8> {
+    cabinet(&[Folder::of(
+        CabinetCompression::Mszip,
+        vec![File::new("small.txt", contents)],
+    )])
+    .unwrap()
+}
+
+fn gzip_file_with_a_field_of(field: &[u8]) -> Vec<u8> {
+    let mut packed = GzBuilder::new()
+        .extra(field)
+        .write(Vec::new(), Compression::default());
+    packed
+        .write_all(&bytes_that_do_not_compress(MINI_STREAM_CUTOFF_BYTES))
+        .unwrap();
+    packed.finish().unwrap()
+}
+
+fn with_a_free_sector_before_the_last(
+    mut document: Vec<u8>,
+    last: usize,
+    in_the_free_sector: &[u8],
+) -> Vec<u8> {
+    let moved_to = document.len() / LARGE_SECTOR_BYTES - 1;
+    assert_eq!(moved_to, last + 1);
+    let freed = large_sector_at(last)..large_sector_at(last + 1);
+    document.extend_from_within(freed.clone());
+    let mut held = in_the_free_sector.to_vec();
+    held.resize(LARGE_SECTOR_BYTES, 0);
+    document[freed].copy_from_slice(&held);
+    let first_entry = large_sector_at(0);
+    let entry = |sector: usize| first_entry + 4 * sector..first_entry + 4 * (sector + 1);
+    let end_of_the_chain: [u8; 4] = document[entry(last)].try_into().unwrap();
+    let free: [u8; 4] = document[entry(moved_to)].try_into().unwrap();
+    document[entry(last - 1)].copy_from_slice(&u32::try_from(moved_to).unwrap().to_le_bytes());
+    document[entry(moved_to)].copy_from_slice(&end_of_the_chain);
+    document[entry(last)].copy_from_slice(&free);
+    document
+}
+
+#[test]
+fn a_cabinet_in_an_installer_is_scanned_whole_wherever_its_sectors_lie() {
+    const REQUIREMENT: &str = "A Cabinet In An Installer Is Scanned Whole Wherever Its Sectors Lie";
+    let (directory, compiled) =
+        databases_with("ole2-installer-cabinet", &[("cabinets.ftm", CABINET_TYPES)]);
+    let installed = |last: &[u8]| {
+        let mut contents = bytes_that_do_not_compress(BYTES_OF_A_FILE_PAST_THE_EXTRA_MEMORY);
+        contents.extend_from_slice(last);
+        cabinet(&[Folder::of(
+            CabinetCompression::Mszip,
+            vec![File::new("installed.bin", &contents)],
+        )])
+        .unwrap()
+    };
+    let scanned = |contents: &[u8]| scanned_at_the_defaults(&directory, &compiled, contents);
+    let ordinary = installed(b"an ordinary end");
+
+    let (in_order, cabinet_starts) = installer_of(&ordinary);
+    let (verdict, _, named) = scanned(&in_order);
+    assert_eq!(
+        (verdict.as_str(), named),
+        ("clean", vec![]),
+        "{REQUIREMENT}"
+    );
+
+    for exchanged in [cabinet_starts + 1, cabinet_starts + 700] {
+        let exchanged = with_two_sectors_exchanged(in_order.clone(), exchanged);
+        let (verdict, _, named) = scanned(&exchanged);
+        assert_eq!(
+            (verdict.as_str(), named),
+            ("clean", vec![]),
+            "{REQUIREMENT}"
+        );
+    }
+
+    let (carrying, cabinet_starts) = installer_of(&installed(MEMBER_BODY));
+    let exchanged = with_two_sectors_exchanged(carrying, cabinet_starts + 1);
+    let (verdict, detected, _) = scanned(&exchanged);
+    assert_eq!(verdict, "detected", "{REQUIREMENT}");
+    assert_eq!(detected, ["Test.Member.UNOFFICIAL"], "{REQUIREMENT}");
+
+    let mut damaged_cabinet = ordinary.clone();
+    let middle = damaged_cabinet.len() / 2;
+    damaged_cabinet[middle..middle + 64].fill(0xff);
+    let (damaged, cabinet_starts) = installer_of(&damaged_cabinet);
+    for damaged in [
+        with_two_sectors_exchanged(damaged.clone(), cabinet_starts + 1),
+        damaged,
+    ] {
+        let (verdict, _, named) = scanned(&damaged);
+        assert_eq!(verdict, "incomplete", "{REQUIREMENT}");
+        assert_eq!(named, ["damaged-structure"], "{REQUIREMENT}");
+    }
+
+    let behind_other_bytes = |packed: &[u8]| {
+        let (document, starts) = installer_of(&[&[b'x'; 100][..], packed].concat());
+        scanned(&with_two_sectors_exchanged(document, starts + 1))
+    };
+    let (verdict, _, named) = behind_other_bytes(&ordinary);
+    assert_eq!(
+        (verdict.as_str(), named),
+        ("clean", vec![]),
+        "{REQUIREMENT}"
+    );
+    let (_, detected, _) = behind_other_bytes(&installed(MEMBER_BODY));
+    assert_eq!(detected, ["Test.Member.UNOFFICIAL"], "{REQUIREMENT}");
+    let (verdict, _, named) = behind_other_bytes(&damaged_cabinet);
+    assert_eq!(verdict, "incomplete", "{REQUIREMENT}");
+    assert!(
+        named.contains(&"damaged-structure".to_owned()),
+        "{REQUIREMENT}"
+    );
+}
+
+const MAIL_AND_ARCHIVE_TYPES: &str = "\
+0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+";
+
+fn bounce_returning_an_archive_of_a_file_cut_short() -> Vec<u8> {
+    const DEFLATED: u16 = 8;
+    let contents = b"a line of the file returned\r\n".repeat(1_000);
+    let whole = deflate(&contents);
+    let archive = zip_archive(&[Member::coded(
+        "returned.txt",
+        DEFLATED,
+        0,
+        &whole[..whole.len() / 2],
+        &contents,
+    )]);
+    format!(
+        "From: a@b.example\nTo: c@d.example\nMIME-Version: 1.0\nContent-Type: text/plain\n\n\
+         could not be delivered\n\n--- Below this line is a copy of the message.\n\n\
+         From: c@d.example\nMIME-Version: 1.0\n\
+         Content-Type: multipart/mixed; boundary=\"xx\"\n\n--xx\n\
+         Content-Type: text/plain\n\nhello\n--xx\n\
+         Content-Type: application/octet-stream; name=\"a.zip\"\n\
+         Content-Transfer-Encoding: base64\n\n{}\n--xx--\n",
+        base64_lines(&archive)
+    )
+    .into_bytes()
+}
+
+const FORWARDED_IN_QUOTED_PRINTABLE: &[u8] =
+    b"From: a@b.example\nTo: c@d.example\nMIME-Version: 1.0\n\
+Content-Type: multipart/mixed; boundary=\"o\"\n\n--o\n\
+Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n\
+From: c@d.example\nSubject: y\n\
+Content-Type: multipart/mixed; boundary=3D\"--=3D_x\"\n\n----=3D_x\n\
+Content-Type: text/plain\n\nhello\n----=3D_x--\n\n--o--\n";
+
+#[test]
+fn a_mail_in_an_installer_names_what_the_same_mail_names_alone() {
+    const REQUIREMENT: &str = "A Mail In An Installer Names What The Same Mail Names Alone";
+    let (directory, compiled) = databases_with(
+        "ole2-installer-mail",
+        &[(
+            "mails.ftm",
+            &[CABINET_TYPES, MAIL_AND_ARCHIVE_TYPES].concat(),
+        )],
+    );
+    let scanned = |contents: &[u8]| scanned_at_the_defaults(&directory, &compiled, contents);
+    let beside_the_mail = bytes_that_do_not_compress(BYTES_OF_A_FILE_PAST_WHAT_THE_REFERENCE_READS);
+    for (mail, verdict_expected, names_expected) in [
+        (
+            bounce_returning_an_archive_of_a_file_cut_short(),
+            "incomplete",
+            vec!["damaged-structure".to_owned()],
+        ),
+        (FORWARDED_IN_QUOTED_PRINTABLE.to_vec(), "clean", vec![]),
+    ] {
+        let alone = File::new("returned.eml", &mail);
+        let beside = File::new("beside.bin", &beside_the_mail);
+        let installers = [vec![alone.clone()], vec![alone, beside]].map(|files| {
+            let mut packed = cabinet(&[Folder::of(CabinetCompression::Mszip, files)]).unwrap();
+            packed.resize(packed.len().max(MINI_STREAM_CUTOFF_BYTES), 0);
+            installer_of(&packed).0
+        });
+        for contents in std::iter::once(mail).chain(installers) {
+            let (verdict, _, mut named) = scanned(&contents);
+            named.dedup();
+            assert_eq!(
+                (verdict.as_str(), &named),
+                (verdict_expected, &names_expected),
+                "{REQUIREMENT}: {} bytes",
+                contents.len()
+            );
+        }
+    }
+}
+
+fn what_lies_in_a_free_sector_of_a_cabinet_is_named(
+    requirement: &str,
+    hidden: &[u8],
+    (directory, compiled): (&Path, &CompiledImage),
+) {
+    let archive_of = |contents: &[u8]| {
+        arj_archive::arj_archive(&[arj_archive::Entry::compressed("a.txt", 1, contents)])
+    };
+    let archive = archive_of(MEMBER_BODY);
+    let marks_of_no_archive = |count: usize| b"\x60\xea\x20\0\x1e\x0b\x01\0\0\0\x02".repeat(count);
+    let past_the_count = [marks_of_no_archive(12), archive.clone()].concat();
+    let one_of_many = [past_the_count.clone(), marks_of_no_archive(330)].concat();
+    let in_the_stream_too = archive_of(b"an ordinary file");
+    let random = bytes_that_do_not_compress(3 * LARGE_SECTOR_BYTES);
+    let holding = |compression: CabinetCompression, files: Vec<File>| {
+        cabinet(&[Folder::of(compression, files)]).unwrap()
+    };
+    let only_random = || vec![File::new("random.bin", &random)];
+    let stored = holding(CabinetCompression::Stored, only_random());
+    let digits = lowercase_hex(&bytes_that_do_not_compress(13_000));
+    let packed = holding(
+        CabinetCompression::Mszip,
+        vec![File::new("digits.txt", digits.as_bytes())],
+    );
+    let with_an_archive = holding(
+        CabinetCompression::Stored,
+        vec![
+            File::new("a.arj", &in_the_stream_too),
+            File::new("random.bin", &random),
+        ],
+    );
+    for (its_cabinet, in_the_free_sector, verdict_expected, names_expected) in [
+        (&stored, &[][..], "clean", vec![]),
+        (&with_an_archive, &[], "clean", vec![]),
+        (&stored, hidden, "incomplete", vec!["damaged-structure"]),
+        (&packed, &archive, "incomplete", vec!["damaged-structure"]),
+        (&packed, &marks_of_no_archive(100), "clean", vec![]),
+        (
+            &packed,
+            &past_the_count,
+            "incomplete",
+            vec!["damaged-structure"],
+        ),
+        (
+            &packed,
+            &one_of_many,
+            "incomplete",
+            vec!["damaged-structure"],
+        ),
+    ] {
+        let (document, starts) = installer_of(its_cabinet);
+        let (verdict, _, named) = scanned_at_the_defaults(
+            directory,
+            compiled,
+            &with_a_free_sector_before_the_last(document, starts + 3, in_the_free_sector),
+        );
+        assert_eq!(
+            (verdict.as_str(), named),
+            (
+                verdict_expected,
+                names_expected.into_iter().map(str::to_owned).collect()
+            ),
+            "{requirement}: {} bytes in the free sector",
+            in_the_free_sector.len()
+        );
+    }
+}
+
+#[test]
+fn what_a_search_of_a_documents_raw_bytes_meets_is_named_unless_a_stream_holds_it_whole() {
+    const REQUIREMENT: &str =
+        "What A Search Of A Document's Raw Bytes Meets Is Named Unless A Stream Holds It Whole";
+    let (directory, compiled) =
+        databases_with("ole2-raw-search", &[("cabinets.ftm", CABINET_TYPES)]);
+    let scanned = |contents: &[u8]| scanned_at_the_defaults(&directory, &compiled, contents);
+    let hidden = small_cabinet(MEMBER_BODY);
+    what_lies_in_a_free_sector_of_a_cabinet_is_named(REQUIREMENT, &hidden, (&directory, &compiled));
+
+    let marks = |count: usize| {
+        let mark = [
+            &[1, 2, 3, 0xfe, 0xff, 0, 0x10, 0x11][..],
+            &small_cabinet(b"an ordinary file"),
+        ]
+        .concat();
+        let mut stream = [b"\0\x01binary", &mark.repeat(count)[..]].concat();
+        stream.resize(MINI_STREAM_CUTOFF_BYTES, 1);
+        stream
+    };
+    let past_the_count_is_named = |first: usize, second: usize, in_no_stream: usize| {
+        let (mut document, _) = ole2_document_in_sectors_of(
+            LARGE_SECTOR_BYTES,
+            &[
+                Node::stream("first", &marks(first)),
+                Node::stream("second", &marks(second)),
+            ],
+        );
+        if in_no_stream > 0 {
+            document.extend_from_slice(&marks(in_no_stream));
+        }
+        scanned(&document)
+            .2
+            .contains(&"object-found-past-the-recorded-count".to_owned())
+    };
+    assert_eq!(
+        [
+            past_the_count_is_named(6, 6, 0),
+            past_the_count_is_named(11, 0, 0),
+            past_the_count_is_named(6, 0, 6),
+        ],
+        [false, true, true],
+        "{REQUIREMENT}"
+    );
+
+    let unsearched = gzip_file_with_a_field_of(&hidden);
+    for (before, behind) in [(2, 0), (30, 30)] {
+        let streams: Vec<(String, Vec<u8>)> = (0..before)
+            .map(|_| marks(6))
+            .chain([unsearched.clone()])
+            .chain((0..behind).map(|_| marks(6)))
+            .enumerate()
+            .map(|(number, stream)| (format!("stream {number}"), stream))
+            .collect();
+        let nodes: Vec<Node> = streams
+            .iter()
+            .map(|(name, stream)| Node::stream(name, stream))
+            .collect();
+        let (document, _) = ole2_document_in_sectors_of(LARGE_SECTOR_BYTES, &nodes);
+        let (verdict, _, named) = scanned(&document);
+        assert_eq!(verdict, "incomplete", "{REQUIREMENT}");
+        assert_eq!(
+            named,
+            ["object-found-past-the-recorded-count"],
+            "{REQUIREMENT}: {before} streams before the one that is not searched, {behind} behind"
+        );
+    }
 }
