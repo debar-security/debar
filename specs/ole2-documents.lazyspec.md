@@ -197,9 +197,13 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 ## A Cabinet In An Installer Is Scanned Whole Wherever Its Sectors Lie
 
 - At the default settings every file of a cabinet that is a stream of an OLE2 document, an installer for example, is scanned from the cabinet read in the order of its stream, though its sectors lie in another order in the file, and though the reference scanner reads the stream only in part.
-- A search of the document's raw bytes finds that cabinet too, and reads it in the order of the file. The damage it meets there is not named where the stream that begins at the same place was scanned by itself as the same kind of file.
-- An object that search finds past the recorded count (`object-found-past-the-recorded-count`) is not named where it lies in a stream scanned by itself, whose own search finds it; it is where it lies in no stream.
+- A search of the document's raw bytes finds that cabinet too, and reads it in the order of the file. What it meets there does not make the document `incomplete`, as the next section says.
 - A cabinet damaged in the order of its stream is `incomplete`, naming `damaged-structure`, wherever in the stream it begins.
+
+## What A Search Of A Document's Raw Bytes Meets Is Named Unless A Stream Holds It Whole
+
+- A search of a document's raw bytes finds a cabinet that is a stream too, and reads it in the order of the file, not of its sectors. The damage it meets there is not named where the stream that begins at the same place was scanned by itself as the same kind of file and holds all of the length the cabinet states, and where every mark of an object the search passed over inside the cabinet lies within that length of the stream or was opened, whole, in another. The same holds of a Windows program, whose length is where its sections and its certificates end; an object of any other kind names what it meets.
+- An object that search finds past the recorded count (`object-found-past-the-recorded-count`) is not named where a stream scanned by itself holds a cabinet or a Windows program that begins there, opened it, and holds all of the length it states. It is where it lies in no stream, in one whose own bytes are not searched for such an object, a gzip file for example, or in one that cuts it short.
 
 ## A Stream Or Directory Entry That Cannot Be Followed Takes No Other Stream With It And Is Named
 

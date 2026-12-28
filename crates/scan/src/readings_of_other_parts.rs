@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
 
 use debar_formats::{Accounts, BoundedMemory, GrowingRoom, ObjectWindow, ReadBy};
 use debar_image::ObjectKind;
@@ -8,8 +7,9 @@ use crate::report::LayerId;
 
 const ROOM_FOR_A_PLACE: u64 = 128;
 const UNITS_FOR_A_PLACE: u64 = 32;
+const EITHER_READING: [ReadBy; 2] = [ReadBy::TheFormat, ReadBy::TheReferenceAlone];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ReadingId(usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -111,13 +111,35 @@ pub(crate) struct ObjectBegun {
     pub(crate) kind: ObjectKind,
 }
 
-impl ObjectBegun {
-    const fn first_of(begins: WhereAPartBegins) -> Self {
-        Self {
-            begins,
-            kind: ObjectKind::Untyped,
-        }
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ObjectMarked {
+    pub(crate) begun: ObjectBegun,
+    pub(crate) mark_ends_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PartRead {
+    pub(crate) begins: WhereAPartBegins,
+    pub(crate) read_by: ReadBy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ObjectHeldWhole {
+    pub(crate) starts_at: u64,
+    pub(crate) kind: ObjectKind,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct StretchOfAPart {
+    ends_at: u64,
+    into_the_part: u64,
+    part: WhereAPartBegins,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PlaceInAPart {
+    part: PartRead,
+    at: u64,
 }
 
 struct Reading {
@@ -127,26 +149,24 @@ struct Reading {
 
 enum ReadingOf {
     PlacesNotAllScanned(usize),
-    AnObjectReadPastItsPart(ObjectBegun),
+    AnObjectReadPastItsPart {
+        object: ObjectBegun,
+        every_mark_it_passed_over_is_kept: bool,
+    },
     APartTheReferenceAloneReads(WhereAPartBegins),
-    AMarkInAPart { a_part_was_scanned_around_it: bool },
-}
-
-struct MarkToSettle {
-    container: LayerId,
-    lies: Range<u64>,
-    reading: ReadingId,
+    AMarkInAPart(ObjectMarked),
 }
 
 pub(crate) struct ReadingsOfOtherParts {
     readings: Vec<Reading>,
     places_not_scanned: BTreeMap<PlaceInAContainer, ReadingId>,
-    begun_and_scanned: BTreeSet<ObjectBegun>,
-    scanned_as_the_reference_alone_reads: BTreeSet<ObjectBegun>,
-    read_alike: BTreeSet<ObjectBegun>,
-    marks_to_settle: Vec<MarkToSettle>,
+    begun_and_scanned: BTreeSet<WhereAPartBegins>,
+    read_alike: BTreeSet<WhereAPartBegins>,
+    stretches: BTreeMap<(ReadBy, WhereAPartBegins), StretchOfAPart>,
+    held_whole: BTreeMap<(PartRead, ObjectHeldWhole), u64>,
+    passed_over: BTreeSet<(ReadingId, ObjectMarked)>,
     room: GrowingRoom,
-    room_for_those_begun: GrowingRoom,
+    room_for_parts: GrowingRoom,
 }
 
 impl ReadingsOfOtherParts {
@@ -155,11 +175,12 @@ impl ReadingsOfOtherParts {
             readings: Vec::new(),
             places_not_scanned: BTreeMap::new(),
             begun_and_scanned: BTreeSet::new(),
-            scanned_as_the_reference_alone_reads: BTreeSet::new(),
             read_alike: BTreeSet::new(),
-            marks_to_settle: Vec::new(),
+            stretches: BTreeMap::new(),
+            held_whole: BTreeMap::new(),
+            passed_over: BTreeSet::new(),
             room: accounts.memory().growing_room(),
-            room_for_those_begun: containers.growing_room(),
+            room_for_parts: containers.growing_room(),
         }
     }
 
@@ -213,7 +234,14 @@ impl ReadingsOfOtherParts {
         inside: Option<ReadingId>,
         accounts: &Accounts,
     ) -> Option<ReadingId> {
-        self.one_more(ReadingOf::AnObjectReadPastItsPart(object), inside, accounts)
+        self.one_more(
+            ReadingOf::AnObjectReadPastItsPart {
+                object,
+                every_mark_it_passed_over_is_kept: true,
+            },
+            inside,
+            accounts,
+        )
     }
 
     pub(crate) fn one_of_a_part_the_reference_alone_reads(
@@ -231,50 +259,41 @@ impl ReadingsOfOtherParts {
 
     pub(crate) fn one_of_a_mark_that_may_lie_in_a_part(
         &mut self,
-        container: LayerId,
-        lies: Range<u64>,
+        mark: ObjectMarked,
         inside: Option<ReadingId>,
         accounts: &Accounts,
     ) -> Option<ReadingId> {
-        if !self.room.grown_by(ROOM_FOR_A_PLACE) {
-            return None;
-        }
-        let unsettled = ReadingOf::AMarkInAPart {
-            a_part_was_scanned_around_it: false,
-        };
-        let reading = self.one_more(unsettled, inside, accounts)?;
-        self.marks_to_settle.push(MarkToSettle {
-            container,
-            lies,
-            reading,
-        });
-        Some(reading)
+        self.one_more(ReadingOf::AMarkInAPart(mark), inside, accounts)
     }
 
-    pub(crate) fn marks_settled_in(
+    pub(crate) fn passed_over_a_mark(
         &mut self,
-        container: LayerId,
-        a_part_was_scanned_around: impl Fn(&Range<u64>) -> bool,
+        reading: ReadingId,
+        mark: ObjectMarked,
+        accounts: &Accounts,
     ) {
-        let readings = &mut self.readings;
-        self.marks_to_settle.retain(|mark| {
-            if mark.container != container {
-                return true;
-            }
-            let ReadingId(at) = mark.reading;
-            if let Some(reading) = readings.get_mut(at) {
-                reading.of = ReadingOf::AMarkInAPart {
-                    a_part_was_scanned_around_it: a_part_was_scanned_around(&mark.lies),
-                };
-            }
-            false
-        });
+        if is_charged_for_one(accounts) && self.room.grown_by(ROOM_FOR_A_PLACE) {
+            self.passed_over.insert((reading, mark));
+            return;
+        }
+        let ReadingId(at) = reading;
+        if let Some(Reading {
+            of:
+                ReadingOf::AnObjectReadPastItsPart {
+                    every_mark_it_passed_over_is_kept,
+                    ..
+                },
+            ..
+        }) = self.readings.get_mut(at)
+        {
+            *every_mark_it_passed_over_is_kept = false;
+        }
     }
 
     pub(crate) fn is_of_an_object_read_past_its_part(&self, reading: ReadingId) -> bool {
         let mut around = Some(reading);
         while let Some(reading) = around.and_then(|ReadingId(at)| self.readings.get(at)) {
-            if matches!(reading.of, ReadingOf::AnObjectReadPastItsPart(_)) {
+            if matches!(reading.of, ReadingOf::AnObjectReadPastItsPart { .. }) {
                 return true;
             }
             around = reading.inside;
@@ -288,11 +307,7 @@ impl ReadingsOfOtherParts {
         inside: Option<ReadingId>,
         accounts: &Accounts,
     ) -> Option<ReadingId> {
-        accounts
-            .work()
-            .charge_within_the_budget(UNITS_FOR_A_PLACE)
-            .ok()?;
-        if !self.room.grown_by(ROOM_FOR_A_PLACE) {
+        if !is_charged_for_one(accounts) || !self.room.grown_by(ROOM_FOR_A_PLACE) {
             return None;
         }
         let reading = ReadingId(self.readings.len());
@@ -300,67 +315,229 @@ impl ReadingsOfOtherParts {
         Some(reading)
     }
 
-    pub(crate) fn begun_and_scanned_by_itself(
+    fn has_room_for_one_of_a_part(&mut self, accounts: &Accounts) -> bool {
+        is_charged_for_one(accounts) && self.room_for_parts.grown_by(ROOM_FOR_A_PLACE)
+    }
+
+    pub(crate) fn scanned_as_the_format_reads_it(
         &mut self,
-        object: ObjectBegun,
-        read_by: ReadBy,
+        begins: WhereAPartBegins,
         accounts: &Accounts,
     ) {
-        let room = match read_by {
-            ReadBy::TheFormat => ROOM_FOR_A_PLACE,
-            ReadBy::TheReferenceAlone => ROOM_FOR_A_PLACE.saturating_mul(2),
-        };
-        if accounts
-            .work()
-            .charge_within_the_budget(UNITS_FOR_A_PLACE)
-            .is_ok()
-            && self.room_for_those_begun.grown_by(room)
-        {
-            match read_by {
-                ReadBy::TheFormat => self.begun_and_scanned.insert(object),
-                ReadBy::TheReferenceAlone => {
-                    self.scanned_as_the_reference_alone_reads.insert(object)
-                }
-            };
+        if self.has_room_for_one_of_a_part(accounts) {
+            self.begun_and_scanned.insert(begins);
         }
     }
 
-    pub(crate) fn the_format_reads_alike_what_begins_at(&mut self, begins: WhereAPartBegins) {
-        let first = ObjectBegun::first_of(begins);
-        let alike = self
-            .scanned_as_the_reference_alone_reads
-            .range(first..)
-            .take_while(|object| object.begins == begins);
-        self.read_alike.extend(alike);
+    pub(crate) fn the_format_reads_alike_what_begins_at(
+        &mut self,
+        begins: WhereAPartBegins,
+        accounts: &Accounts,
+    ) {
+        if self.has_room_for_one_of_a_part(accounts) {
+            self.read_alike.insert(begins);
+        }
     }
 
-    pub(crate) fn all_of_it_was_scanned_by_other_parts(&self, reading: ReadingId) -> bool {
-        let mut around = Some(reading);
-        while let Some(ReadingId(at)) = around {
-            let Some(reading) = self.readings.get(at) else {
+    pub(crate) fn holds_whole(
+        &mut self,
+        part: PartRead,
+        object: ObjectHeldWhole,
+        length: u64,
+        accounts: &Accounts,
+    ) {
+        if self.has_room_for_one_of_a_part(accounts) {
+            self.held_whole.insert((part, object), length);
+        }
+    }
+
+    pub(crate) fn holds_an_object_whole(&self, part: PartRead) -> bool {
+        self.objects_held_whole_by(part).next().is_some()
+    }
+
+    fn objects_held_whole_by(
+        &self,
+        part: PartRead,
+    ) -> impl Iterator<Item = (&ObjectHeldWhole, u64)> {
+        let first = ObjectHeldWhole {
+            starts_at: 0,
+            kind: ObjectKind::Untyped,
+        };
+        self.held_whole
+            .range((part, first)..)
+            .take_while(move |((of, _), _)| *of == part)
+            .map(|((_, object), length)| (object, *length))
+    }
+
+    pub(crate) fn lies_in(
+        &mut self,
+        part: PartRead,
+        in_the_order_read: &[ObjectWindow],
+        accounts: &Accounts,
+    ) {
+        let WhereAPartBegins { container, .. } = part.begins;
+        let mut into_the_part = 0u64;
+        let mut started: Option<(u64, StretchOfAPart)> = None;
+        for window in in_the_order_read {
+            let ends_at = window.offset.saturating_add(window.length);
+            match &mut started {
+                Some((_, stretch)) if stretch.ends_at == window.offset => stretch.ends_at = ends_at,
+                before => {
+                    let next = StretchOfAPart {
+                        ends_at,
+                        into_the_part,
+                        part: part.begins,
+                    };
+                    if let Some((starts_at, stretch)) = before.replace((window.offset, next))
+                        && !self.stretch_kept(part.read_by, container, starts_at, stretch, accounts)
+                    {
+                        return;
+                    }
+                }
+            }
+            into_the_part = into_the_part.saturating_add(window.length);
+        }
+        if let Some((starts_at, stretch)) = started {
+            self.stretch_kept(part.read_by, container, starts_at, stretch, accounts);
+        }
+    }
+
+    fn stretch_kept(
+        &mut self,
+        read_by: ReadBy,
+        container: LayerId,
+        offset: u64,
+        stretch: StretchOfAPart,
+        accounts: &Accounts,
+    ) -> bool {
+        let has_room = self.has_room_for_one_of_a_part(accounts);
+        if has_room {
+            let starts = WhereAPartBegins { container, offset };
+            self.stretches.insert((read_by, starts), stretch);
+        }
+        has_room
+    }
+
+    fn where_a_part_holds(&self, mark: ObjectMarked, read_by: ReadBy) -> Option<PlaceInAPart> {
+        let sought = mark.begun.begins;
+        let ((_, starts), stretch) = self.stretches.range(..=(read_by, sought)).next_back()?;
+        let into_the_stretch = sought.offset.checked_sub(starts.offset)?;
+        let is_held = starts.container == sought.container
+            && stretch.part.container == sought.container
+            && mark.mark_ends_at <= stretch.ends_at;
+        let at = stretch.into_the_part.saturating_add(into_the_stretch);
+        is_held
+            .then_some(PlaceInAPart {
+                part: PartRead {
+                    begins: stretch.part,
+                    read_by,
+                },
+                at,
+            })
+            .filter(|_| self.is_read_by_the_format_too(stretch.part, read_by))
+    }
+
+    fn is_read_by_the_format_too(&self, begins: WhereAPartBegins, read_by: ReadBy) -> bool {
+        match read_by {
+            ReadBy::TheFormat => true,
+            ReadBy::TheReferenceAlone => self.read_alike.contains(&begins),
+        }
+    }
+
+    fn a_part_holds_whole(&self, mark: ObjectMarked) -> bool {
+        EITHER_READING.into_iter().any(|read_by| {
+            self.where_a_part_holds(mark, read_by)
+                .is_some_and(|PlaceInAPart { part, at }| {
+                    let object = ObjectHeldWhole {
+                        starts_at: at,
+                        kind: mark.begun.kind,
+                    };
+                    self.held_whole.contains_key(&(part, object))
+                })
+        })
+    }
+
+    fn a_part_answers_for(&self, reading: ReadingId, object: ObjectBegun) -> bool {
+        EITHER_READING.into_iter().any(|read_by| {
+            let part = PartRead {
+                begins: object.begins,
+                read_by,
+            };
+            let begun = ObjectHeldWhole {
+                starts_at: 0,
+                kind: object.kind,
+            };
+            let Some(length) = self.held_whole.get(&(part, begun)) else {
                 return false;
             };
-            let is_answered = match &reading.of {
-                ReadingOf::PlacesNotAllScanned(left) => *left == 0,
-                ReadingOf::AnObjectReadPastItsPart(object) => {
-                    self.begun_and_scanned.contains(object) || self.read_alike.contains(object)
-                }
-                ReadingOf::APartTheReferenceAloneReads(begins) => self
-                    .begun_and_scanned
-                    .range(ObjectBegun::first_of(*begins)..)
-                    .next()
-                    .is_some_and(|object| object.begins == *begins),
-                ReadingOf::AMarkInAPart {
-                    a_part_was_scanned_around_it,
-                } => *a_part_was_scanned_around_it,
-            };
-            if is_answered {
-                return true;
-            }
-            around = reading.inside;
-        }
-        false
+            self.is_read_by_the_format_too(object.begins, read_by)
+                && self.marks_passed_over_by(reading).all(|mark| {
+                    let lies_in_the_object = self
+                        .where_a_part_holds(mark, read_by)
+                        .is_some_and(|place| place.part == part && place.at < *length);
+                    lies_in_the_object || self.a_part_holds_whole(mark)
+                })
+        })
     }
+
+    fn marks_passed_over_by(&self, reading: ReadingId) -> impl Iterator<Item = ObjectMarked> {
+        let first = ObjectMarked {
+            begun: ObjectBegun {
+                begins: WhereAPartBegins {
+                    container: LayerId(0),
+                    offset: 0,
+                },
+                kind: ObjectKind::Untyped,
+            },
+            mark_ends_at: 0,
+        };
+        self.passed_over
+            .range((reading, first)..)
+            .take_while(move |(by, _)| *by == reading)
+            .map(|(_, mark)| *mark)
+    }
+
+    pub(crate) fn answered_by_other_parts(&self) -> ReadingsAnswered {
+        let mut answered = Vec::with_capacity(self.readings.len());
+        for (at, reading) in self.readings.iter().enumerate() {
+            let what_is_around_is = reading
+                .inside
+                .and_then(|ReadingId(around)| answered.get(around).copied())
+                .unwrap_or(false);
+            let is_answered = what_is_around_is
+                || match &reading.of {
+                    ReadingOf::PlacesNotAllScanned(left) => *left == 0,
+                    ReadingOf::AnObjectReadPastItsPart {
+                        object,
+                        every_mark_it_passed_over_is_kept,
+                    } => {
+                        *every_mark_it_passed_over_is_kept
+                            && self.a_part_answers_for(ReadingId(at), *object)
+                    }
+                    ReadingOf::APartTheReferenceAloneReads(begins) => {
+                        self.begun_and_scanned.contains(begins)
+                    }
+                    ReadingOf::AMarkInAPart(mark) => self.a_part_holds_whole(*mark),
+                };
+            answered.push(is_answered);
+        }
+        ReadingsAnswered(answered)
+    }
+}
+
+pub(crate) struct ReadingsAnswered(Vec<bool>);
+
+impl ReadingsAnswered {
+    pub(crate) fn holds(&self, ReadingId(at): ReadingId) -> bool {
+        self.0.get(at).copied().unwrap_or(false)
+    }
+}
+
+fn is_charged_for_one(accounts: &Accounts) -> bool {
+    accounts
+        .work()
+        .charge_within_the_budget(UNITS_FOR_A_PLACE)
+        .is_ok()
 }
 
 #[cfg(test)]

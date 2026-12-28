@@ -71,6 +71,11 @@ pub trait FormatModule: Sync {
         Ok(HeaderCheck::NotNeeded)
     }
 
+    fn length_it_states(&self, object: &Object<'_>) -> Result<Option<u64>, InputError> {
+        let _ = object;
+        Ok(None)
+    }
+
     fn mark_ending_its_archives(&self) -> Option<[u8; 4]> {
         None
     }

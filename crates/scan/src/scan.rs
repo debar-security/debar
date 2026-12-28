@@ -89,7 +89,8 @@ use crate::own_bytes::{DigestsWhileRead, MatchingAllowance, OwnBytesEnd, match_o
 use crate::peak_memory::{ROOM_A_GROWN_LIST_TAKES, widened};
 use crate::program_runs::{ReadByBlocks, RunAllowance, TriggerFactsHeld, run_allowance};
 use crate::readings_of_other_parts::{
-    ObjectBegun, PlaceInAContainer, ReadFromAContainer, ReadingId, WhereAPartBegins,
+    ObjectBegun, ObjectHeldWhole, ObjectMarked, PartRead, PlaceInAContainer, ReadFromAContainer,
+    ReadingId, WhereAPartBegins,
 };
 use crate::report::{
     Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact,
@@ -608,6 +609,21 @@ struct EmbeddedFind {
     found_in: ObjectKind,
     scanned_as: ObjectKind,
     starts_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct LastTaken {
+    up_to: u64,
+    read_in: Option<ReadingId>,
+}
+
+impl LastTaken {
+    const fn at(offset: u64) -> Self {
+        Self {
+            up_to: offset,
+            read_in: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1141,7 +1157,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(match self.popped_after(flow)? {
             Child::Aborted => Flow::Abort,
             Child::Scanned | Child::Trusted => {
-                self.note_scanned_by_itself(read_from, text);
+                let last_part = self.last_part_scanned.take();
+                self.note_scanned_by_itself(read_from, text, last_part.as_ref());
                 Flow::Continue
             }
             Child::Refused(_)
@@ -1151,22 +1168,59 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
-    fn note_scanned_by_itself(&mut self, read_from: ReadFromAContainer, text: Option<TextId>) {
+    fn note_scanned_by_itself(
+        &mut self,
+        read_from: ReadFromAContainer,
+        text: Option<TextId>,
+        last_part: Option<&LastPart<'o>>,
+    ) {
         let LastPopped::ScannedOrTrusted { kind } = self.last_popped else {
             return;
         };
         if let Some(place) = read_from.place() {
             self.names_held_back.readings.scanned_by_itself(place);
         }
-        if let (Some((begins, read_by)), Some(kind)) = (read_from.begins(), kind) {
-            self.names_held_back.readings.begun_and_scanned_by_itself(
-                ObjectBegun { begins, kind },
-                read_by,
-                &self.accounts,
-            );
+        if let Some((begins, read_by)) = read_from.begins() {
+            if read_by == ReadBy::TheFormat && kind.is_some() {
+                self.names_held_back
+                    .readings
+                    .scanned_as_the_format_reads_it(begins, &self.accounts);
+            }
+            if let (Some(kind), Some(last_part)) = (kind, last_part) {
+                self.note_the_objects_held_whole(PartRead { begins, read_by }, kind, last_part);
+            }
         }
         if let Some(text) = text {
             self.names_held_back.texts.was_scanned(text);
+        }
+    }
+
+    fn note_the_objects_held_whole(
+        &mut self,
+        part: PartRead,
+        kind: ObjectKind,
+        last_part: &LastPart<'o>,
+    ) {
+        let read_apart = self.accounts.read_apart(&last_part.scanned_in_it.part);
+        let its_own = ObjectHeldWhole { starts_at: 0, kind };
+        let found = last_part.searched.objects_found.iter().map(|found| {
+            let EmbeddedObjectFound {
+                starts_at,
+                scanned_as: kind,
+            } = *found;
+            ObjectHeldWhole { starts_at, kind }
+        });
+        for object in std::iter::once(its_own).chain(found) {
+            let held = read_apart.onward_from(object.starts_at).and_then(|onward| {
+                self.modules
+                    .holds_all_it_states(object.kind, &onward)
+                    .ok()?
+            });
+            if let Some(length) = held {
+                self.names_held_back
+                    .readings
+                    .holds_whole(part, object, length, &self.accounts);
+            }
         }
     }
 
@@ -3548,7 +3602,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let last_part = self.last_part_scanned.take();
         let child = child?;
         if matches!(child, Child::Scanned | Child::Trusted) {
-            self.note_scanned_by_itself(read_from, text);
+            self.note_scanned_by_itself(read_from, text, last_part.as_ref());
+        }
+        if let Some((begins, read_by)) = read_from.begins()
+            && child.is_scanned_or_answered_for_by_the_queue()
+        {
+            let part = PartRead { begins, read_by };
+            let readings = &mut self.names_held_back.readings;
+            if child == Child::Queued || readings.holds_an_object_whole(part) {
+                readings.lies_in(part, in_the_account.lies_in(), &self.accounts);
+            }
         }
         if child.is_scanned_or_answered_for_by_the_queue()
             && let Some(account) = &mut self.current_mut().account
@@ -3678,16 +3741,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         for offset in alike.as_slice() {
             self.names_held_back
                 .readings
-                .the_format_reads_alike_what_begins_at(WhereAPartBegins {
-                    container,
-                    offset: *offset,
-                });
+                .the_format_reads_alike_what_begins_at(
+                    WhereAPartBegins {
+                        container,
+                        offset: *offset,
+                    },
+                    &self.accounts,
+                );
         }
-        self.names_held_back
-            .readings
-            .marks_settled_in(container, |lies| {
-                account.what_its_parts_scanned_around(lies).is_some()
-            });
         self.current_mut().account = Some(account);
     }
 
@@ -5443,7 +5504,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 0,
                 sought,
                 &mut OpenedStretches::default(),
-                &mut 0,
+                &mut LastTaken::default(),
             )? == Flow::Abort
             {
                 return Ok(Flow::Abort);
@@ -5586,7 +5647,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         types_found: &[TypeFound],
         opened: &mut OpenedStretches,
     ) -> Result<Flow, ScanFailure> {
-        let mut last_taken = 0u64;
+        let mut last_taken = LastTaken::default();
         let mut last_checked_end = 0u64;
         for found in types_found {
             let description = self.description(found.kind)?;
@@ -5613,16 +5674,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         continue;
                     }
                     Recording::PastTheCount => {
-                        if found.offset > last_taken
-                            && self.would_act_on_a_find(action, &description, found.kind, passed_as)
-                        {
-                            self.name_a_find_past_the_count(found.offset, action, opened);
+                        if self.would_act_on_a_find(action, &description, found.kind, passed_as) {
+                            self.find_past_the_count(found.offset, action, last_taken, opened);
                         }
                         continue;
                     }
                     Recording::WithinTheCount => {}
                 }
-                if found.offset <= last_taken {
+                if found.offset <= last_taken.up_to {
+                    if !is_looked_for_to_the_end
+                        && self.would_act_on_a_find(action, &description, found.kind, passed_as)
+                    {
+                        self.note_a_find_passed_over(found.offset, action, last_taken);
+                    }
                     if found.offset < last_checked_end
                         && last_checked_end < found.offset.saturating_add(SHORTEST_MARK)
                     {
@@ -5630,7 +5694,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     }
                     continue;
                 }
-                last_taken = found.offset;
+                last_taken = LastTaken::at(found.offset);
             }
             let current_kind = self.current().kind.unwrap_or(passed_as);
             match action {
@@ -5674,13 +5738,27 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     if checked == Flow::Abort {
                         return Ok(Flow::Abort);
                     }
-                    if last_taken > taken_before {
-                        last_checked_end = last_taken.saturating_add(1);
+                    if last_taken.up_to > taken_before.up_to {
+                        last_checked_end = last_taken.up_to.saturating_add(1);
                     }
                 }
             }
         }
         Ok(Flow::Continue)
+    }
+
+    fn find_past_the_count(
+        &mut self,
+        offset: u64,
+        action: OffsetAction,
+        last_taken: LastTaken,
+        opened: &mut OpenedStretches,
+    ) {
+        if offset > last_taken.up_to {
+            self.name_a_find_past_the_count(offset, action, opened);
+        } else {
+            self.note_a_find_passed_over(offset, action, last_taken);
+        }
     }
 
     fn name_a_find_past_the_count(
@@ -5689,26 +5767,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         action: OffsetAction,
         opened: &mut OpenedStretches,
     ) {
-        let reading = match action {
-            OffsetAction::Embedded(embedded)
-                if self.its_parts_lie_in_sectors()
-                    && offset >= u64::from(embedded.starts_before_the_match) =>
-            {
-                let starts_at = offset.saturating_sub(u64::from(embedded.starts_before_the_match));
-                let lies = starts_at..offset.saturating_add(SHORTEST_MARK);
-                if self.its_parts_scanned_around(&lies) {
-                    return;
-                }
-                let current = self.current();
-                let (container, inside) = (current.id, current.reading_of_other_parts);
-                self.names_held_back
-                    .readings
-                    .one_of_a_mark_that_may_lie_in_a_part(container, lies, inside, &self.accounts)
-            }
-            OffsetAction::Embedded(_) | OffsetAction::Recorded | OffsetAction::RetypesTheObject => {
-                None
-            }
+        let marked = if self.its_parts_lie_in_sectors() {
+            self.object_marked_at(offset, action)
+        } else {
+            None
         };
+        let inside = self.current().reading_of_other_parts;
+        let reading = marked.and_then(|marked| {
+            self.names_held_back
+                .readings
+                .one_of_a_mark_that_may_lie_in_a_part(marked, inside, &self.accounts)
+        });
         if let Some(reading) = reading {
             self.record_left_unscanned_in(reading, OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
         } else {
@@ -5717,14 +5786,36 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    fn object_marked_at(&self, offset: u64, action: OffsetAction) -> Option<ObjectMarked> {
+        let OffsetAction::Embedded(embedded) = action else {
+            return None;
+        };
+        let starts_at = offset.checked_sub(u64::from(embedded.starts_before_the_match))?;
+        Some(ObjectMarked {
+            begun: ObjectBegun {
+                begins: WhereAPartBegins {
+                    container: self.current().id,
+                    offset: starts_at,
+                },
+                kind: embedded.scanned_as,
+            },
+            mark_ends_at: offset.saturating_add(SHORTEST_MARK),
+        })
+    }
+
+    fn note_a_find_passed_over(&mut self, offset: u64, action: OffsetAction, by: LastTaken) {
+        if let Some(reading) = by.read_in
+            && let Some(marked) = self.object_marked_at(offset, action)
+        {
+            self.names_held_back
+                .readings
+                .passed_over_a_mark(reading, marked, &self.accounts);
+        }
+    }
+
     fn its_parts_lie_in_sectors(&self) -> bool {
         let account = self.current().account.as_ref();
         account.is_some_and(|account| account.its_parts_lie == ItsPartsLie::InSectors)
-    }
-
-    fn its_parts_scanned_around(&self, sought: &Range<u64>) -> bool {
-        let account = self.current().account.as_ref();
-        account.is_some_and(|account| account.what_its_parts_scanned_around(sought).is_some())
     }
 
     fn name_a_find_cut_by_the_one_before(
@@ -5752,7 +5843,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         starts_before_the_match: u64,
         sought: TypesSought,
         opened: &mut OpenedStretches,
-        last_taken: &mut u64,
+        last_taken: &mut LastTaken,
     ) -> Result<Flow, ScanFailure> {
         let beyond_the_reference = find.found_by == FoundBy::DebarAlone;
         if find.starts_at <= starts_before_the_match
@@ -5786,6 +5877,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let mut opened_beside_what_is_left = OpenedStretches::default();
         let mut opened = opened;
+        let mut reading = None;
         let (bytes, its_end) = match check {
             Ok(HeaderCheck::HoldsFewerBytesThanItsHeader { length }) => {
                 opened = &mut opened_beside_what_is_left;
@@ -5811,12 +5903,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 return self.limit_reached(limit);
             }
             Ok(HeaderCheck::Holds { length }) => {
+                reading = self.reading_of_what_begins_at(starts_at, find.scanned_as);
                 if !beyond_the_reference {
-                    *last_taken = end_of_checked_header(find.starts_at, length);
+                    *last_taken = LastTaken {
+                        up_to: end_of_checked_header(find.starts_at, length),
+                        read_in: reading,
+                    };
                 }
                 checked_extent(from, length)
             }
         };
+        let reading =
+            reading.or_else(|| self.reading_of_what_begins_at(starts_at, find.scanned_as));
         if self.is_described_as_an_executable(find.scanned_as)?
             && self
                 .settings
@@ -5824,14 +5922,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .largest_embedded_executable
                 .is_some_and(|largest| bytes.length() > largest)
         {
-            let reading = self.reading_of_what_begins_at(starts_at, find.scanned_as);
             return Ok(self.as_met_in_a_reading(reading, |scan| {
                 scan.limit_reached_silently(Limit::LargestEmbeddedExecutable)
             }));
         }
         let find = EmbeddedFind { starts_at, ..find };
         Ok(
-            match self.embedded_find_scanned(find, sought, (bytes, its_end), opened)? {
+            match self.embedded_find_scanned(find, sought, (bytes, its_end), reading, opened)? {
                 Child::Aborted => Flow::Abort,
                 Child::Scanned
                 | Child::Trusted
@@ -5934,6 +6031,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         find: EmbeddedFind,
         sought: TypesSought,
         (bytes, its_end): (Object<'o>, ItsEnd),
+        reading: Option<ReadingId>,
         opened: &mut OpenedStretches,
     ) -> Result<Child, ScanFailure> {
         if self.nested_in_a_certificate_table() {
@@ -5965,7 +6063,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         bytes.note_the_object_it_was_found_in(&self.current().bytes);
         let opened_in_place = opened.opened(find.starts_at, bytes, its_end);
         let mut child = FoundChild::embedded(self.embedding_of(&find), kind, opened_in_place);
-        child.begins.reading_of_other_parts = self.reading_of_what_begins_at(find.starts_at, kind);
+        child.begins.reading_of_other_parts = reading;
         let outcome = self.found_child(found_by, child)?;
         if kind == FOUND_AS_ONE_MEMBER && outcome.is_scanned_or_answered_for_by_the_queue() {
             self.note_a_member_scanned_where_it_starts(find.starts_at);

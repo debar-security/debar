@@ -40,8 +40,8 @@ use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     run, scratch_directory, write_file,
 };
-use flate2::Compression;
 use flate2::write::ZlibEncoder;
+use flate2::{Compression, GzBuilder};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -6484,6 +6484,7 @@ fn a_protected_document_is_named_whether_or_not_it_is_decrypted() {
 }
 
 const CABINET_TYPES: &str = "\
+0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ
 0:0:4d534346:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
 1:*:4d534346:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
 ";
@@ -6565,6 +6566,55 @@ fn installer_of(packed: &[u8]) -> (Vec<u8>, usize) {
     (document, starts / LARGE_SECTOR_BYTES - 1)
 }
 
+fn stored_cabinet(length: usize) -> Vec<u8> {
+    let contents = bytes_that_do_not_compress(length);
+    cabinet(&[Folder::of(
+        CabinetCompression::Stored,
+        vec![File::new("stored.bin", &contents)],
+    )])
+    .unwrap()
+}
+
+fn small_cabinet(contents: &[u8]) -> Vec<u8> {
+    cabinet(&[Folder::of(
+        CabinetCompression::Mszip,
+        vec![File::new("small.txt", contents)],
+    )])
+    .unwrap()
+}
+
+fn gzip_file_with_a_field_of(field: &[u8]) -> Vec<u8> {
+    let mut packed = GzBuilder::new()
+        .extra(field)
+        .write(Vec::new(), Compression::default());
+    packed
+        .write_all(&bytes_that_do_not_compress(MINI_STREAM_CUTOFF_BYTES))
+        .unwrap();
+    packed.finish().unwrap()
+}
+
+fn with_a_free_sector_before_the_last(
+    mut document: Vec<u8>,
+    last: usize,
+    in_the_free_sector: &[u8],
+) -> Vec<u8> {
+    let moved_to = document.len() / LARGE_SECTOR_BYTES - 1;
+    assert_eq!(moved_to, last + 1);
+    let freed = large_sector_at(last)..large_sector_at(last + 1);
+    document.extend_from_within(freed.clone());
+    let mut held = in_the_free_sector.to_vec();
+    held.resize(LARGE_SECTOR_BYTES, 0);
+    document[freed].copy_from_slice(&held);
+    let first_entry = large_sector_at(0);
+    let entry = |sector: usize| first_entry + 4 * sector..first_entry + 4 * (sector + 1);
+    let end_of_the_chain: [u8; 4] = document[entry(last)].try_into().unwrap();
+    let free: [u8; 4] = document[entry(moved_to)].try_into().unwrap();
+    document[entry(last - 1)].copy_from_slice(&u32::try_from(moved_to).unwrap().to_le_bytes());
+    document[entry(moved_to)].copy_from_slice(&end_of_the_chain);
+    document[entry(last)].copy_from_slice(&free);
+    document
+}
+
 #[test]
 fn a_cabinet_in_an_installer_is_scanned_whole_wherever_its_sectors_lie() {
     const REQUIREMENT: &str = "A Cabinet In An Installer Is Scanned Whole Wherever Its Sectors Lie";
@@ -6637,9 +6687,42 @@ fn a_cabinet_in_an_installer_is_scanned_whole_wherever_its_sectors_lie() {
         named.contains(&"damaged-structure".to_owned()),
         "{REQUIREMENT}"
     );
+}
+
+#[test]
+fn what_a_search_of_a_documents_raw_bytes_meets_is_named_unless_a_stream_holds_it_whole() {
+    const REQUIREMENT: &str =
+        "What A Search Of A Document's Raw Bytes Meets Is Named Unless A Stream Holds It Whole";
+    let (directory, compiled) =
+        databases_with("ole2-raw-search", &[("cabinets.ftm", CABINET_TYPES)]);
+    let scanned = |contents: &[u8]| scanned_at_the_defaults(&directory, &compiled, contents);
+    let hidden = small_cabinet(MEMBER_BODY);
+    for (in_the_free_sector, verdict_expected, names_expected) in [
+        (&[][..], "clean", vec![]),
+        (&hidden, "incomplete", vec!["damaged-structure"]),
+    ] {
+        let (document, starts) = installer_of(&stored_cabinet(3 * LARGE_SECTOR_BYTES));
+        let (verdict, _, named) = scanned(&with_a_free_sector_before_the_last(
+            document,
+            starts + 3,
+            in_the_free_sector,
+        ));
+        assert_eq!(
+            (verdict.as_str(), named),
+            (
+                verdict_expected,
+                names_expected.into_iter().map(str::to_owned).collect()
+            ),
+            "{REQUIREMENT}"
+        );
+    }
 
     let marks = |count: usize| {
-        let mark = [&[1, 2, 3, 0xfe, 0xff, 0, 0x10, 0x11][..], b"MSCF\0\0\0\0"].concat();
+        let mark = [
+            &[1, 2, 3, 0xfe, 0xff, 0, 0x10, 0x11][..],
+            &small_cabinet(b"an ordinary file"),
+        ]
+        .concat();
         let mut stream = [b"\0\x01binary", &mark.repeat(count)[..]].concat();
         stream.resize(MINI_STREAM_CUTOFF_BYTES, 1);
         stream
@@ -6666,6 +6749,22 @@ fn a_cabinet_in_an_installer_is_scanned_whole_wherever_its_sectors_lie() {
             past_the_count_is_named(6, 0, 6),
         ],
         [false, true, true],
+        "{REQUIREMENT}"
+    );
+
+    let (document, _) = ole2_document_in_sectors_of(
+        LARGE_SECTOR_BYTES,
+        &[
+            Node::stream("first", &marks(6)),
+            Node::stream("second", &marks(6)),
+            Node::stream("third", &gzip_file_with_a_field_of(&hidden)),
+        ],
+    );
+    let (verdict, _, named) = scanned(&document);
+    assert_eq!(verdict, "incomplete", "{REQUIREMENT}");
+    assert_eq!(
+        named,
+        ["object-found-past-the-recorded-count"],
         "{REQUIREMENT}"
     );
 }

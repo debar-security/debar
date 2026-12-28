@@ -94,10 +94,9 @@ impl NamesHeldBack {
             return Vec::new();
         }
         let texts = self.texts.weighed();
+        let answered = self.readings.answered_by_other_parts();
         names.retain(|held| match (held.met_in, &held.name) {
-            (MetIn::AReadingOfOtherParts(reading), _) => {
-                !self.readings.all_of_it_was_scanned_by_other_parts(reading)
-            }
+            (MetIn::AReadingOfOtherParts(reading), _) => !answered.holds(reading),
             (MetIn::ATextOfAMessage(name), Name::LeftOut(_)) => {
                 !texts.answer(name, HeldAgainst::StatedDecoding)
             }

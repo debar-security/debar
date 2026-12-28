@@ -51,6 +51,13 @@ impl PartInTheAccount {
             ended,
         }
     }
+
+    pub(crate) fn lies_in(&self) -> &[ObjectWindow] {
+        match &self.from {
+            Some(ReadFrom::TheObject(lies)) => lies.in_the_order_read(),
+            _ => &[],
+        }
+    }
 }
 
 impl AccountOfAnObject {

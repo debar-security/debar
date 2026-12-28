@@ -604,12 +604,32 @@ fn scanned_under_half_a_kibibyte(name: &str) -> String {
     )
 }
 
-fn an_installer_names_the_limit(case: &Case, before: &[u8]) -> bool {
+fn with_a_section_of(executable: &[u8], raw_bytes: u32) -> Vec<u8> {
+    const LAST_FIELD_OF_THE_DOS_HEADER: usize = 0x3c;
+    const OPTIONAL_HEADER_BYTES_AT: usize = 20;
+    const OPTIONAL_HEADER_AT: usize = 24;
+    const RAW_BYTES_AT: usize = 16;
+    let mut executable = executable.to_vec();
+    let number = |at: usize, bytes: usize| {
+        executable[at..at + bytes]
+            .iter()
+            .rev()
+            .fold(0, |number, byte| (number << 8) | usize::from(*byte))
+    };
+    let new_header = number(LAST_FIELD_OF_THE_DOS_HEADER, 4);
+    let section =
+        new_header + OPTIONAL_HEADER_AT + number(new_header + OPTIONAL_HEADER_BYTES_AT, 2);
+    executable[section + RAW_BYTES_AT..section + RAW_BYTES_AT + 4]
+        .copy_from_slice(&raw_bytes.to_le_bytes());
+    executable
+}
+
+fn an_installer_names_the_limit(before: &[u8], executable: &[u8]) -> bool {
     let (directory, compiled) = databases(
         "largest-executable-in-an-installer",
         &[("types.ftm", EXECUTABLE_TYPES.to_owned())],
     );
-    let mut stream = [before, &case.sample[1024..2048]].concat();
+    let mut stream = [before, executable].concat();
     stream.resize(8 << 10, 0);
     let (document, _) = ole2_document_in_sectors_of(
         512,
@@ -683,13 +703,18 @@ fn limits_embedded_executable_size_bounds_the_executables_found_inside_another_f
         at_one_kibibyte.contains("embedded-executable-size"),
         "{REQUIREMENT}: the limit is named: {at_one_kibibyte}"
     );
+    let executable = &case.sample[1024..2048];
     assert!(
-        !an_installer_names_the_limit(&case, b""),
+        !an_installer_names_the_limit(b"", executable),
         "{REQUIREMENT}: each stream was scanned as the executable it is"
     );
     assert!(
-        an_installer_names_the_limit(&case, b"other bytes"),
+        an_installer_names_the_limit(b"other bytes", executable),
         "{REQUIREMENT}: no stream begins where the executable does"
+    );
+    assert!(
+        an_installer_names_the_limit(b"", &with_a_section_of(executable, 9 << 10)),
+        "{REQUIREMENT}: the executable goes on past the end of its stream"
     );
     let invalid_headers = scanned_under_half_a_kibibyte("e03_lfanew_zero");
     assert!(
