@@ -8,6 +8,7 @@ use crate::report::LayerId;
 
 const ROOM_FOR_A_PLACE: u64 = 128;
 const UNITS_FOR_A_PLACE: u64 = 32;
+const UNITS_FOR_FINDING_AN_OBJECT_HELD_WHOLE: u64 = 32;
 const PARTS_IN_THE_ROOM_OF_CONTAINERS: NonZeroU64 = NonZeroU64::new(4).unwrap();
 const EITHER_READING: [ReadBy; 2] = [ReadBy::TheFormat, ReadBy::TheReferenceAlone];
 
@@ -144,7 +145,7 @@ struct StretchOfAPart {
     into_the_part: u64,
 }
 
-struct WhereObjectsAreHeldWhole(BTreeMap<ObjectBegun, u64>);
+struct WhereObjectsAreHeldWhole(Vec<(ObjectBegun, u64)>);
 
 struct Reading {
     inside: Option<ReadingId>,
@@ -384,7 +385,13 @@ impl ReadingsOfOtherParts {
         length: u64,
         accounts: &Accounts,
     ) {
-        if self.alone_there(part).is_some() && self.has_room_for_one_of_a_part(accounts) {
+        if self.alone_there(part).is_some()
+            && accounts
+                .work()
+                .charge_within_the_budget(UNITS_FOR_FINDING_AN_OBJECT_HELD_WHOLE)
+                .is_ok()
+            && self.has_room_for_one_of_a_part(accounts)
+        {
             self.held_whole.insert((part, object), length);
         }
     }
@@ -470,7 +477,7 @@ impl ReadingsOfOtherParts {
     }
 
     fn where_objects_are_held_whole(&self) -> WhereObjectsAreHeldWhole {
-        let mut held: BTreeMap<ObjectBegun, u64> = BTreeMap::new();
+        let mut held = Vec::with_capacity(self.held_whole.len());
         for ((part, starts_at), stretch) in &self.stretches {
             if self.alone_there(*part).is_none()
                 || !self.is_read_by_the_format_too(part.begins, part.read_by)
@@ -491,10 +498,10 @@ impl ReadingsOfOtherParts {
                     },
                     kind: object.kind,
                 };
-                let ends_at = held.entry(begun).or_default();
-                *ends_at = stretch.ends_at.max(*ends_at);
+                held.push((begun, stretch.ends_at));
             }
         }
+        held.sort_unstable();
         WhereObjectsAreHeldWhole(held)
     }
 
@@ -588,9 +595,11 @@ impl ReadingsOfOtherParts {
 
 impl WhereObjectsAreHeldWhole {
     fn holds(&self, mark: ObjectMarked) -> bool {
-        self.0
-            .get(&mark.begun)
-            .is_some_and(|ends_at| mark.mark_ends_at <= *ends_at)
+        let behind_those_there = self.0.partition_point(|(begun, _)| *begun <= mark.begun);
+        behind_those_there
+            .checked_sub(1)
+            .and_then(|last| self.0.get(last))
+            .is_some_and(|(begun, ends_at)| *begun == mark.begun && mark.mark_ends_at <= *ends_at)
     }
 }
 

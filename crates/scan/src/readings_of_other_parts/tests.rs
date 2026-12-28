@@ -6,7 +6,8 @@ use debar_matching::WorkMeter;
 
 use super::{
     ObjectBegun, ObjectHeldWhole, ObjectMarked, PARTS_IN_THE_ROOM_OF_CONTAINERS, PartRead,
-    ROOM_FOR_A_PLACE, ReadingId, ReadingsOfOtherParts, UNITS_FOR_A_PLACE, WhereAPartBegins,
+    ROOM_FOR_A_PLACE, ReadingId, ReadingsOfOtherParts, UNITS_FOR_A_PLACE,
+    UNITS_FOR_FINDING_AN_OBJECT_HELD_WHOLE, WhereAPartBegins,
 };
 use crate::report::LayerId;
 
@@ -330,6 +331,73 @@ fn a_part_that_overlaps_another_takes_nothing_from_what_the_other_answers_for() 
 }
 
 #[test]
+fn a_mark_is_answered_for_only_from_the_stretch_its_object_starts_in() {
+    let mut settling = Settling::new();
+    let at_its_start = settling.marked(cabinet_marked_at(512));
+    let at_its_second_stretch = settling.marked(cabinet_marked_at(4_096));
+    let part = PartRead {
+        begins: at(512),
+        read_by: ReadBy::TheFormat,
+    };
+    settling.holds(part, ITSELF);
+    settling.lies(part, &[(512, 512), (4_096, 512)]);
+    assert!(settling.is_answered(at_its_start));
+    assert!(!settling.is_answered(at_its_second_stretch));
+}
+
+#[test]
+fn of_two_parts_holding_one_object_the_one_that_goes_on_further_answers_for_its_mark() {
+    for ends_of_the_first_and_the_second in [[1_538, 2_560], [2_560, 1_538]] {
+        let mut settling = Settling::new();
+        let mark = settling.marked(cabinet_marked_at(1_536));
+        for (begins, ends) in [512, 1_024]
+            .into_iter()
+            .zip(ends_of_the_first_and_the_second)
+        {
+            let part = PartRead {
+                begins: at(begins),
+                read_by: ReadBy::TheFormat,
+            };
+            let object = ObjectHeldWhole {
+                starts_at: 1_536 - begins,
+                ..ITSELF
+            };
+            settling.holds(part, object);
+            settling.lies(part, &[(begins, ends - begins)]);
+        }
+        assert!(settling.is_answered(mark));
+    }
+}
+
+#[test]
+fn a_mark_passed_over_lies_in_the_object_only_whole_and_in_its_own_container() {
+    let passing = |container: u64, offset: u64| {
+        let mut settling = Settling::new();
+        let found = settling.found(CABINET);
+        settling.holds(BY_THE_FORMAT, ITSELF);
+        settling.lies(BY_THE_FORMAT, &[(BEGINS.offset, 1_024), (8_192, 1_024)]);
+        let over = ObjectMarked {
+            begun: ObjectBegun {
+                begins: WhereAPartBegins {
+                    container: LayerId(container),
+                    offset,
+                },
+                ..CABINET
+            },
+            mark_ends_at: offset + 4,
+        };
+        settling
+            .readings
+            .passed_over_a_mark(found, over, &settling.accounts);
+        settling.is_answered(found)
+    };
+    let last_whole = BEGINS.offset + 1_024 - 4;
+    assert!(passing(0, last_whole));
+    assert!(!passing(0, last_whole + 1));
+    assert!(!passing(1, last_whole));
+}
+
+#[test]
 fn an_object_read_past_its_part_is_answered_for_only_with_every_mark_it_passed_over() {
     let passing = |over: ObjectMarked| {
         let mut settling = Settling::new();
@@ -444,6 +512,22 @@ fn a_part_there_was_no_room_to_keep_leaves_every_reading_unanswered() {
         ..BY_THE_FORMAT
     });
     assert!(!settling.is_answered(found) && !settling.is_answered(cut_short));
+}
+
+#[test]
+fn an_object_held_whole_is_kept_only_with_the_work_of_keeping_and_of_finding_it() {
+    const OBJECT_PART_AND_READING: u64 = 3;
+    let work = OBJECT_PART_AND_READING * UNITS_FOR_A_PLACE + UNITS_FOR_FINDING_AN_OBJECT_HELD_WHOLE;
+    let is_answered_within = |work: u64| {
+        let accounts = Accounts::kept_apart(BoundedMemory::default(), WorkMeter::allowing(work));
+        let readings = ReadingsOfOtherParts::kept_in(&accounts, &BoundedMemory::default());
+        let mut settling = Settling { readings, accounts };
+        let found = settling.found(CABINET);
+        settling.holds(BY_THE_FORMAT, ITSELF);
+        settling.is_answered(found)
+    };
+    assert!(is_answered_within(work));
+    assert!(!is_answered_within(work - 1));
 }
 
 #[test]
