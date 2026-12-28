@@ -2169,10 +2169,13 @@ fn what_debar_cannot_read_of_an_installshield_installer_is_named() {
         left_out_of_a_set_behind_a_program(&scanner, REQUIREMENT, edition);
         let native = scanner.native(
             &CabinetSet::in_one_cabinet(edition, &files),
-            &["--memory.extra-content=20KiB"],
+            &["--limits.extra-content-objects=0"],
         );
         assert!(
-            native.named.iter().any(|limit| limit == "extra-content"),
+            native
+                .named
+                .iter()
+                .any(|limit| limit == "extra-content-objects"),
             "{REQUIREMENT}: {:?}",
             native.findings
         );

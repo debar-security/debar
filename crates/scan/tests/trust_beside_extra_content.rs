@@ -14,7 +14,7 @@ use debar_image::{
 use debar_platform::input::InputError;
 use debar_scan::{
     CertificateTrust, ExtraContentLimits, FormatModules, Limit, Matching, ObjectBytes, ScanReport,
-    ScanSettings, Unobserved, scan_with_modules,
+    ScanSettings, SpillSpace, Unobserved, scan_with_modules,
 };
 use test_container::{
     ContainerWriter, GENERIC, MAGIC, RECOGNITION, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER,
@@ -103,6 +103,8 @@ fn scanned(
         ..ScanSettings::default()
     };
     settings.limits.extra_content = extra;
+    settings.limits.most_produced_bytes_held = Some(extra.most_bytes_held);
+    settings.limits.spill_space = SpillSpace::Bounded(0);
     scan_with_modules(
         &image,
         &Held(file),
@@ -201,11 +203,14 @@ fn a_signed_executable_found_as_extra_content_never_names_the_extra_size_for_tru
             "{report:?}"
         );
     }
-    let mut trusting_but_for_trust_memory = limits_named(&trusting);
-    trusting_but_for_trust_memory.retain(|limit| *limit != Limit::SignatureTrustMemory);
-    assert_eq!(trusting_but_for_trust_memory, limits_named(&not_trusting));
+    let mut trusting_but_for_the_spill_space = limits_named(&trusting);
+    trusting_but_for_the_spill_space.retain(|limit| *limit != Limit::SpillSpace);
+    assert_eq!(
+        trusting_but_for_the_spill_space,
+        limits_named(&not_trusting)
+    );
     assert!(
-        limits_named(&trusting).contains(&Limit::SignatureTrustMemory),
+        limits_named(&trusting).contains(&Limit::SpillSpace),
         "{trusting:?}"
     );
 }
