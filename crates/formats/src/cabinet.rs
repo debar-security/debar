@@ -18,7 +18,9 @@ use debar_image::ObjectKind;
 use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
-use crate::cabinet::catalogue::{HeaderAndTables, header_and_tables};
+use crate::cabinet::catalogue::{
+    HeaderAndTables, header_and_tables, length_declared_with_room_for_the_header,
+};
 use crate::cabinet::files::CabinetFiles;
 use crate::context::ModuleContext;
 use crate::formats::Format;
@@ -85,6 +87,10 @@ impl FormatModule for CabinetArchives {
                 because: "four letters with no cabinet header after them",
             },
         })
+    }
+
+    fn length_it_states(&self, object: &Object<'_>) -> Result<Option<u64>, InputError> {
+        length_declared_with_room_for_the_header(object)
     }
 }
 

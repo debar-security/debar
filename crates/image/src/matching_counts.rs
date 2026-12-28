@@ -20,9 +20,10 @@ pub struct MatchingCounts {
     pub macro_match_reach: u64,
     pub window_overlap: u64,
     pub part_ends_in_reach: u64,
+    pub program_trigger_place_bytes: u64,
 }
 
-pub(crate) const COUNTED_FIELDS: usize = 16;
+pub(crate) const COUNTED_FIELDS: usize = 17;
 
 impl MatchingCounts {
     #[must_use]
@@ -44,6 +45,8 @@ impl MatchingCounts {
             counted_matches_at_most: logical.map_or(0, LogicalGroup::counted_matches_at_most),
             program_trigger_subsignatures: logical
                 .map_or(0, LogicalGroup::program_trigger_subsignature_count),
+            program_trigger_place_bytes: logical
+                .map_or(0, LogicalGroup::program_trigger_place_bytes),
             armed_programs: pattern.map_or(0, |view| u64::from(view.armed_programs())),
             armed_at_one_position: pattern
                 .map_or(0, |view| u64::from(view.armed_at_one_position())),
@@ -96,6 +99,7 @@ impl MatchingCounts {
             self.macro_match_reach,
             self.window_overlap,
             self.part_ends_in_reach,
+            self.program_trigger_place_bytes,
         ]
         .into_iter()
     }
@@ -119,6 +123,7 @@ impl MatchingCounts {
             macro_match_reach: next(),
             window_overlap: next(),
             part_ends_in_reach: next(),
+            program_trigger_place_bytes: next(),
         }
     }
 }
