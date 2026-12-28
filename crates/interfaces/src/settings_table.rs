@@ -470,7 +470,7 @@ pub fn settings_table() -> [Setting; 89] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_SCAN),
             },
-            does: "The most bytes one scan covers, the file and every object extracted from it together; an object that does not fit what is left is skipped.",
+            does: "The most bytes one scan covers, the file and every object extracted from it together; an object that does not fit what is left is skipped. Extra content (see `memory.extra-content`) counts against as much again of its own, never against this.",
             bound: Bound::Ceiling {
                 bounds: "the bytes one scan covers",
                 sizing: "disk: the spill of one scan can take twice this much; processor: time grows with the bytes scanned",
@@ -937,10 +937,10 @@ pub fn settings_table() -> [Setting; 89] {
                 default: DEFAULT_MOST_EXTRA_BYTES_HELD,
                 largest: MOST_EXTRA_BYTES_HELD_TAKEN,
             },
-            does: "The most bytes of extra content one scan holds in memory at once. Extra content is what Debar scans beyond what the signature format's reference scanner scans, such as a RAR 5 archive inside another file, and everything found inside it; `docs/beyond-the-reference/` lists it. It is scanned after every other object of the file, so it never takes room, time or a place under a limit from them. An extra object whose bytes are not read straight from the scanned file is held until then, one that is takes only what finds it again, such as an OLE2 stream's place and the sector tables read to follow it, one decoded and kept with other content already takes only the list of the places it is joined from, and what modules produce from extra content is held while it is scanned; what a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is held in memory too, never spilled. What a mail message is read again with, its boundaries and a record of 16 bytes for each part already scanned, is held here too. An object or decompressed content that does not fit is not scanned, `extra-content` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.",
+            does: "The most bytes of extra content one scan holds in memory while it waits to be scanned. Extra content is what Debar scans beyond what the signature format's reference scanner scans, such as a RAR 5 archive inside another file, and everything found inside it; `docs/beyond-the-reference/` lists it. It is scanned after every other object of the file, so it never takes room, time or a place under a limit from them. An extra object whose bytes are not read straight from the scanned file is held until then, one that is takes only what finds it again, such as an OLE2 stream's place and the sector tables read to follow it, one decoded and kept with other content already takes only the list of the places it is joined from. What modules produce from extra content once it is scanned, such as what a CAB file inside it decompresses to, is kept as the content of the file's other objects was, within `memory.produced-bytes` and in the scan's spill beyond it, and not here. What a mail message is read again with, its boundaries and a record of 16 bytes for each part already scanned, is held here too. An object that does not fit is not scanned, `extra-content` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.",
             bound: Bound::Ceiling {
-                bounds: "the memory one scan holds for extra content",
-                sizing: "peak memory per scan grows by up to this amount, beside `memory.produced-bytes`; disk: none, as extra content never spills; processor: none beyond the work `limits.extra-content-work` bounds",
+                bounds: "the memory one scan holds for extra content that waits",
+                sizing: "peak memory per scan grows by up to this amount, beside `memory.produced-bytes`; disk: none, as what waits never spills; processor: none beyond the work `limits.extra-content-work` bounds",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
