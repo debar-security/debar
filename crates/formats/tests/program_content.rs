@@ -579,7 +579,7 @@ fn handed_back_content_is_scanned_as_the_kind_last_chosen() {
             (text, b"text".to_vec()),
             (text, b"still text".to_vec()),
             (
-                ContentScannedAs::Given(ObjectKind::Untyped),
+                ContentScannedAs::Given(ObjectKind::WithoutAName),
                 b"without a kind".to_vec()
             ),
         ]

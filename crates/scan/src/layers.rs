@@ -48,6 +48,7 @@ impl Embedding {
 pub(crate) enum Arrival {
     TopLevel,
     Part,
+    RawDataOfItsParent,
     OwnBytesOnly,
     PartAnotherOpensAs(ObjectKind),
     NormalisedPart,
@@ -70,6 +71,7 @@ impl Arrival {
             Self::View(_) | Self::MatchedAlone => SetupWork::ViewTakenUp,
             Self::TopLevel
             | Self::Part
+            | Self::RawDataOfItsParent
             | Self::OwnBytesOnly
             | Self::PartAnotherOpensAs(_)
             | Self::NormalisedPart
@@ -82,6 +84,7 @@ impl Arrival {
     const fn gives_the_layer_bytes_of_its_own(self) -> bool {
         match self {
             Self::Part
+            | Self::RawDataOfItsParent
             | Self::PartAnotherOpensAs(_)
             | Self::OwnBytesOnly
             | Self::NormalisedPart
@@ -104,7 +107,11 @@ impl Arrival {
 
     pub(crate) const fn brings_bytes_no_other_layer_searches(self) -> bool {
         match self {
-            Self::TopLevel | Self::Part | Self::PartAnotherOpensAs(_) | Self::Retyped => true,
+            Self::TopLevel
+            | Self::Part
+            | Self::RawDataOfItsParent
+            | Self::PartAnotherOpensAs(_)
+            | Self::Retyped => true,
             Self::Embedded(_)
             | Self::OwnBytesOnly
             | Self::View(_)
@@ -112,6 +119,10 @@ impl Arrival {
             | Self::NormalisedPart
             | Self::ReadAgain => false,
         }
+    }
+
+    pub(crate) const fn is_an_object_of_its_own(self) -> bool {
+        !matches!(self, Self::RawDataOfItsParent)
     }
 
     pub(crate) const fn has_its_hashes_looked_up(self) -> bool {
@@ -137,6 +148,7 @@ impl Arrival {
             Self::Embedded(Embedding::MemberToldOfByItsListing(told)) => Some(told),
             Self::TopLevel
             | Self::Part
+            | Self::RawDataOfItsParent
             | Self::OwnBytesOnly
             | Self::PartAnotherOpensAs(_)
             | Self::NormalisedPart
@@ -342,6 +354,7 @@ impl<'o> Layer<'o> {
                 Arrival::Retyped => parent.within,
                 Arrival::TopLevel
                 | Arrival::Part
+                | Arrival::RawDataOfItsParent
                 | Arrival::OwnBytesOnly
                 | Arrival::PartAnotherOpensAs(_)
                 | Arrival::NormalisedPart

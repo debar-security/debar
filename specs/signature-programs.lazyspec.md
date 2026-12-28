@@ -58,6 +58,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 - At each, the programs attached to PDFs run in the databases' order: those with no trigger, and those whose trigger matched in the PDF or in a view of it. A strong name ends a scan that stops at the first detection.
 - A run reads the PDF itself, and after an extracted object that object's bytes in its place.
 - It sees which point it runs at, the PDF's flags, and each object's number, marks, place and size: none before they are found, and at most 65,536 of the PDF's own.
+- What a run writes at any of the points is scanned as what any other program writes, and counts against `limits.objects` and `limits.scan-size` as any object.
 - What Debar alone reads in a PDF, such as an object past those, is scanned and has no point, and the last point comes before it.
 - The runs count against `limits.all-programs-work` as any other: their work grows in proportion to the objects extracted and to the programs.
 
@@ -91,6 +92,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 - Its own bytes are matched also where they are not of that kind, and the same bytes handed back again as another kind are scanned as that one.
 - The number for no kind has the content recognised again, and a number past the format's last changes nothing and answers failure.
 - Content of a kind the format scans nothing of is not scanned, and the run is told so.
+- Content of a number up to the last that the format gives no name is matched by the signatures for every file, is of no kind a container condition names, and is admitted, counted and nested as any other; a comparison report lists it as an object without a type.
 - What such content may start, the program that wrote it among it, ends at `limits.depth` and `limits.objects` as it does for content that is recognised.
 
 ## A Program Reads What It Wrote As It Reads Its Object, Until It Turns Back
