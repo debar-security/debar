@@ -753,6 +753,9 @@ const FORMS_OF_REGULAR_EXPRESSIONS: &[Form] = &[
     (r"q\Ka\Kz", "", b"qaz", b"qz"),
     (r"(*NOTEMPTY)qa\K(?:z|)", "", b"qaz", b"qab"),
     (r"(?!x?(y)?+x)x12", "", b"start x12 end", b"start x1 end"),
+    (r"(?!x?(?>y|())x)[xz]12", "", b"z12", b"x12"),
+    (r"(?!x?(z|)(y)?+x)x12", "", b"x12", b"x1"),
+    (r"q(\S+)\hz(?1)?", "", b"qx\xa0z", b"qxyz"),
     (r"(*NO_AUTO_POSSESS)x?(y)?+x12", "", b"x12", b"x13"),
     (r"(?!\S+\h)q\xa0()", "", b"q\xa0", b"q "),
     (r"(?!.+\R)q\x85z", "", b"q\x85z", b"q\nz"),
@@ -775,6 +778,7 @@ const CALLS_OF_GROUPS: &[Form] = &[
     (r"q(a(b)c)(?1)(?2)z", "", b"qabcabcbz", b"qabcabbz"),
     (r"q(a+)b(?1)az", "", b"qabaaz", b"qabaz"),
     (r"q((?:(?(R)a|b(?1))?)*)z", "", b"qbaabaz", b"qbaabcz"),
+    (r"q((?>(?:(?(R)a|b(?1))?)*))z", "", b"qbbz", b"qbby"),
     (
         r"q(?:(a(?2))){2}z(?(DEFINE)(\1b|c))",
         "",

@@ -1021,10 +1021,13 @@ impl<'t> Compiler<'t> {
         one_must_match: bool,
         written: WrittenBehind,
     ) -> Result<(), BacktrackingNotCompiled> {
-        let within = match item.as_written_within() {
-            ExpressionTree::Capture { item, .. } => item,
-            item => item,
-        };
+        let mut within = item;
+        while let ExpressionTree::Capture { item, .. }
+        | ExpressionTree::Atomic(item)
+        | ExpressionTree::Written { item, .. } = within
+        {
+            within = item;
+        }
         let counted = if matches!(within, ExpressionTree::Alternation(_)) {
             TURN_COUNTED_BY_ITS_BRANCHES
         } else {

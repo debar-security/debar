@@ -2053,20 +2053,20 @@ mod tests {
         let atomic = |item| ExpressionTree::Atomic(Box::new(item));
         let captures =
             || ExpressionTree::Concat((1..=100).map(|group| captured(group, one())).collect());
-        let plain = work_for_each_turn(one(), 1);
-        let framed = work_for_each_turn(atomic(one()), 1);
-        assert!(framed >= plain + 4, "{framed} after {plain} units");
+        let plain = work_for_each_turn(captured(1, one()), 1);
+        let framed = work_for_each_turn(atomic(captured(1, one())), 1);
+        assert!(framed >= plain + 9, "{framed} after {plain} units");
         let with_captures = work_for_each_turn(captures(), 100);
         let framed_with_captures = work_for_each_turn(atomic(captures()), 100);
-        assert!(
-            framed_with_captures >= with_captures + 200,
-            "{framed_with_captures} after {with_captures} units"
-        );
         let many = captured(101, captures());
         let called = ExpressionTree::Concat(vec![many, ExpressionTree::Call { group: 101 }]);
         let called = work_for_each_turn(called, 200);
         assert!(
-            called >= 2 * with_captures + 350,
+            framed_with_captures >= with_captures + 200,
+            "{framed_with_captures} after {with_captures} units"
+        );
+        assert!(
+            called >= 2 * with_captures + 622,
             "{called} after {with_captures} units"
         );
     }

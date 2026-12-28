@@ -1283,3 +1283,40 @@ fn what_an_atomic_group_captured_is_kept_once_for_each_capture() {
     let subject = [b"a".repeat(200_000).as_slice(), b"ba"].concat();
     assert_eq!(found(&groups, &subject), Some((0, 200_002)));
 }
+
+#[test]
+fn a_turn_of_a_possessive_group_takes_no_step_beside_those_of_its_branches() {
+    const TURNS: u64 = 100;
+    let branches = || alternation(vec![bytes(b"x"), bytes(b"c"), bytes(b"d")]);
+    let kept = |item| ExpressionTree::Atomic(Box::new(item));
+    let subject = b"c".repeat(100);
+    for turn in [
+        branches(),
+        kept(branches()),
+        kept(kept(branches())),
+        capture(1, kept(branches())),
+    ] {
+        let loops = concat(vec![
+            repeat(turn, 0, None, Greed::Possessive),
+            reference(2),
+            capture(2, ExpressionTree::Empty),
+        ]);
+        let steps = steps_needed(&loops, &subject);
+        assert!((2 * TURNS..=2 * TURNS + 5).contains(&steps), "{steps}");
+    }
+}
+
+#[test]
+fn what_the_turns_of_a_possessive_group_captured_is_kept_once() {
+    let captures = concat((1..=4).map(|group| capture(group, bytes(b"a"))).collect());
+    let loops = concat(vec![
+        repeat(captures, 0, None, Greed::Possessive),
+        reference(4),
+        bytes(b"b"),
+    ]);
+    let turns = b"a".repeat(80_000);
+    assert_eq!(
+        found(&loops, &[turns.as_slice(), b"ab"].concat()),
+        Some((0, 80_002))
+    );
+}
