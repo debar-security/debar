@@ -3109,7 +3109,7 @@ fn a_header_that_breaks_off_is_named_where_what_follows_may_be_read_in_another_w
         ("x-words", format!("words\n{words}")),
         ("8-bit-base64", format!("words\n{words}")),
         ("7bit", format!("words\nX-Id: 1\n{in_base64}")),
-        ("7bit", format!(" \n{in_base64}X-Id: 1\n")),
+        ("7bit", format!(" \n{MARKER_IN_BASE64}\nX-Id: 1\n")),
         ("x-uuencode", format!("words\nX-Id: 1\n{in_base64}")),
         ("base64", format!("words\n{words}")),
         ("quoted-printable", format!("words\nX-Id: 1\n{words}")),
