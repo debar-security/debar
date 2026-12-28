@@ -405,8 +405,8 @@ impl<'o> Extraction<'_, 'o> {
             dictionary_length,
             declared,
             length,
-            deciphered_as,
             deciphering,
+            ..
         }: StreamDecided,
         wanted: Wanted,
         context: &mut ModuleContext,
@@ -429,9 +429,8 @@ impl<'o> Extraction<'_, 'o> {
         } else {
             Keeping::APart
         };
-        let is_left_encoded = deciphered_as == DecipheredAs::WithoutTheKeyItNeeds;
         let (window, measured) = match deciphering {
-            Deciphering::Refused => (window, refused_deciphering(is_left_encoded)),
+            Deciphering::Refused => (window, refused_deciphering()),
             Deciphering::Copied => self.measured(window, object, &mut keeping, context)?,
             Deciphering::Deciphered(cipher) => {
                 let window = window.deciphered_with(cipher);
@@ -904,14 +903,14 @@ struct DecodedObjectStream<'w, 'o> {
     layout: ObjectStreamLayout,
 }
 
-fn refused_deciphering(left_encoded: bool) -> Measured {
+fn refused_deciphering() -> Measured {
     Measured {
         verdict: ChainVerdict {
             scanned: Content::Raw,
             object_stream: None,
             needed_beyond_the_limit: None,
             ends: EndOfTheData::Marked,
-            first_filter_damaged: left_encoded.then_some(0),
+            first_filter_damaged: None,
             decoded_from: 0,
             refused_by: None,
             is_refused_before_a_byte: false,

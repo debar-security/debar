@@ -59,7 +59,7 @@ fn in_hex(bytes: &[u8]) -> String {
     })
 }
 
-fn encrypted_document() -> Vec<u8> {
+pub(super) fn encrypted_document() -> Vec<u8> {
     const ID: [u8; 16] = [7; 16];
     const OWNER: [u8; 32] = [9; 32];
     let key = (0..50).fold(

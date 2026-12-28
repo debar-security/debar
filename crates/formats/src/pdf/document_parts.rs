@@ -752,6 +752,8 @@ fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
 #[cfg(test)]
 mod changes_of_programs;
 #[cfg(test)]
+mod flags_told_of_a_document;
+#[cfg(test)]
 mod words_a_program_reads;
 
 #[cfg(test)]

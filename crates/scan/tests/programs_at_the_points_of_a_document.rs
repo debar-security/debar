@@ -39,6 +39,7 @@ const BEFORE: u8 = 4;
 const FOUND: u8 = 1;
 const EXTRACTED: u8 = 2;
 const ENDED: u8 = 3;
+const NO_POINT: u8 = 9;
 const WINDOW: u8 = b'W';
 const KEPT: u8 = b'K';
 const KEPT_AFTER_A_MEGABYTE: u8 = b'L';
@@ -374,30 +375,41 @@ impl Seen {
     }
 }
 
-fn scanned(file: &[u8], programs: &[(ProgramKind, ProgramBody)]) -> Seen {
-    scanned_with(file, programs, false, &Limits::default())
+#[derive(Clone)]
+struct ProgramOfATest {
+    kind: ProgramKind,
+    body: ProgramBody,
+    is_proven_inert: bool,
 }
 
-fn scanned_with(
-    file: &[u8],
-    programs: &[(ProgramKind, ProgramBody)],
-    inert: bool,
-    limits: &Limits,
-) -> Seen {
+impl ProgramOfATest {
+    fn proven_inert(self) -> Self {
+        Self {
+            is_proven_inert: true,
+            ..self
+        }
+    }
+}
+
+fn scanned(file: &[u8], programs: &[ProgramOfATest]) -> Seen {
+    scanned_with(file, programs, &Limits::default())
+}
+
+fn scanned_with(file: &[u8], programs: &[ProgramOfATest], limits: &Limits) -> Seen {
     let mut builder = test_container_image_builder().unwrap();
     builder.add_type_magic(MagicTable::Files, 0, MAGIC, ObjectKind::Pdf);
     describe(&mut builder, ObjectKind::Pdf, None);
     add_body(&mut builder, NAME_OF_THE_BODY, BODY_OF_A_VIRUS).unwrap();
     builder.set_program_rules(rules());
-    for ((kind, body), number) in programs.iter().zip(1..) {
+    for (program, number) in programs.iter().zip(1..) {
         builder
             .add_signature_program(SignatureProgram {
                 identifier: format!("{number}.cbc"),
-                kind: *kind,
+                kind: program.kind,
                 from_signed_container: true,
                 triggered: false,
-                proven_inert: inert,
-                body: (!inert).then(|| body.clone()),
+                proven_inert: program.is_proven_inert,
+                body: Some(program.body.clone()),
             })
             .unwrap();
     }
@@ -423,8 +435,12 @@ fn scanned_with(
     }
 }
 
-fn at(phase: u8, act: Act<'_>) -> (ProgramKind, ProgramBody) {
-    (ProgramKind::Pdf, acting_at(phase, act))
+fn at(phase: u8, act: Act<'_>) -> ProgramOfATest {
+    ProgramOfATest {
+        kind: ProgramKind::Pdf,
+        body: acting_at(phase, act),
+        is_proven_inert: false,
+    }
 }
 
 fn every_point() -> Vec<u8> {
@@ -597,28 +613,51 @@ fn no_program_runs_at_the_point_of_an_object_no_part_was_scanned_for() {
 
 #[test]
 fn a_document_gives_no_points_when_no_program_of_its_kind_would_act() {
-    let naming = [at(FOUND, Act::Name(b"Test.Named"))];
+    let naming = at(FOUND, Act::Name(b"Test.Named"));
     let points = |seen: &Seen| {
         seen.steps
             .iter()
             .filter(|(step, _)| *step != WINDOW && *step != KEPT)
             .count()
     };
-    let no_points = |programs: &[_], inert| {
-        let seen = scanned_with(&every_point(), programs, inert, &Limits::default());
+    let no_points = |programs: &[_]| {
+        let seen = scanned(&every_point(), programs);
         assert_eq!(points(&seen), 0);
         assert_eq!(seen.report.verdict, Verdict::NothingFound);
     };
-    no_points(&[], false);
-    no_points(&naming, true);
-    no_points(
-        &[(
-            ProgramKind::EveryExecutable,
-            acting_at(FOUND, Act::Name(b"Test.Named")),
-        )],
-        false,
-    );
-    assert_eq!(points(&scanned(&every_point(), &naming)), 5);
+    no_points(&[]);
+    no_points(&[naming.clone().proven_inert(), naming.clone().proven_inert()]);
+    no_points(&[ProgramOfATest {
+        kind: ProgramKind::EveryExecutable,
+        ..naming.clone()
+    }]);
+    assert_eq!(points(&scanned(&every_point(), &[naming])), 5);
+}
+
+#[test]
+fn a_program_proven_to_do_nothing_runs_where_a_name_waits_for_a_run_that_ends() {
+    let taken_for_inert = at(FOUND, Act::Name(b"Test.Inert")).proven_inert();
+    let acting = at(FOUND, Act::Name(b"Test.Named"));
+    let no_name_waits = scanned(&every_point(), &[taken_for_inert, acting]);
+    assert_eq!(no_name_waits.names(), ["Test.Named"]);
+    let failing = |phase| at(phase, Act::NameThenFail(b"Test.Named"));
+    let inert = || at(NO_POINT, Act::Stop).proven_inert();
+    for phase in [BEFORE, FOUND, EXTRACTED, ENDED] {
+        let followed = scanned(&every_point(), &[failing(phase), inert()]);
+        let names = followed.names();
+        assert!(names.contains(&"Test.Named"), "{phase}: {names:?}");
+        let before_it = scanned(&every_point(), &[inert(), failing(phase)]);
+        assert_eq!(before_it.names(), <[&str; 0]>::default(), "{phase}");
+        let stopped = scanned(
+            &every_point(),
+            &[failing(phase), inert(), at(phase, Act::Stop)],
+        );
+        assert_ne!(
+            stopped.told_after(phase),
+            Some(PartOutcome::StoppedByAProgram),
+            "{phase}"
+        );
+    }
 }
 
 #[test]
@@ -638,7 +677,7 @@ fn an_object_a_limit_refused_has_no_run_of_its_own_and_none_over_the_object_befo
         ..Limits::default()
     };
     let names = |limits: &Limits| {
-        scanned_with(&file, &programs, false, limits)
+        scanned_with(&file, &programs, limits)
             .names()
             .iter()
             .filter(|name| !name.starts_with("Test.Limits"))
@@ -661,7 +700,6 @@ fn a_program_reads_an_extracted_object_that_no_longer_lies_in_memory() {
             EXTRACTED,
             Act::NameWhereTheBytesHold(b"kept out of memory"),
         )],
-        false,
         &Limits {
             most_produced_bytes_held: Some(1 << 18),
             ..Limits::default()

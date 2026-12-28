@@ -41,10 +41,10 @@ const ESCAPED: u32 = 1 << 11;
 pub(super) type Words = (u32, Vec<u32>);
 
 #[derive(Debug, PartialEq, Eq)]
-struct Seen {
-    found: Words,
-    after_each: Vec<Words>,
-    ended: Words,
+pub(super) struct Seen {
+    pub(super) found: Words,
+    pub(super) after_each: Vec<Words>,
+    pub(super) ended: Words,
 }
 
 pub(super) struct Read {
@@ -145,7 +145,7 @@ pub(super) fn read_for(
     }
 }
 
-fn read_changing(
+pub(super) fn read_changing(
     document: &[u8],
     change: impl FnMut(DocumentPhase, &dyn DocumentAtAHookPoint),
 ) -> Read {
@@ -191,7 +191,7 @@ fn seen_after(document: &[u8], change: impl FnOnce(&dyn DocumentAtAHookPoint)) -
     }
 }
 
-fn seen(document: &[u8]) -> Seen {
+pub(super) fn seen(document: &[u8]) -> Seen {
     seen_after(document, |_| {})
 }
 
@@ -245,7 +245,7 @@ pub(super) fn stream(dictionary: &str, data: &[u8]) -> Vec<u8> {
     stream_of_length(dictionary, data, data.len())
 }
 
-fn stream_of_length(dictionary: &str, data: &[u8], length: usize) -> Vec<u8> {
+pub(super) fn stream_of_length(dictionary: &str, data: &[u8], length: usize) -> Vec<u8> {
     [
         format!("<< {dictionary} /Length {length}>>\nstream\n").as_bytes(),
         data,
