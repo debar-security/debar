@@ -14,7 +14,7 @@ use debar_image::{
     DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan, HookRules, HostAnswers, HostCall,
     Indicator, NameClasses, NumbersRecognised, ObjectKind, Operand, OriginAnswers, PipeCall,
     PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
-    ProgramKind, ProgramRules, SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift,
+    ProgramKind, ProgramRules, ScriptCall, SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift,
     SignatureProgram, SignatureProgramId, SignaturePrograms, TableCall, Width,
     build_program_section,
 };
@@ -130,6 +130,29 @@ const TABLE_CALLS: [TableCall; 14] = [
 ];
 
 const PIPES_OBJECT_BYTES: usize = 9_000;
+const MOST_SCRIPT_STEPS: u8 = 40;
+const SCRIPT_BYTES_HELD: u64 = 256 << 10;
+const DECODED_BYTES_OF_A_SCRIPT: u64 = 64 << 10;
+
+#[derive(Clone, Copy)]
+enum ScriptStep {
+    OnPipes(PipeCall),
+    OnScripts(ScriptCall),
+    Fills,
+}
+
+const SCRIPT_STEPS: [ScriptStep; 10] = [
+    ScriptStep::OnPipes(PipeCall::MakePipe),
+    ScriptStep::OnPipes(PipeCall::MakePipeOverInput),
+    ScriptStep::OnPipes(PipeCall::PointToRoom),
+    ScriptStep::Fills,
+    ScriptStep::OnPipes(PipeCall::BytesWereWritten),
+    ScriptStep::OnPipes(PipeCall::FinishPipe),
+    ScriptStep::OnScripts(ScriptCall::BeginScript),
+    ScriptStep::OnScripts(ScriptCall::ReadScript),
+    ScriptStep::OnScripts(ScriptCall::ReadScript),
+    ScriptStep::OnScripts(ScriptCall::FinishScript),
+];
 const PIPE_CALLS: [PipeCall; 9] = [
     PipeCall::MakePipe,
     PipeCall::MakePipeOverInput,
@@ -425,6 +448,7 @@ fn fuzzed(data: &[u8]) {
     any_instructions(data);
     sets_and_maps_in_turn(data);
     pipes_in_turn(data);
+    scripts_in_turn(data);
 }
 
 fn any_instructions(data: &[u8]) {
@@ -635,6 +659,80 @@ fn pipes_in_turn(data: &[u8]) {
     run_on(&program, &[b'A'; PIPES_OBJECT_BYTES]);
 }
 
+fn scripts_in_turn(data: &[u8]) {
+    let mut bytes = Bytes(data);
+    let mut constants = Vec::new();
+    let mut arguments = Vec::new();
+    let mut instructions = Vec::new();
+    for _ in 0..bytes.byte() % MOST_SCRIPT_STEPS {
+        let number = u64::from(bytes.byte() % 4);
+        let length = u64::from(bytes.pick(&[1u32, 7, 300, 4_096, 4_097, 9_000]).unwrap_or(0));
+        let Some(step) = bytes.pick(&SCRIPT_STEPS) else {
+            return;
+        };
+        let (call, given) = match step {
+            ScriptStep::OnPipes(call @ (PipeCall::MakePipe | PipeCall::MakePipeOverInput)) => {
+                (HostCall::OnPipes(call), vec![(length, Width::Word)])
+            }
+            ScriptStep::OnPipes(call) => (
+                HostCall::OnPipes(call),
+                vec![(number, Width::Word), (length, Width::Word)],
+            ),
+            ScriptStep::OnScripts(call) => (HostCall::OnScripts(call), vec![(number, Width::Word)]),
+            ScriptStep::Fills => (HostCall::ReadObject, vec![(length, Width::Word)]),
+        };
+        let first = u32::try_from(arguments.len()).unwrap_or(0);
+        let count = u32::try_from(given.len()).unwrap_or(0);
+        if matches!(step, ScriptStep::Fills) {
+            arguments.push(Argument {
+                value: Operand::Frame(0),
+                width: Width::Double,
+                to: 0,
+            });
+        }
+        for (value, width) in given {
+            arguments.push(passed(&mut constants, value, width));
+        }
+        instructions.push(ProgramInstruction::Host {
+            call,
+            width: Width::Double,
+            destination: match step {
+                ScriptStep::OnPipes(PipeCall::PointToRoom) => 0,
+                _ => TABLES_ANSWER_AT,
+            },
+            arguments: ArgumentRange {
+                first,
+                count: count.saturating_add(u32::from(matches!(step, ScriptStep::Fills))),
+            },
+        });
+    }
+    instructions.push(ProgramInstruction::ReturnNothing);
+    let constant_bytes = u32::try_from(constants.len())
+        .unwrap_or(0)
+        .saturating_mul(8);
+    let program = SignatureProgram {
+        identifier: "fuzz-scripts".to_owned(),
+        kind: ProgramKind::Logical,
+        from_signed_container: false,
+        triggered: true,
+        proven_inert: false,
+        body: Some(ProgramBody {
+            globals: ProgramGlobals {
+                length: 0,
+                spans: Vec::new(),
+            },
+            functions: vec![ProgramFunction {
+                frame_bytes: TABLES_CONSTANTS_AT.saturating_add(constant_bytes),
+                constants_at: TABLES_CONSTANTS_AT,
+                constants,
+                instructions,
+                arguments,
+            }],
+        }),
+    };
+    run_on(&program, bytes.0);
+}
+
 fn run_on(program: &SignatureProgram, object: &[u8]) {
     let Ok(section) = build_program_section(&rules(), std::slice::from_ref(program)) else {
         return;
@@ -694,12 +792,16 @@ fn run_on(program: &SignatureProgram, object: &[u8]) {
             settings: &[SettingInForce::EveryMatch, SettingInForce::UnsignedPrograms],
             buffers: &buffers,
             content: &mut content,
-            decoder_memory: DecoderMemory::of_its_own(u64::MAX),
-            scripts: ScriptsOfARun::default(),
+            decoder_memory: DecoderMemory::of_its_own(SCRIPT_BYTES_HELD),
+            scripts: ScriptsOfARun {
+                most_held: None,
+                most_decoded_bytes_of_one: Some(DECODED_BYTES_OF_A_SCRIPT),
+            },
         },
     ) {
         assert!(run.work <= MOST_WORK);
         assert!(run.most_state_held <= STATE_BYTES);
+        assert!(content.scripts.is_empty() || content.scripts.starts_with(b"<script>"));
         assert!(
             buffers
                 .allocate(u32::try_from(BUFFER_BYTES).unwrap_or(u32::MAX))

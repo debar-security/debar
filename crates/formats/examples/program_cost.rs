@@ -2,6 +2,8 @@
 
 #[path = "program_cost/loops_over_pipes.rs"]
 mod loops_over_pipes;
+#[path = "program_cost/loops_over_scripts.rs"]
+mod loops_over_scripts;
 #[path = "program_cost/loops_over_tables.rs"]
 mod loops_over_tables;
 #[path = "../tests/modules/x86_instruction_form.rs"]
@@ -49,7 +51,7 @@ fn main() -> ExitCode {
         .collect();
     let [kind, work] = given.as_slice() else {
         say_if_anyone_listens(
-            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, loads (through a\n  pointer), loads-beneath-frames (the same with 9,900 frames active), object-bytes, search,\n  instruction-decoding, input-switching, content-kinds, written-bytes, one of the\n  loops over sets and maps (examples/program_cost/loops_over_tables.rs names them), one of the loops over\n  pipes (examples/program_cost/loops_over_pipes.rs names them), or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
+            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, loads (through a\n  pointer), loads-beneath-frames (the same with 9,900 frames active), object-bytes, search,\n  instruction-decoding, input-switching, content-kinds, written-bytes, one of the\n  loops over sets and maps (examples/program_cost/loops_over_tables.rs names them), one of the loops over\n  pipes or over scripts (loops_over_pipes.rs and loops_over_scripts.rs there name them), or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
         );
         return ExitCode::from(2);
     };
@@ -69,7 +71,7 @@ fn main() -> ExitCode {
 }
 
 fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
-    let mut over_pipes = loops_over_pipes::named(kind);
+    let mut over_pipes = loops_over_pipes::named(kind).or_else(|| loops_over_scripts::named(kind));
     let program = match kind {
         "instructions" => instruction_loop(),
         "calls" => call_loop(),

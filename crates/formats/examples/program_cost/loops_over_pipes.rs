@@ -12,13 +12,13 @@ const CONSTANTS_AT: u32 = 32;
 pub const PROGRAM_BUFFER_BYTES: u64 = 16 << 20;
 
 #[derive(Clone, Copy)]
-enum Given {
+pub enum Given {
     Word(u32),
     TurnPlus(u32),
 }
 
 #[derive(Clone)]
-enum Step {
+pub enum Step {
     Asks(HostCall, Vec<Given>, u32),
     LoadsFromThePointer,
     StoresThroughThePointer,
@@ -29,7 +29,7 @@ pub struct LoopOverPipes {
     pub object: Vec<u8>,
 }
 
-fn pipe(call: PipeCall, given: &[Given]) -> Step {
+pub fn pipe(call: PipeCall, given: &[Given]) -> Step {
     let into = if matches!(call, PipeCall::PointToUnread | PipeCall::PointToRoom) {
         POINTER_AT
     } else {
@@ -165,7 +165,7 @@ impl Loop {
     }
 }
 
-fn looped(before: &[Step], repeated: &[Step]) -> SignatureProgram {
+pub fn looped(before: &[Step], repeated: &[Step]) -> SignatureProgram {
     let mut made = Loop {
         constants: Vec::new(),
         arguments: Vec::new(),
