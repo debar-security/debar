@@ -960,6 +960,122 @@ fn least_state_that_is_enough(
     least_that_is_enough
 }
 
+#[derive(Clone, Copy)]
+enum WrittenContent {
+    HandedBack,
+    LeftAtTheEnd,
+}
+
+fn counting_its_runs_and_writing(content: &[u8], then: WrittenContent) -> ProgramOfATest {
+    let host = |call, count| I::Host {
+        call,
+        width: Width::Word,
+        destination: 0,
+        arguments: ArgumentRange { first: 0, count },
+    };
+    let returning = I::Return {
+        width: Width::Word,
+        value: Operand::Zero,
+    };
+    let instructions = vec![
+        I::Load {
+            width: Width::Byte,
+            destination: 0,
+            address: constant(0),
+        },
+        I::Arithmetic {
+            operation: Arithmetic::Add,
+            width: Width::Byte,
+            destination: 0,
+            left: Operand::Frame(0),
+            right: constant(1),
+        },
+        I::Store {
+            width: Width::Byte,
+            value: Operand::Frame(0),
+            address: constant(0),
+        },
+        host(HostCall::OnTheDocument(DocumentCall::Phase), 0),
+        I::Compare {
+            comparison: Comparison::Equal,
+            width: Width::Word,
+            destination: 8,
+            left: Operand::Frame(0),
+            right: constant(2),
+        },
+        I::Branch {
+            condition: Operand::Frame(8),
+            if_set: 7,
+            if_clear: 6,
+        },
+        returning,
+        host(HostCall::WriteContent, 2),
+        match then {
+            WrittenContent::HandedBack => host(HostCall::HandBackContent, 0),
+            WrittenContent::LeftAtTheEnd => returning,
+        },
+        returning,
+    ];
+    let in_the_globals = u64::from(GLOBALS.cast_unsigned()) << 32;
+    let length = u64::try_from(content.len()).unwrap();
+    let argument = |value, width| Argument {
+        value,
+        width,
+        to: 0,
+    };
+    ProgramOfATest {
+        kind: ProgramKind::Pdf,
+        body: ProgramBody {
+            globals: ProgramGlobals {
+                length: u32::try_from(length).unwrap() + 1,
+                spans: vec![GlobalSpan {
+                    offset: 0,
+                    bytes: content.to_vec(),
+                }],
+            },
+            functions: vec![ProgramFunction {
+                frame_bytes: CONSTANTS_AT + 40,
+                constants_at: CONSTANTS_AT,
+                constants: vec![
+                    in_the_globals | length,
+                    1,
+                    u64::from(EXTRACTED),
+                    in_the_globals,
+                    length,
+                ],
+                instructions,
+                arguments: vec![
+                    argument(constant(3), Width::Double),
+                    argument(constant(4), Width::Word),
+                ],
+            }],
+        },
+        is_proven_inert: false,
+    }
+}
+
+#[test]
+fn what_a_program_holds_counts_while_the_content_it_wrote_is_scanned() {
+    let written = pdf(&[&[FOUND], &part(WINDOW, BODY_OF_A_VIRUS)]);
+    let file = holding_objects(&[b"one"]);
+    let of_a_run = u64::try_from(written.len()).unwrap() + 1 + 24 + 56;
+    let held_between_runs = 1 + 64;
+    let expected = [NAME_OF_THE_BODY; 2];
+    for (then, runs_at_once) in [
+        (WrittenContent::HandedBack, 2),
+        (WrittenContent::LeftAtTheEnd, 1),
+    ] {
+        let programs = [counting_its_runs_and_writing(&written, then)];
+        let whole = scanned(&file, &programs);
+        assert_eq!(whole.names(), expected);
+        assert_eq!(whole.programs_left_out(), []);
+        assert_eq!(
+            least_state_that_is_enough(&programs, &file, &expected),
+            Some(runs_at_once * of_a_run + 2 * held_between_runs)
+        );
+    }
+}
+
 #[derive(Default)]
 struct LimitsSighted(usize);
 

@@ -290,6 +290,30 @@ fn every_way_of_writing_globals_lasts_and_only_what_was_written_is_held() {
     assert_eq!(globals.held_bytes(), 4 + HOLDING_A_PROGRAM);
 }
 
+#[test]
+fn a_store_into_a_local_holds_nothing_and_the_globals_are_as_they_were() {
+    let local = (u64::from((-1i32).cast_unsigned()) << 32) | u64::from(WORD_AT);
+    let storing_into_a_local = Steps::new(
+        &[local, 0x77],
+        &[
+            I::Store {
+                width: Width::Word,
+                value: constant(1),
+                address: constant(0),
+            },
+            LOADS_THE_WORD,
+            GIVES_THE_WORD,
+        ],
+    );
+    let globals = GlobalsBetweenRuns::default();
+    assert_eq!(returned(&storing_into_a_local.run(&globals)), 0x77);
+    assert_eq!(globals.held_bytes(), 0);
+    counting_then(I::ReturnNothing).run(&globals);
+    storing_into_a_local.run(&globals);
+    assert_eq!(globals.held_bytes(), 4 + HOLDING_A_PROGRAM);
+    assert_eq!(returned(&reading().run(&globals)), u32::from(STARTS_AS) + 1);
+}
+
 fn filling_all(byte: u64) -> Steps {
     Steps::new(
         &[global(0), byte, u64::from(LENGTH)],

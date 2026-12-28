@@ -52,6 +52,8 @@ pub(super) struct Read {
     pub(super) parts: Vec<Vec<u8>>,
     pub(super) facts: Vec<Fact>,
     pub(super) named: Vec<Reached>,
+    pub(super) work: u64,
+    pub(super) extra_work: u64,
 }
 
 struct ExtraWork(WorkMeter);
@@ -112,6 +114,8 @@ pub(super) fn read_for(
         parts: Vec::new(),
         facts: Vec::new(),
         named: Vec::new(),
+        work: 0,
+        extra_work: 0,
     };
     let mut last_part = None;
     loop {
@@ -124,6 +128,8 @@ pub(super) fn read_for(
         let output = parts.next(&mut context).unwrap();
         read.named.extend(context.into_refusals());
         let Some(output) = output else {
+            read.work = work.spent();
+            read.extra_work = extra_work.0.spent();
             return read;
         };
         last_part = None;

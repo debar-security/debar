@@ -333,6 +333,35 @@ fn the_documents_of_these_tests_give_what_they_are_named_for() {
 }
 
 #[test]
+fn a_document_no_program_changed_is_read_as_one_without_programs_and_never_walked_again() {
+    for (name, document) in documents() {
+        for scanned_for in [NATIVE, COMPARED] {
+            let without_points =
+                read_for(scanned_for, &document, HookPoints::Passed, &mut |_, _| {
+                    Told::GoOn
+                });
+            assert_eq!(without_points.points, []);
+            let marked_as_it_was = read_with(scanned_for, &document, |_, document| {
+                document.set_flags(document.flags());
+                for index in 0..document.object_count() {
+                    let marks = document.object(index).unwrap().flags;
+                    document.set_object_flags(index, marks).unwrap();
+                }
+            });
+            for read in [
+                read_with(scanned_for, &document, |_, _| {}),
+                marked_as_it_was,
+            ] {
+                assert_eq!(read.parts, without_points.parts, "{name}");
+                assert_eq!(read.named, without_points.named, "{name}");
+                assert_eq!(read.work, without_points.work, "{name}");
+                assert_eq!(read.extra_work, without_points.extra_work, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
 fn no_change_of_a_mark_loses_or_doubles_what_the_reader_would_have_extracted() {
     for (name, document) in documents() {
         for (what, change, word) in every_change_of_marks() {
