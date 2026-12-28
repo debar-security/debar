@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-28T02:26:28Z",
+ "generatedAt": "2026-12-28T02:42:36Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -81,7 +81,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "none",
        "harness": "pending"
       }
@@ -132,7 +132,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "none",
        "harness": "pending"
       }
@@ -553,7 +553,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "none",
        "harness": "pending"
       }
@@ -940,9 +940,9 @@
    "label": "goal: Detection: signature programs",
    "state": "active",
    "counts": {
-    "open": 9,
+    "open": 10,
     "closed14d": 2,
-    "active": 7,
+    "active": 8,
     "waiting": 0
    },
    "measurement": null,
@@ -1069,6 +1069,18 @@
      "conflicts": true,
      "gates": {
       "ci": "none",
+      "review": "none",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1264,
+     "title": "Work out the kind again where a handler type names any kind",
+     "url": "https://github.com/debar-security/debar/pull/1264",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
       "review": "none",
       "harness": "pending"
      }
@@ -1288,7 +1300,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "none",
        "harness": "pending"
       }
