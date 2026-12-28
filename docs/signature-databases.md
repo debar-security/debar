@@ -153,7 +153,7 @@ Turning off something Debar does not do changes nothing, and [`not-scanned/`](no
 
 ## Security catalogues
 
-A `.cat` file is what Windows calls a security catalogue: a signed list of digests, as comes with drivers and updates. It makes Debar trust what it lists, so **a catalogue can only hide detections, never add one**, and Debar takes it only when a certificate rule of yours trusts its signer. A folder needs a `.crb` file beside it with a rule that trusts the signer, or the authority above it, to sign programs. The rules of the whole folder count, whatever the files are named.
+A `.cat` file is what Windows calls a security catalogue: a signed list of digests, as comes with drivers and updates. It makes Debar trust what it lists, so **a catalogue can only hide detections, never add one**, and Debar takes it only when a certificate rule of yours trusts its signer. A folder needs a `.crb` file beside it with a rule that trusts the signer, or the authority above it, to sign programs. That rule counts in a `.crb` file of the folder itself, whatever the files are named, and in `daily.cvd` or `daily.cld`. In any other container it does not count for a catalogue, since the scanner the format was written for may read the catalogue before it. A rule that blocks counts wherever it stands.
 
 | A catalogue that verifies makes Debar trust | How |
 | --- | --- |
@@ -179,6 +179,7 @@ debar: drivers.cat trusts nothing: no certificate rule trusts its signer to sign
 | a certificate inside it cannot be read | |
 | a certificate rule blocks a certificate inside it | a rule with trust `0`, in any file of the folder |
 | no certificate rule trusts its signer to sign programs | also when a certificate between the signer and the rule's is missing |
+| the certificate rule that trusts its signer stands in a container | put that rule into a `.crb` file of the folder itself |
 | its signer's certificate has expired or is not valid yet | by the clock of the machine that compiles. A countersignature by a stamper your rules trust, made while the certificate was valid, stands for it, as for an executable; a time stamp of the newer kind (RFC 3161) does not. No setting allows it: `update.allow-expired-database-certificates` is about databases |
 | its signature does not hold for what it lists | it was changed after it was signed, or carries a countersignature that does not hold |
 | verifying it takes more work than is allowed | raise `update.security-catalogue-steps` |

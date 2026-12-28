@@ -3267,6 +3267,23 @@ impl WithCatalogues {
     }
 }
 
+fn a_catalogue_alone_is_no_database(
+    run: &WithCatalogues,
+    rule: &str,
+    catalogue: &[u8],
+    requirement: &str,
+) {
+    let alone = folder_of(
+        &run.directory,
+        "alone",
+        &[("a.crb", rule.as_bytes()), ("b.cat", catalogue)],
+    );
+    assert!(
+        refused(&alone, &run.directory, "alone").contains("holds no signature"),
+        "{requirement}"
+    );
+}
+
 #[test]
 fn a_security_catalogue_makes_the_programs_and_files_it_lists_trusted() {
     const REQUIREMENT: &str = "A Security Catalogue Makes The Programs And Files It Lists Trusted";
@@ -3284,6 +3301,10 @@ fn a_security_catalogue_makes_the_programs_and_files_it_lists_trusted() {
     let archive = zip_archive(&[Member::stored("inner.txt", b"OWN-MARKER inside")]);
     let rule = signers.rule();
     let catalogue = signers.catalogue(&[program_entry(&program), file_entry(&archive)]);
+    let in_a_container = unsigned_container("own", 1, &[("own.crb", rule.as_bytes())], 1);
+    let blocking = certificate_rule_line("Test.Block.Leaf", false, &signers.leaf);
+    let blocking_in_a_container =
+        unsigned_container("own", 1, &[("own.crb", blocking.as_bytes())], 1);
     for (case, files, trusted) in [
         ("none", &[("a.crb", rule.as_bytes())][..], false),
         (
@@ -3295,6 +3316,25 @@ fn a_security_catalogue_makes_the_programs_and_files_it_lists_trusted() {
             "before its rule",
             &[("a.CAT", catalogue.as_slice()), ("b.crb", rule.as_bytes())],
             true,
+        ),
+        (
+            "after a container with its rule",
+            &[("a.cud", &in_a_container), ("b.cat", &catalogue)],
+            false,
+        ),
+        (
+            "before a container with its rule",
+            &[("a.cat", &catalogue), ("b.cud", &in_a_container)],
+            false,
+        ),
+        (
+            "before a container that blocks its signer",
+            &[
+                ("a.crb", rule.as_bytes()),
+                ("b.cat", &catalogue),
+                ("c.cud", &blocking_in_a_container),
+            ],
+            false,
         ),
         ("without a rule", &[("a.cat", &catalogue)], false),
     ] {
@@ -3326,16 +3366,7 @@ fn a_security_catalogue_makes_the_programs_and_files_it_lists_trusted() {
             );
         }
     }
-
-    let alone = folder_of(
-        &run.directory,
-        "alone",
-        &[("a.crb", rule.as_bytes()), ("b.cat", &catalogue)],
-    );
-    assert!(
-        refused(&alone, &run.directory, "alone").contains("holds no signature"),
-        "{REQUIREMENT}"
-    );
+    a_catalogue_alone_is_no_database(&run, &rule, &catalogue, REQUIREMENT);
 }
 
 #[test]
@@ -3465,6 +3496,32 @@ fn catalogue_signed_by(
     )
 }
 
+fn a_catalogue_whose_rule_is_in_a_container_trusts_nothing(
+    run: &WithCatalogues,
+    rule: &str,
+    good: &[u8],
+    program: &[u8],
+    requirement: &str,
+) {
+    let container = unsigned_container("own", 1, &[("own.crb", rule.as_bytes())], 1);
+    let said = run.compiled(
+        "rule in a container",
+        &[],
+        &[("own.cat", good), ("own.cud", &container)],
+    );
+    assert!(
+        String::from_utf8_lossy(&said.stderr).contains(
+            "own.cat trusts nothing: the certificate rule that trusts its signer stands in a container; put that rule into a .crb file of the folder itself\n"
+        ),
+        "{requirement}: {said:?}"
+    );
+    assert_eq!(
+        run.verdict("rule in a container", &[], program),
+        "detected",
+        "{requirement}"
+    );
+}
+
 fn with_the_listed_digest_changed(catalogue: &[u8], program: &[u8]) -> Vec<u8> {
     let listed = acceptance::signed_executable::authenticode_sha256(program);
     let at = catalogue
@@ -3474,6 +3531,17 @@ fn with_the_listed_digest_changed(catalogue: &[u8], program: &[u8]) -> Vec<u8> {
     let mut changed = catalogue.to_vec();
     changed[at] ^= 1;
     changed
+}
+
+fn a_catalogue_or_its_rule_in_a_container_trusts_nothing(
+    run: &WithCatalogues,
+    rule: &str,
+    good: &[u8],
+    program: &[u8],
+    requirement: &str,
+) {
+    a_catalogue_in_a_container_trusts_nothing(run, rule, good, program, requirement);
+    a_catalogue_whose_rule_is_in_a_container_trusts_nothing(run, rule, good, program, requirement);
 }
 
 fn a_catalogue_in_a_container_trusts_nothing(
@@ -3500,6 +3568,11 @@ fn a_catalogue_in_a_container_trusts_nothing(
         "detected",
         "{requirement}"
     );
+}
+
+fn line_naming_the_catalogue(said: &str) -> Option<&str> {
+    said.lines()
+        .find_map(|line| line.strip_prefix("debar-compiler: security catalogue: own.cat "))
 }
 
 #[test]
@@ -3573,15 +3646,11 @@ fn a_security_catalogue_that_does_not_verify_trusts_nothing_and_is_named() {
         let said = run.compiled(case, &["--allow-expired-database-certificates"], &files);
         let said = String::from_utf8_lossy(&said.stderr).into_owned();
         let named = why.map(|why| format!("trusts nothing: {why}"));
-        match &named {
-            Some(named) => assert!(
-                said.contains(&format!(
-                    "debar-compiler: security catalogue: own.cat {named}\n"
-                )),
-                "{REQUIREMENT}: {case}: {said}"
-            ),
-            None => assert!(!said.contains("own.cat"), "{REQUIREMENT}: {case}: {said}"),
-        }
+        assert_eq!(
+            line_naming_the_catalogue(&said),
+            named.as_deref(),
+            "{REQUIREMENT}: {case}: {said}"
+        );
         let listed: Vec<Value> = named
             .iter()
             .map(|why| serde_json::json!({"file": "own.cat", "member": null, "why": why}))
@@ -3600,7 +3669,13 @@ fn a_security_catalogue_that_does_not_verify_trusts_nothing_and_is_named() {
             "{REQUIREMENT}: {case}: {record}"
         );
     }
-    a_catalogue_in_a_container_trusts_nothing(&run, &rule, &good, &program, REQUIREMENT);
+    a_catalogue_or_its_rule_in_a_container_trusts_nothing(
+        &run,
+        &rule,
+        &good,
+        &program,
+        REQUIREMENT,
+    );
 }
 
 #[test]

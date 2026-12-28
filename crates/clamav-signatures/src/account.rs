@@ -114,6 +114,7 @@ pub struct NamedCatalogueNotTrusted {
 pub enum CatalogueNotTrusted {
     Whole(CatalogueRefused),
     InsideAContainer,
+    RuleNotSurelyReadFirst,
     From(UnreadMember),
 }
 
@@ -123,6 +124,9 @@ impl fmt::Display for CatalogueNotTrusted {
             Self::Whole(refused) => write!(formatter, "trusts nothing: {refused}"),
             Self::InsideAContainer => formatter
                 .write_str("trusts nothing: a security catalogue inside a container is not read"),
+            Self::RuleNotSurelyReadFirst => formatter.write_str(
+                "trusts nothing: the certificate rule that trusts its signer stands in a container; put that rule into a .crb file of the folder itself",
+            ),
             Self::From(unread) => {
                 write!(formatter, "trusts only what it lists before {unread}")
             }

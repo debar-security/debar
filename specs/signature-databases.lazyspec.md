@@ -204,7 +204,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A `.cat` file is a Windows security catalogue: a signed list of digests. When its signer is trusted to sign programs by the certificate rules of the folder, as the signer of an executable is, each Windows executable it lists by the SHA-1 or SHA-256 that an executable's own signature would cover is trusted, and so is each file it lists, as a cabinet is, by the SHA-1 or SHA-256 of all its bytes.
 - A trusted executable is not scanned. The detections of a trusted file, and of what is inside it, are not reported.
 - An executable that carries a signature of its own which trusts it to nobody is trusted by a catalogue all the same.
-- The certificate rules of the whole folder count, whatever the names of the files.
+- A rule that trusts counts for a catalogue when it stands in a `.crb` file of the folder, whatever the names of the files, or in `daily.cvd` or `daily.cld`. In any other container it does not: the scanner the format was written for may read the catalogue first, and then detects. A rule that blocks counts wherever it stands in the folder.
 - The certificates inside a catalogue trust nothing beyond the catalogue: neither an executable signed with one of them nor another catalogue.
 - A folder that holds nothing but a catalogue and its rules holds no signature, and fails the compile.
 
@@ -218,6 +218,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 - A catalogue that is no catalogue, is cut short, was changed after it was signed, whose signer no rule trusts to sign programs, that holds a certificate a rule blocks, or that lies in a container, trusts nothing.
 - So does one whose signer's certificate has expired, or is not valid yet, when the databases are compiled, unless a countersignature by a stamper the rules trust says it was signed while the certificate was valid. No setting allows it, `--allow-expired-database-certificates` neither.
+- So does one whose signer only a rule in such a container trusts, and the reason says where the rule belongs.
 - The compile goes on. The compiler names the file and the reason, and the account lists both in `security_catalogues_not_trusted`.
 - No scan result counts it among the signatures left out, since nothing goes undetected without it.
 

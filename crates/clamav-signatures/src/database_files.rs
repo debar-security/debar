@@ -11,12 +11,13 @@ use debar_clamav_update_rules::{
     DetachedSignatureFileTooLong, detached_signature_beside, is_a_detached_signature_file,
 };
 use debar_image::{
-    BuildError, Category, ContainerSignature, DEFAULT_SECURITY_CATALOGUE_STEPS, DatabaseRecord,
-    EngineFeature, HashEntryId, HashPurpose, HashSignature, HashedSize, IconGroups, ImageBuilder,
-    LogicalOutcome, LogicalSignature, MagicTable, ObjectKind, PartMemory, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, ProgramKind, ProgramProofBounds, ReportWindows,
-    SecondsSinceTheEpoch, SignatureGroup, SignatureProgram, Subsignature, SwitchedOffByALine,
-    TextNormalisation, TypeFinding, UnwantedCategory,
+    BuildError, Category, CertificateRule, CertificateTrust, ContainerSignature,
+    DEFAULT_SECURITY_CATALOGUE_STEPS, DatabaseRecord, EngineFeature, HashEntryId, HashPurpose,
+    HashSignature, HashedSize, IconGroups, ImageBuilder, LogicalOutcome, LogicalSignature,
+    MagicTable, ObjectKind, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature,
+    Placement, ProgramKind, ProgramProofBounds, ReportWindows, SecondsSinceTheEpoch,
+    SignatureGroup, SignatureProgram, Subsignature, SwitchedOffByALine, TextNormalisation,
+    TypeFinding, UnwantedCategory,
 };
 
 use crate::account::{
@@ -392,6 +393,7 @@ const BLOCK_COMMENT: &[u8] = b"/*";
 const BLOCK_COMMENT_END: &[u8] = b"*/";
 
 const LOADED_EARLY: [&str; 4] = ["daily.cld", "daily.cvd", "local.gdb", "daily.cfg"];
+const LOADED_IN_NO_SET_ORDER: usize = LOADED_EARLY.len() + 2;
 
 fn kind_of(name: &str) -> Option<FileKind> {
     let (_, extension) = name.rsplit_once('.')?;
@@ -466,10 +468,7 @@ fn load_priority(name: &str, kind: FileKind) -> usize {
     {
         return LOADED_EARLY.len().saturating_add(1);
     }
-    if kind == FileKind::SecurityCatalogue {
-        return LOADED_EARLY.len().saturating_add(3);
-    }
-    LOADED_EARLY.len().saturating_add(2)
+    LOADED_IN_NO_SET_ORDER
 }
 
 pub fn compile(
@@ -524,13 +523,23 @@ pub fn compile_within(
             .cmp(&(load_priority(right.name, *right_kind), right.name))
     });
     let mut loader = Loader::new(image, account, bounds, dates);
+    let mut catalogues = Vec::new();
+    let mut read_before_any_catalogue = None;
     for (file, kind) in databases {
+        if load_priority(file.name, kind) == LOADED_IN_NO_SET_ORDER {
+            read_before_any_catalogue.get_or_insert_with(|| loader.read_so_far());
+        }
         match kind {
+            FileKind::SecurityCatalogue => catalogues.push(file),
             FileKind::Container(container_kind) => {
                 loader.load_container(file, container_kind, &detached_signatures)?;
             }
             _ => loader.load(&Source::loose(file.name), kind, file.contents)?,
         }
+    }
+    let read_before = read_before_any_catalogue.unwrap_or_else(|| loader.read_so_far());
+    for file in catalogues {
+        loader.load_catalogue(&Source::loose(file.name), file.contents, read_before)?;
     }
     loader.finish()
 }
@@ -593,6 +602,12 @@ impl<'a> Source<'a> {
     fn member_name(&self) -> Option<String> {
         self.member.map(str::to_owned)
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ReadBefore {
+    certificate_rules: usize,
+    catalogues_on: bool,
 }
 
 struct Loader<'i> {
@@ -864,7 +879,10 @@ impl<'i> Loader<'i> {
             }
             FileKind::Switches => self.load_switches(source, kind, contents),
             FileKind::CertificateRules => self.load_certificate_rules(source, kind, contents),
-            FileKind::SecurityCatalogue => self.load_catalogue(source, kind, contents),
+            FileKind::SecurityCatalogue => {
+                self.trust_nothing_through(source, CatalogueNotTrusted::InsideAContainer);
+                Ok(())
+            }
             FileKind::Icons => self.load_icons(source, kind, contents),
             FileKind::UrlRules(url_file) => self.load_url_rules(source, url_file, kind, contents),
             FileKind::Programs => self.load_program(source, kind, contents),
@@ -1500,21 +1518,28 @@ impl<'i> Loader<'i> {
         Ok(())
     }
 
+    fn read_so_far(&self) -> ReadBefore {
+        ReadBefore {
+            certificate_rules: self.certificate_rules.rules().len(),
+            catalogues_on: self.switches.is_on(CATALOGUES) && self.switches.is_on(CERTIFICATES),
+        }
+    }
+
     fn load_catalogue(
         &mut self,
         source: &Source<'_>,
-        kind: FileKind,
         contents: &[u8],
+        read_before: ReadBefore,
     ) -> Result<(), DatabaseError> {
-        if !self.switches.is_on(CATALOGUES) || !self.switches.is_on(CERTIFICATES) {
+        let kind = FileKind::SecurityCatalogue;
+        if !read_before.catalogues_on || !self.read_so_far().catalogues_on {
             self.record(source, Some(kind), vec![LineOutcome::SwitchedOff]);
             return Ok(());
         }
-        let digests = match self.digests_vouched_for(source, contents) {
+        let digests = match self.digests_vouched_for(contents, read_before) {
             Ok(digests) => digests,
             Err(refused) => {
-                self.name_a_catalogue_not_trusted(source, refused);
-                self.record(source, Some(kind), vec![LineOutcome::NotTrusted]);
+                self.trust_nothing_through(source, refused);
                 return Ok(());
             }
         };
@@ -1557,25 +1582,41 @@ impl<'i> Loader<'i> {
 
     fn digests_vouched_for(
         &self,
-        source: &Source<'_>,
         contents: &[u8],
+        read_before: ReadBefore,
     ) -> Result<CatalogueDigests, CatalogueNotTrusted> {
-        if source.member.is_some() {
-            return Err(CatalogueNotTrusted::InsideAContainer);
-        }
-        let newest_first = || self.certificate_rules.rules().iter().rev().cloned();
+        let rules = self.certificate_rules.rules();
+        let blocking = BlockingRules::among_newest_first(rules.iter().rev().cloned());
         let work = WorkMeter::allowing(self.bounds.steps_per_catalogue);
-        list_a_trusted_signer_signed(
-            contents,
-            CatalogueRules {
-                trusting: &TrustingRules::among_newest_first(newest_first()),
-                blocking: &BlockingRules::among_newest_first(newest_first()),
-                moment: SecondsSinceTheEpoch(self.dates.moment.seconds_since_the_epoch),
-                work: &work,
-            },
-        )
-        .and_then(|list| digests_listed_in(list, &work))
-        .map_err(CatalogueNotTrusted::Whole)
+        let list_signed = |trusted: &[CertificateRule]| {
+            list_a_trusted_signer_signed(
+                contents,
+                CatalogueRules {
+                    trusting: &TrustingRules::among_newest_first(trusted.iter().rev().cloned()),
+                    blocking: &blocking,
+                    moment: SecondsSinceTheEpoch(self.dates.moment.seconds_since_the_epoch),
+                    work: &work,
+                },
+            )
+        };
+        let (before, behind) = rules.split_at(read_before.certificate_rules.min(rules.len()));
+        let trusts = |rule: &CertificateRule| rule.trust == CertificateTrust::Trusted;
+        match list_signed(before) {
+            Ok(list) => digests_listed_in(list, &work).map_err(CatalogueNotTrusted::Whole),
+            Err(_) if behind.iter().any(trusts) && list_signed(rules).is_ok() => {
+                Err(CatalogueNotTrusted::RuleNotSurelyReadFirst)
+            }
+            Err(refused) => Err(CatalogueNotTrusted::Whole(refused)),
+        }
+    }
+
+    fn trust_nothing_through(&mut self, source: &Source<'_>, because: CatalogueNotTrusted) {
+        self.name_a_catalogue_not_trusted(source, because);
+        self.record(
+            source,
+            Some(FileKind::SecurityCatalogue),
+            vec![LineOutcome::NotTrusted],
+        );
     }
 
     fn name_a_catalogue_not_trusted(&mut self, source: &Source<'_>, because: CatalogueNotTrusted) {
