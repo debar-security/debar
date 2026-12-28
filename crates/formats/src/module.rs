@@ -155,6 +155,7 @@ pub enum AfterTheEntry {
 pub enum HeaderCheck {
     NotNeeded,
     Holds { length: u64 },
+    HoldsFewerBytesThanItsHeader { length: u64 },
     HoldsToTheEnd,
     HoldsNothingOfItsFormat { because: &'static str },
     LeavesOut(LeftOutOfAFind),

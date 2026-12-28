@@ -507,16 +507,23 @@ impl<'b> Memory<'b> {
         if region == self.numbering.globals {
             return Ok(Some(Place::Held(self.globals)));
         }
+        if let Some(buffer) = self.buffer_numbered(region) {
+            return Ok(Some(Place::Buffer(buffer)));
+        }
         if let Some(span) = self.frame_holding(region) {
             return Ok(Some(Place::Held(span)));
         }
-        self.place_beyond_the_frames(region)
+        self.lent_or_fact_place(region)
     }
 
     fn place_beyond_the_frames(&self, region: i32) -> Result<Option<Place>, RunStop> {
         if let Some(buffer) = self.buffer_numbered(region) {
             return Ok(Some(Place::Buffer(buffer)));
         }
+        self.lent_or_fact_place(region)
+    }
+
+    fn lent_or_fact_place(&self, region: i32) -> Result<Option<Place>, RunStop> {
         if let Some(lent) = &self.lent
             && let Some(region) = self.lent_region(lent, region)?
         {

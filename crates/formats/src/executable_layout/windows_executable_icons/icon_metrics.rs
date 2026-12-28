@@ -5,10 +5,10 @@ use debar_image::ICON_METRIC_POINTS;
 use debar_matching::{IconSpread, MeasuredIcon, MeasuredPoint, ResourceWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
+use crate::exact_mathematics::whole_part;
 use crate::executable_layout::windows_executable_icons::distance_from_gray::{
     Rounding, distance_from_gray,
 };
-use crate::executable_layout::windows_executable_icons::exact_power::whole_part;
 use crate::executable_layout::windows_executable_icons::icon_scaling::ScaledIcon;
 
 const COLOURED_ABOVE: u32 = 85;

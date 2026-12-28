@@ -12,7 +12,7 @@ use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
 use crate::packed_executables::working_image::WorkingImage;
 use crate::yc_packed_executables::emulator::{Call, decrypted_in_place};
 use crate::yc_packed_executables::entry::{
-    FIRST_DECRYPTOR_AT, FIRST_LAYER_AT, Recognised, recognised,
+    FIRST_DECRYPTOR_AT, FIRST_LAYER_AT, FirstLayer, Recognised, recognised,
 };
 
 const NEW_HEADER_POINTER_AT: usize = 0x3c;
@@ -35,6 +35,7 @@ pub enum YcAttempt<'o> {
     NotYc,
     SwitchedOff,
     NotUnpacked,
+    ReadsPastTheFile,
     RefusedAtALimit,
     DamagedEndsTheScan,
 }
@@ -58,6 +59,11 @@ pub fn yc_attempt<'o>(
     let file_length = object.length();
     if file_length > LARGEST_FILE_COPY {
         return Ok(YcAttempt::DamagedEndsTheScan);
+    }
+    match recognised.first_layer {
+        FirstLayer::InTheFile => {}
+        FirstLayer::RunsPastTheLastPosition => return Ok(YcAttempt::ReadsPastTheFile),
+        FirstLayer::StartsPastTheLastPosition => return Ok(YcAttempt::NotUnpacked),
     }
     let Ok(file_memory) = context.decoder_memory_charged(file_length) else {
         context.reached_silently(Limit::LargestDecoderHistory);

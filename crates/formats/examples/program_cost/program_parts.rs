@@ -2,9 +2,9 @@
 mod x86_instruction_form;
 
 use debar_image::{
-    Argument, ContentKinds, ContentScannedAs, Fact, FactField, FactRegion, HookRules, Indicator,
-    NameClasses, Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramKind, ProgramRules, SectionRecord, SignatureProgram, Width,
+    Argument, ContentKinds, ContentScannedAs, Fact, FactField, FactRegion, HookRules, HostAnswers,
+    HostWord, Indicator, NameClasses, Operand, PointerNumbering, ProgramBody, ProgramFunction,
+    ProgramGlobals, ProgramKind, ProgramRules, SectionRecord, SignatureProgram, Width,
 };
 use x86_instruction_form::form;
 
@@ -23,6 +23,17 @@ pub fn rules() -> ProgramRules {
                     .map(|number| (number, ContentScannedAs::WhatItIsRecognisedAs))
                     .collect(),
                 last_number: CONTENT_KINDS_UP_TO,
+            },
+            host_description: vec![0; 12],
+            host_answers: HostAnswers {
+                host_words: [0, 4, 8]
+                    .into_iter()
+                    .map(|offset| HostWord {
+                        offset,
+                        fields: vec![0xff00_0000, 0x00f0_0000, 0x000f_0000, 0xff00, 0xff],
+                    })
+                    .collect(),
+                ..HostAnswers::default()
             },
             ..HookRules::default()
         },

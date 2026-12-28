@@ -18,6 +18,8 @@ pub enum ByteWork {
     ReadingThrough,
     NeedlePrepared,
     NumberParse,
+    CountByValue,
+    TextWalk,
     PlacesLookedThrough,
     KeyMix,
 }
@@ -30,10 +32,11 @@ impl ByteWork {
             Self::Compare | Self::StoreReached => 159,
             Self::ObjectRead => 123,
             Self::ObjectSearch => 93,
-            Self::ReadingThrough | Self::KeyMix => 4,
+            Self::PlacesLookedThrough => 64,
+            Self::CountByValue => 10,
+            Self::ReadingThrough | Self::TextWalk | Self::KeyMix => 4,
             Self::NumberParse => 3,
             Self::NeedlePrepared => 2,
-            Self::PlacesLookedThrough => 64,
         }
     }
 

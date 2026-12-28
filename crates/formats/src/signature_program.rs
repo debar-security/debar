@@ -39,6 +39,7 @@ pub enum ProgramFault {
     NameUnreadable,
     FrameNumbersExhausted,
     Malformed,
+    UnansweredCall,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
