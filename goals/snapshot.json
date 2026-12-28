@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-28T01:00:07Z",
+ "generatedAt": "2026-12-28T02:17:53Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -554,7 +554,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -917,9 +917,9 @@
    "label": "goal: Detection: signature programs",
    "state": "active",
    "counts": {
-    "open": 7,
+    "open": 8,
     "closed14d": 2,
-    "active": 6,
+    "active": 7,
     "waiting": 0
    },
    "measurement": null,
@@ -1024,6 +1024,18 @@
      "conflicts": true,
      "gates": {
       "ci": "pending",
+      "review": "none",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1259,
+     "title": "Match what a signature program's normalised scripts show",
+     "url": "https://github.com/debar-security/debar/pull/1259",
+     "draft": true,
+     "conflicts": true,
+     "gates": {
+      "ci": "none",
       "review": "none",
       "harness": "pending"
      }
@@ -3289,7 +3301,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 211,
+    "open": 212,
     "closed14d": 4,
     "active": 13,
     "waiting": 0
@@ -5509,6 +5521,16 @@
      "number": 1258,
      "title": "Alternatives of thousands of branches cost more work than they are charged",
      "url": "https://github.com/debar-security/debar/issues/1258",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1260,
+     "title": "Test where a cut gzip file and a cut OLE2 stream are named damaged",
+     "url": "https://github.com/debar-security/debar/issues/1260",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
