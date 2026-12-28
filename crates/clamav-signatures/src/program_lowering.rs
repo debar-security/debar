@@ -1813,6 +1813,35 @@ mod tests {
     }
 
     #[test]
+    fn a_program_asks_about_its_host_by_three_words_whose_fields_are_each_a_byte_or_half_of_one() {
+        let hooks = program_rules().hooks;
+        let asked_by: Vec<(u32, u32, Vec<u32>)> = hooks
+            .host_answers
+            .host_words
+            .into_iter()
+            .map(|word| {
+                let at = usize::try_from(word.offset).unwrap_or(usize::MAX);
+                let described = hooks.host_description[at..].first_chunk().copied();
+                let bits = word.fields.iter().map(|field| field.count_ones()).collect();
+                let whole = word.fields.iter().fold(0, |whole, field| {
+                    assert_eq!(whole & field, 0, "{field:#x}");
+                    whole | field
+                });
+                assert_eq!(whole, u32::MAX);
+                (word.offset, described.map_or(0, u32::from_le_bytes), bits)
+            })
+            .collect();
+        assert_eq!(
+            asked_by,
+            [
+                (0, 0x0a21_eaea, vec![8, 4, 4, 8, 8]),
+                (4, 0x0800_0000, vec![4, 4, 8, 8, 8]),
+                (8, 0x000e_0200, vec![8, 8, 8, 8]),
+            ]
+        );
+    }
+
+    #[test]
     fn an_option_name_in_a_variable_may_be_any_length_short_of_24_mebibytes() {
         assert_eq!(
             program_rules().hooks.host_answers.length_no_text_has,
@@ -2409,8 +2438,8 @@ mod tests {
         let kinds = program_rules().hooks.content_kinds;
         for (number, scanned_as) in [
             (0, Some(ContentScannedAs::WhatItIsRecognisedAs)),
-            (1, Some(ContentScannedAs::Given(ObjectKind::Untyped))),
-            (499, Some(ContentScannedAs::Given(ObjectKind::Untyped))),
+            (1, Some(ContentScannedAs::Given(ObjectKind::WithoutAName))),
+            (499, Some(ContentScannedAs::Given(ObjectKind::WithoutAName))),
             (500, Some(ContentScannedAs::Given(ObjectKind::Text))),
             (505, Some(ContentScannedAs::Nothing)),
             (507, Some(ContentScannedAs::Given(ObjectKind::Elf))),

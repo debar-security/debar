@@ -815,6 +815,24 @@ fn run_functions_within(
     work: u64,
     state_bytes: u64,
 ) -> ProgramRun {
+    run_functions_charged_to(
+        rules,
+        functions,
+        globals,
+        ProgramBounds { work, state_bytes },
+        &b"object".as_slice(),
+        &WorkMeter::unlimited(),
+    )
+}
+
+fn run_functions_charged_to(
+    rules: &ProgramRules,
+    functions: Vec<ProgramFunction>,
+    globals: Vec<u8>,
+    bounds: ProgramBounds,
+    object: &dyn ObjectBytes,
+    meter: &WorkMeter,
+) -> ProgramRun {
     let section = build_program_section(
         rules,
         &[SignatureProgram {
@@ -838,15 +856,26 @@ fn run_functions_within(
         .code
         .as_ref()
         .unwrap();
-    run_program(
+    run_program_charged(
         index.rules(),
         code,
-        &b"object".as_slice(),
+        object,
         TriggerFacts {
             counts: &[],
             first_offsets: &[],
         },
-        ProgramBounds { work, state_bytes },
+        bounds,
+        ScanTimeCharge {
+            meter,
+            units_for_program_work: 1,
+        },
+        ProgramHost {
+            executable: None,
+            origin: ObjectOrigin::AsGiven,
+            settings: &[],
+            buffers: &ProgramBuffersInMemory::bounded_by(None),
+            content: &mut ContentCollected::default(),
+        },
     )
     .unwrap()
 }
@@ -893,6 +922,11 @@ fn word_below(destination: u32, left: u32, right: u32) -> I {
 
 const DEPTH: u64 = 9_000;
 const LOADS: u64 = 100_000;
+const LOADED: u32 = 24;
+const TO_GLOBALS: Operand = Operand::Frame(32);
+const TO_LOADED: Operand = Operand::Frame(56);
+const LARGE_FILL_BYTES: u64 = 3_000_000;
+const LARGE_FILL_WORK: u64 = LARGE_FILL_BYTES.div_ceil(293);
 
 fn loading_beneath_thousands_of_live_frames_from(address: u64) -> ProgramRun {
     let answering = I::Return {
@@ -903,12 +937,27 @@ fn loading_beneath_thousands_of_live_frames_from(address: u64) -> ProgramRun {
 }
 
 fn loading_beneath_thousands_of_live_frames_then(ending: I, address: u64) -> ProgramRun {
-    let (counter, condition, loop_index, scratch) = (0, 8, 16, 24);
+    let functions = functions_loading_beneath_thousands_of_live_frames_then(vec![ending], address);
+    run_functions(functions, vec![0; 8], 10_000_000)
+}
+
+fn functions_loading_beneath_thousands_of_live_frames_then(
+    ending: Vec<I>,
+    address: u64,
+) -> Vec<ProgramFunction> {
+    let (counter, condition, loop_index, scratch) = (0, 8, 16, LOADED);
     let (to_counter, one, depth, to_loaded, loads) = (32, 40, 48, 56, 64);
     let recursing = ProgramFunction {
-        frame_bytes: 72,
+        frame_bytes: 80,
         constants_at: 32,
-        constants: vec![pointer_to_global(0), 1, DEPTH, address, LOADS],
+        constants: vec![
+            pointer_to_global(0),
+            1,
+            DEPTH,
+            address,
+            LOADS,
+            LARGE_FILL_BYTES,
+        ],
         instructions: vec![
             I::Load {
                 width: Width::Word,
@@ -948,11 +997,13 @@ fn loading_beneath_thousands_of_live_frames_then(ending: I, address: u64) -> Pro
                 if_set: 7,
                 if_clear: 11,
             },
-            ending,
-        ],
-        arguments: Vec::new(),
+        ]
+        .into_iter()
+        .chain(ending)
+        .collect(),
+        arguments: vec![argument(Operand::Zero, Width::Word)],
     };
-    run_functions(vec![calling(1), recursing], vec![0; 8], 10_000_000)
+    vec![calling(1), recursing]
 }
 
 #[test]
@@ -987,6 +1038,124 @@ fn a_run_that_ends_beneath_its_frames_pays_for_its_last_searches_among_them_too(
     let for_a_search = u64::from(of_a_frame.most_frames_visited_per_lookup / 4);
     assert_eq!(for_a_search, 3);
     assert_eq!(of_a_frame.work - ended_below(5).work, LOADS * for_a_search);
+}
+
+const RETURNING: I = I::Return {
+    width: Width::Word,
+    value: Operand::Zero,
+};
+
+const FILLING_PAST_A_CHARGE_TO_THE_SCAN: I = I::FillMemory {
+    address: TO_GLOBALS,
+    value: Operand::Zero,
+    length: Operand::Frame(72),
+    length_width: Width::Word,
+};
+
+struct SpentWhenRead<'m> {
+    meter: &'m WorkMeter,
+    spent: Cell<u64>,
+}
+
+impl ObjectBytes for SpentWhenRead<'_> {
+    fn length(&self) -> u64 {
+        1
+    }
+
+    fn read_at(&self, _offset: u64, _into: &mut [u8]) -> Result<(), InputError> {
+        self.spent.set(self.meter.spent());
+        Ok(())
+    }
+}
+
+#[test]
+fn searches_among_frames_are_paid_for_during_the_run_whatever_charge_reaches_the_scan() {
+    const LAST_LOADS: usize = 100;
+    let spent_when_read = |region| {
+        let loading = I::Load {
+            width: Width::Word,
+            destination: LOADED,
+            address: TO_LOADED,
+        };
+        let reading = I::Host {
+            call: HostCall::ObjectByteAt,
+            width: Width::Word,
+            destination: LOADED,
+            arguments: ArgumentRange { first: 0, count: 1 },
+        };
+        let ending = [FILLING_PAST_A_CHARGE_TO_THE_SCAN]
+            .into_iter()
+            .chain(std::iter::repeat_n(loading, LAST_LOADS))
+            .chain([
+                FILLING_PAST_A_CHARGE_TO_THE_SCAN,
+                FILLING_PAST_A_CHARGE_TO_THE_SCAN,
+                reading,
+                RETURNING,
+            ])
+            .collect();
+        let meter = WorkMeter::unlimited();
+        let object = SpentWhenRead {
+            meter: &meter,
+            spent: Cell::new(0),
+        };
+        let functions =
+            functions_loading_beneath_thousands_of_live_frames_then(ending, composed(region, 0));
+        let run = run_functions_charged_to(
+            &rules(),
+            functions,
+            vec![0; usize::try_from(LARGE_FILL_BYTES).unwrap()],
+            ProgramBounds {
+                work: 10_000_000,
+                state_bytes: 8 << 20,
+            },
+            &object,
+            &meter,
+        );
+        assert_eq!(returning(run.end), 0);
+        object.spent.get()
+    };
+    let for_a_search = 3;
+    assert_eq!(
+        spent_when_read(rules().pointers.first_frame) - spent_when_read(5),
+        (LOADS + u64::try_from(LAST_LOADS).unwrap()) * for_a_search
+    );
+}
+
+fn stopped_loading_beneath_thousands_of_live_frames(
+    ending: Vec<I>,
+    region: i32,
+    work: u64,
+) -> (RunEnd, u64) {
+    let meter = WorkMeter::unlimited();
+    let run = run_functions_charged_to(
+        &rules(),
+        functions_loading_beneath_thousands_of_live_frames_then(ending, composed(region, 0)),
+        vec![0; usize::try_from(LARGE_FILL_BYTES).unwrap()],
+        ProgramBounds {
+            work,
+            state_bytes: 8 << 20,
+        },
+        &b"object".as_slice(),
+        &meter,
+    );
+    assert_eq!(run.work, meter.spent());
+    (run.end, run.work)
+}
+
+#[test]
+fn a_run_refused_a_charge_has_done_only_the_work_before_it_and_what_its_searches_owe() {
+    let limit = RunEnd::LimitReached(ProgramLimit::Work);
+    for region in [5, rules().pointers.first_frame] {
+        let ended_by = |ending: &[I], work| {
+            stopped_loading_beneath_thousands_of_live_frames(ending.to_vec(), region, work)
+        };
+        let (_, before) = ended_by(&[I::Abort], 10_000_000);
+        let filling = [FILLING_PAST_A_CHARGE_TO_THE_SCAN, I::Abort];
+        assert_eq!(
+            ended_by(&filling, before + LARGE_FILL_WORK - 1),
+            (limit.clone(), before)
+        );
+    }
 }
 
 #[test]
@@ -1114,6 +1283,74 @@ fn a_pointer_to_a_callers_variable_reaches_it_after_returns_from_alternating_dep
     };
     let run = run_functions(vec![caller, calling(2), leaf], Vec::new(), 1_000);
     assert_eq!(returning(run.end), 0x5a5a);
+}
+
+fn loading_from_a_frame_with_many_numbers(loads: usize, work: u64) -> ProgramRun {
+    let (scratch, to_variable, variable) = (0, 8, 16);
+    let call = |function| I::Call {
+        function,
+        destination: scratch,
+        arguments: ArgumentRange { first: 0, count: 0 },
+    };
+    let addressing = I::MemberAddress {
+        destination: to_variable,
+        base: Operand::FrameAddress(variable),
+        offset: 0,
+    };
+    let load = I::Load {
+        width: Width::Word,
+        destination: scratch,
+        address: Operand::Frame(to_variable),
+    };
+    let caller = ProgramFunction {
+        frame_bytes: 24,
+        constants_at: 24,
+        constants: Vec::new(),
+        instructions: std::iter::once(addressing)
+            .chain([call(1), call(2)].repeat(500))
+            .chain(std::iter::repeat_n(load, loads))
+            .chain([RETURNING])
+            .collect(),
+        arguments: Vec::new(),
+    };
+    let meter = WorkMeter::unlimited();
+    let run = run_functions_charged_to(
+        &rules(),
+        vec![caller, calling(2), leaf_returning(Operand::Zero)],
+        Vec::new(),
+        ProgramBounds {
+            work,
+            state_bytes: 8 << 20,
+        },
+        &b"object".as_slice(),
+        &meter,
+    );
+    assert_eq!(run.work, meter.spent());
+    run
+}
+
+#[test]
+fn a_load_from_a_frame_with_many_numbers_pays_for_the_search_among_them() {
+    let work_of = |loads| {
+        let run = loading_from_a_frame_with_many_numbers(loads, 1_000_000);
+        assert_eq!(returning(run.end), 0);
+        (run.work, run.most_frames_visited_per_lookup)
+    };
+    let (work, visited) = work_of(1_000);
+    assert!(visited >= 8, "{visited} visited");
+    assert_eq!(work - work_of(0).0, 1_000 * u64::from(1 + visited / 4));
+}
+
+#[test]
+fn a_run_whose_last_searches_meet_its_limit_is_refused_and_has_done_all_the_work_it_may() {
+    let whole = loading_from_a_frame_with_many_numbers(1_000, 1_000_000).work;
+    let finished = loading_from_a_frame_with_many_numbers(1_000, whole);
+    assert_eq!(returning(finished.end), 0);
+    for work in [whole - 1, whole - 1_000] {
+        let stopped = loading_from_a_frame_with_many_numbers(1_000, work);
+        assert_eq!(stopped.end, RunEnd::LimitReached(ProgramLimit::Work));
+        assert_eq!(stopped.work, work);
+    }
 }
 
 struct ObjectOfFourGibibytes {

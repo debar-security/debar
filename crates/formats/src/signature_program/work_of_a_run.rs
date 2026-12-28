@@ -97,24 +97,35 @@ impl<'r> WorkOfARun<'r> {
     #[cold]
     #[inline(never)]
     fn begin_another_segment(&self, units: u64) -> Result<(), RunStop> {
-        let units = units.saturating_add(self.owed.take());
+        let owed = self.owed.take();
         let left = self
             .left
             .get()
             .saturating_add(self.beyond_the_segment.get());
-        let Some(left_after) = left.checked_sub(units) else {
+        let Some(left_after) = left.checked_sub(units.saturating_add(owed)) else {
+            self.leave(left.saturating_sub(owed));
             return Err(RunStop::Limit(ProgramLimit::Work));
         };
         self.charge_what_is_left()?;
-        let segment = left_after.min(PROGRAM_WORK_BETWEEN_CHARGES);
-        self.left.set(segment);
-        self.beyond_the_segment
-            .set(left_after.saturating_sub(segment));
+        self.leave(left_after);
         Ok(())
     }
 
+    fn leave(&self, units: u64) {
+        let segment = units.min(PROGRAM_WORK_BETWEEN_CHARGES);
+        self.left.set(segment);
+        self.beyond_the_segment.set(units.saturating_sub(segment));
+    }
+
     pub fn settle_what_is_owed(&self) -> Result<(), RunStop> {
-        self.charge(self.owed.take())
+        match self.left.get().checked_sub(self.owed.get()) {
+            Some(left) => {
+                self.left.set(left);
+                self.owed.set(0);
+                Ok(())
+            }
+            None => self.begin_another_segment(0),
+        }
     }
 
     pub fn done(&self) -> u64 {

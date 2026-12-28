@@ -468,7 +468,7 @@ fn a_text_that_starts_with_no_number_fails_and_one_that_does_ends_the_run_as_a_f
     ] {
         assert_eq!(finished(starting_number(text, length)), FAILED, "{text:?}");
     }
-    for text in [b"7".as_slice(), b"  0", b" +9x"] {
+    for text in [b"7".as_slice(), b"  0", b" +9x", b" \t\n\x0b\x0c\r7"] {
         let length = u32::try_from(text.len()).unwrap();
         assert_eq!(
             starting_number(text, length),
@@ -602,6 +602,7 @@ fn versions_compare_by_their_numbers_which_run_on_past_a_part() {
         (b"a", b"1", 1),
         (b"18446744073709551616", b"0", 0),
         (b"18446744073709551617", b"2", LOWER),
+        (b"9223372036854775809", b"2", 1),
         (&long, &longer, LOWER),
         (&long, &long, 0),
     ] {
@@ -835,6 +836,117 @@ fn a_computation_is_charged_the_same_whatever_its_numbers_and_a_walk_for_the_byt
         )
     };
     assert!(versions(51_200) > 15 * versions(3_200));
+}
+
+fn units_of(globals: &[u8], before: &[Asked], call: Asked) -> u64 {
+    const THE_CALL_ITSELF: u64 = 1;
+    let work = |calls: &[Asked]| {
+        let run = run_within(globals, OBJECT, calls, ALLOWANCE);
+        finished(run.end);
+        run.work
+    };
+    let arguments = u64::try_from(call.given.len()).unwrap();
+    work(&[before, &[call]].concat())
+        .checked_sub(work(before))
+        .and_then(|units| units.checked_sub(THE_CALL_ITSELF))
+        .and_then(|units| units.checked_sub(arguments))
+        .unwrap()
+}
+
+fn over_bytes(computation: Computation, bytes: Given, length: usize) -> Asked {
+    let length = u32::try_from(length).unwrap();
+    asked(
+        HostCall::Compute(computation),
+        &[bytes, Given::Number(length)],
+    )
+}
+
+#[test]
+fn a_computation_with_numbers_is_charged_what_its_kind_costs() {
+    for (computation, units) in [
+        (Computation::BinaryLogarithm, 14),
+        (Computation::ScaledExponential, 14),
+        (Computation::ScaledPower, 28),
+        (Computation::ScaledSine, 12),
+        (Computation::ScaledCosine, 12),
+    ] {
+        let call = HostCall::Compute(computation);
+        let given = [3; 3];
+        let call = numbers(call, given.get(..arguments_of(call)).unwrap());
+        assert_eq!(units_of(b"", &[], call), units, "{computation:?}");
+    }
+}
+
+#[test]
+fn an_entropy_is_charged_for_its_counts_its_bytes_and_each_share_not_just_worked_out() {
+    let once_many_times_once = |times| [vec![b'a'], vec![b'b'; times], vec![b'c']].concat();
+    let (counts, share) = (40, 24);
+    for (bytes, units) in [
+        (vec![0; 1_000], counts + 100 + share),
+        (once_many_times_once(17), counts + 2 + 2 * share),
+        (once_many_times_once(33), counts + 4 + 3 * share),
+    ] {
+        let entropy = over_bytes(Computation::EntropyOfBytes, Given::Global(0), bytes.len());
+        assert_eq!(units_of(&bytes, &[], entropy), units, "{}", bytes.len());
+    }
+}
+
+#[test]
+fn a_text_is_charged_a_unit_for_every_four_bytes_of_each_piece_of_64() {
+    for (length, units) in [(3, 1), (64, 16), (65, 17), (128, 32)] {
+        let text = vec![b' '; length];
+        let number = over_bytes(Computation::NumberATextStartsWith, Given::Global(0), length);
+        assert_eq!(units_of(&text, &[], number), units, "{length}");
+    }
+}
+
+const OF_A_BUFFER: u32 = 64;
+const ALLOCATING: HostCall = HostCall::AllocateBuffer;
+const REACHING_A_BUFFER: u64 = 4;
+
+#[test]
+fn a_text_in_a_buffer_is_charged_for_reaching_the_buffer_too() {
+    let object_in_a_buffer = [
+        numbers(ALLOCATING, &[OF_A_BUFFER]),
+        asked(
+            HostCall::ReadObject,
+            &[Given::Buffer, Given::Number(OF_A_BUFFER)],
+        ),
+    ];
+    let number = over_bytes(Computation::NumberATextStartsWith, Given::Buffer, 64);
+    assert_eq!(
+        units_of(b"", &object_in_a_buffer, number),
+        16 + REACHING_A_BUFFER
+    );
+}
+
+#[test]
+fn a_refill_is_charged_for_itself_for_what_it_moves_and_for_reaching_the_buffer_at_both_ends() {
+    let refill = |buffer, filled, used| {
+        asked(
+            HostCall::Compute(Computation::RefillBuffer),
+            &[
+                buffer,
+                Given::Number(OF_A_BUFFER),
+                Given::Number(filled),
+                Given::Number(used),
+                Given::Number(0),
+            ],
+        )
+    };
+    let globals = [b'g'; 64];
+    let of_the_globals =
+        |filled, used| units_of(&globals, &[], refill(Given::Global(0), filled, used));
+    let (refilling, reading, moving) = (2, 3, 1);
+    assert_eq!(of_the_globals(0, 0), refilling + reading);
+    assert_eq!(of_the_globals(5, 5), refilling + reading);
+    assert_eq!(of_the_globals(5, 2), refilling + reading + moving);
+    let allocated = [numbers(ALLOCATING, &[OF_A_BUFFER])];
+    let of_a_buffer = |filled, used| units_of(b"", &allocated, refill(Given::Buffer, filled, used));
+    assert_eq!(
+        of_a_buffer(5, 2) - of_a_buffer(5, 5),
+        moving + 2 * REACHING_A_BUFFER
+    );
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use debar_image::{FoundBy, ObjectKind};
+use debar_image::FoundBy;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, Settlement, WhereItLies};
@@ -36,14 +36,14 @@ impl FileIs {
     }
 
     pub const fn part(self, bytes: PartBytes<'_>, found_by: FoundBy) -> Part<'_> {
-        let kind = match (self, found_by) {
-            (Self::TheHeader, FoundBy::TheReference) => Some(ObjectKind::Untyped),
-            _ => None,
+        let role = match (self, found_by) {
+            (Self::TheHeader, FoundBy::TheReference) => PartRole::RawDataOfTheObject,
+            (Self::TheHeader, FoundBy::DebarAlone) | (Self::Installed, _) => PartRole::Child {
+                kind: None,
+                found_by,
+            },
         };
-        Part {
-            bytes,
-            role: PartRole::Child { kind, found_by },
-        }
+        Part { bytes, role }
     }
 }
 

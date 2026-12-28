@@ -64,6 +64,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 - Its own bytes are matched also where they are not of that kind, and the same bytes handed back again as another kind are scanned as that one.
 - The number for no kind has the content recognised again, and a number past the format's last changes nothing and answers failure.
 - Content of a kind the format scans nothing of is not scanned, and the run is told so.
+- Content of a number up to the last that the format gives no name is matched by the signatures for every file, is of no kind a container condition names, and is admitted, counted and nested as any other; a comparison report lists it as an object without a type.
 - What such content may start, the program that wrote it among it, ends at `limits.depth` and `limits.objects` as it does for content that is recognised.
 
 ## A Program Reads What It Wrote As It Reads Its Object, Until It Turns Back

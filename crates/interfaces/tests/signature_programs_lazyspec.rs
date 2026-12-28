@@ -22,7 +22,7 @@ mod x86_instruction_form;
 
 use std::path::PathBuf;
 
-use debar::for_the_crates_own_tests::file_result;
+use debar::for_the_crates_own_tests::{file_result, write_comparison_report};
 use debar::for_the_debar_program::run_measuring_tool;
 use debar::{EffectiveSettings, FileResult, GivenSettings, Provenance, json_line, text_line};
 use debar_formats::{ProgramBounds, RunEnd, TriggerFacts, run_program};
@@ -31,14 +31,14 @@ use debar_image::{
     ContentScannedAs, ContentSubsignature, Digest, EmbeddedObject, EngineFeature, Expression, Fact,
     FactField, FactRegion, FoundAtAnOffset, FoundBy, GlobalSpan, HandBackAnswers, HashPurpose,
     HashSignature, HashedSize, HeldStarts, HookRules, HostAnswers, HostCall, HostWord, Hosts,
-    Image, ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome,
-    LogicalSignature, MagicTable, MaskedByte, NameClasses, ObjectKind, OffsetsRecorded, Operand,
-    OriginAnswers, OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature,
-    Placement, PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction as I, ProgramKind, ProgramRules, RecognitionRank, SectionRecord,
-    SettingBits, SettingInForce, SettingsAnswer, SignatureGroup, SignatureProgram, Subsignature,
-    TableCall, TextNormalisation, TypeFinding, TypingRules, Width, X86Operation,
-    build_program_section,
+    Image, ImageBuilder, Indicator, KindCondition, KindDescription, LogicalConditions,
+    LogicalOutcome, LogicalSignature, MagicTable, MaskedByte, NameClasses, NormalisedTextTrusted,
+    ObjectKind, OffsetsRecorded, Operand, OriginAnswers, OwnBytes, PartMemory, Pattern,
+    PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering, PrefixClass,
+    ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind,
+    ProgramRules, RecognitionRank, SectionRecord, SettingBits, SettingInForce, SettingsAnswer,
+    SignatureGroup, SignatureProgram, Subsignature, TableCall, TextNormalisation, TypeFinding,
+    TypingRules, Width, X86Operation, build_program_section,
 };
 use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{publish_read_only_file, read_file, write_file_atomically};
@@ -46,7 +46,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
     DeepestLevel, FinishedObject, Limit, Limits, Matching, ObjectObserver, ObjectSteps,
     SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK, ScanReport, ScanSettings, ScanTime, SignaturePrograms,
-    Unobserved, UnsignedPrograms, Verdict, scan,
+    Unobserved, UnprovedExtraContent, UnsignedPrograms, Verdict, scan,
 };
 use fsg_packed::Fsg20;
 use mew_packed::Mew;
@@ -161,6 +161,7 @@ fn exact(text: &[u8]) -> Pattern {
 
 fn content(text: &[u8]) -> Subsignature {
     Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![exact(text)],
     })
@@ -264,6 +265,7 @@ fn builder_with_kinds() -> ImageBuilder {
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: TEXT_PIECE_LENGTH,
         of_texts_found_to_be_pages: false,
+        trusted: NormalisedTextTrusted::ByItsOwnHashToo,
     });
     for (magic, kind) in [
         (PDF_MAGIC, ObjectKind::Pdf),
@@ -306,6 +308,7 @@ fn builder_with_kinds() -> ImageBuilder {
         (ObjectKind::Text, 0, true, Vec::new()),
         (ObjectKind::BinaryData, 0, false, Vec::new()),
         (ObjectKind::Untyped, 0, false, Vec::new()),
+        (ObjectKind::WithoutAName, 0, false, Vec::new()),
         (ObjectKind::WindowsExecutable, 0, false, Vec::new()),
         (ObjectKind::Elf, 0, false, Vec::new()),
         (ObjectKind::MachO, 0, false, Vec::new()),
@@ -5777,10 +5780,13 @@ impl ObjectObserver for ObjectsCounted {
 
 const TYPED_MARK: &[u8] = b"WRITES-AS-A-KIND-IT-CHOOSES-MARK";
 const TYPED_NAME: &str = "Test.Program.Typed";
-const TEXT_NUMBER: u32 = 1;
-const ELF_NUMBER: u32 = 2;
-const XZ_NUMBER: u32 = 3;
-const PASSED_OVER_NUMBER: u32 = 4;
+const TEXT_NUMBER: u32 = 500;
+const ELF_NUMBER: u32 = 507;
+const XZ_NUMBER: u32 = 545;
+const PASSED_OVER_NUMBER: u32 = 505;
+const NEVER_SCANNED_NUMBER: u32 = 587;
+const NUMBER_PAST_THE_LAST: u32 = 588;
+const NUMBERS_WITHOUT_A_NAME: [u32; 4] = [1, 250, 499, 506];
 const RECOGNISED_NUMBER: u32 = 0;
 const PASSED_OVER: u32 = 12;
 const PASSED_OVER_FROM: u32 = 6;
@@ -5873,7 +5879,7 @@ fn asking_then_naming_when_answered(
     body(globals, constants, instructions, arguments)
 }
 
-fn image_writing_as_chosen_kinds(program: ProgramBody, elf_program: ProgramBody) -> Vec<u8> {
+fn builder_writing_as_chosen_kinds(program: ProgramBody, elf_program: ProgramBody) -> ImageBuilder {
     let mut builder = builder_with_kinds();
     describe_executable_kinds(&mut builder);
     builder.describe_object_kind(ObjectKind::Xz, matched_by_its_bytes("Xz", false));
@@ -5888,11 +5894,15 @@ fn image_writing_as_chosen_kinds(program: ProgramBody, elf_program: ProgramBody)
         by_ascending_number: vec![
             (RECOGNISED_NUMBER, ContentScannedAs::WhatItIsRecognisedAs),
             (TEXT_NUMBER, ContentScannedAs::Given(ObjectKind::Text)),
+            (PASSED_OVER_NUMBER, ContentScannedAs::Nothing),
             (ELF_NUMBER, ContentScannedAs::Given(ObjectKind::Elf)),
             (XZ_NUMBER, ContentScannedAs::Given(ObjectKind::Xz)),
-            (PASSED_OVER_NUMBER, ContentScannedAs::Nothing),
+            (
+                NEVER_SCANNED_NUMBER,
+                ContentScannedAs::Given(ObjectKind::Ignored),
+            ),
         ],
-        last_number: PASSED_OVER_NUMBER,
+        last_number: NEVER_SCANNED_NUMBER,
     };
     builder.set_program_rules(rules);
     let typed = builder
@@ -5913,7 +5923,13 @@ fn image_writing_as_chosen_kinds(program: ProgramBody, elf_program: ProgramBody)
     );
     add_ordinary_signature(&mut builder);
     builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
-    builder.finish().unwrap()
+    builder
+}
+
+fn image_writing_as_chosen_kinds(program: ProgramBody, elf_program: ProgramBody) -> Vec<u8> {
+    builder_writing_as_chosen_kinds(program, elf_program)
+        .finish()
+        .unwrap()
 }
 
 type KindCase = (&'static str, Vec<u8>, Vec<Asked>, u32, Value);
@@ -5994,7 +6010,7 @@ fn content_as_the_kinds_a_program_chooses() -> Vec<KindCase> {
             text.clone(),
             vec![
                 Asked::ScanAs(ELF_NUMBER),
-                Asked::ScanAs(9),
+                Asked::ScanAs(NUMBER_PAST_THE_LAST),
                 Asked::Write,
                 Asked::HandBack,
             ],
@@ -6033,6 +6049,158 @@ fn what_a_program_writes_as_a_kind_it_chooses_is_scanned_as_that_kind_within_the
     a_program_whose_typed_content_starts_it_twice_stops_at_the_objects(requirement);
     a_detection_at_the_hook_point_of_typed_content_ends_the_scan(requirement);
     content_of_a_kind_that_is_passed_over_is_charged_as_what_is_scanned(requirement);
+    content_of_a_kind_without_a_name_counts_as_a_texts_does(requirement);
+    content_of_a_kind_without_a_name_that_starts_its_program_again_ends_as_a_texts_does(
+        requirement,
+    );
+    content_of_a_kind_without_a_name_is_reported_as_a_texts_is_and_without_a_type(requirement);
+    content_of_a_kind_without_a_name_is_no_container_of_any_kind(requirement);
+    content_recognised_as_of_any_kind_is_an_object_of_its_own(requirement);
+    content_of_a_kind_never_scanned_is_matched_as_data_and_as_extra_content(requirement);
+}
+
+fn program_writing_as(number: u32, content: &[u8], times: usize) -> ProgramBody {
+    let handed_back = [Asked::Write, Asked::HandBack].repeat(times);
+    let asked = [&[Asked::ScanAs(number)], handed_back.as_slice()].concat();
+    asking_then_naming_when_answered(TYPED_NAME, content, &asked, u32::MAX)
+}
+
+fn writing_as(number: u32, content: &[u8], times: usize) -> Vec<u8> {
+    image_writing_as_chosen_kinds(program_writing_as(number, content, times), silent())
+}
+
+fn objects_and_limits(image: &[u8], limits: &Limits) -> (u64, Vec<Limit>) {
+    let settings = ScanSettings {
+        limits: *limits,
+        ..every_match()
+    };
+    let mut reached = ObjectsCounted::default();
+    let report = scan(
+        &Image::open(image).unwrap(),
+        &file_holding(&[TYPED_MARK]).as_slice(),
+        &settings,
+        &mut reached,
+    );
+    let mut limits = limits_of(&report);
+    limits.dedup();
+    (reached.objects, limits)
+}
+
+fn content_of_a_kind_without_a_name_counts_as_a_texts_does(requirement: &str) {
+    const TIMES: usize = 8;
+    const ADMITTED: u64 = 3;
+    let content = file_holding(&[ORDINARY_MARK]);
+    let length = |bytes: &[u8]| u64::try_from(bytes.len()).unwrap();
+    let most_objects = Limits {
+        most_files: Some(1 + ADMITTED),
+        ..Limits::default()
+    };
+    let most_bytes = Limits {
+        largest_scan: Some(length(&file_holding(&[TYPED_MARK])) + ADMITTED * length(&content)),
+        ..Limits::default()
+    };
+    for number in [TEXT_NUMBER].into_iter().chain(NUMBERS_WITHOUT_A_NAME) {
+        let image = writing_as(number, &content, TIMES);
+        for (limits, limit) in [
+            (&most_objects, Limit::MostFiles),
+            (&most_bytes, Limit::LargestScan),
+        ] {
+            assert_eq!(
+                objects_and_limits(&image, limits),
+                (1 + ADMITTED, vec![limit]),
+                "{requirement}: content of the kind numbered {number}"
+            );
+        }
+    }
+}
+
+fn content_of_a_kind_without_a_name_that_starts_its_program_again_ends_as_a_texts_does(
+    requirement: &str,
+) {
+    const MOST_OBJECTS: u64 = 500;
+    let content = file_holding(&[TYPED_MARK]);
+    let limits = Limits {
+        most_files: Some(MOST_OBJECTS),
+        ..Limits::default()
+    };
+    let levels = u64::from(limits.deepest_level.level());
+    for number in [TEXT_NUMBER].into_iter().chain(NUMBERS_WITHOUT_A_NAME) {
+        let once = writing_as(number, &content, 1);
+        assert_eq!(
+            objects_and_limits(&once, &limits),
+            (1 + levels, vec![Limit::DeepestLevel]),
+            "{requirement}: content of the kind numbered {number}"
+        );
+        let twice = writing_as(number, &content, 2);
+        let (objects, reached) = objects_and_limits(&twice, &limits);
+        assert_eq!(objects, MOST_OBJECTS, "{requirement}: {number}");
+        assert!(
+            reached.contains(&Limit::MostFiles),
+            "{requirement}: content of the kind numbered {number}: {reached:?}"
+        );
+    }
+}
+
+fn objects_reported(image: &[u8], file: &[u8]) -> Vec<Value> {
+    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let image_path = directory.join("objects-of-signature-programs-image");
+    let input = directory.join("objects-of-signature-programs-input");
+    let report = directory.join("objects-of-signature-programs-report");
+    publish_read_only_file(&image_path, image).unwrap();
+    write_file_atomically(&input, file).unwrap();
+    write_comparison_report(
+        &image_path,
+        &input,
+        &report,
+        None,
+        &every_match(),
+        UnprovedExtraContent::LeftOut,
+        &EffectiveSettings::defaults()
+            .command_settings()
+            .mapping_rules(),
+    )
+    .unwrap();
+    String::from_utf8(read_file(&report).unwrap())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn types_and_detections(reported: &[Value]) -> Vec<(&Value, &Value)> {
+    reported
+        .iter()
+        .map(|object| (&object["type"], &object["detections"]))
+        .collect()
+}
+
+fn content_of_a_kind_without_a_name_is_reported_as_a_texts_is_and_without_a_type(
+    requirement: &str,
+) {
+    let file = file_holding(&[TYPED_MARK]);
+    let content = file_holding(&[ORDINARY_MARK]);
+    let as_a_text = writing_as(TEXT_NUMBER, &content, 1);
+    let mut expected = objects_reported(&as_a_text, &file);
+    assert_eq!(expected.len(), 2, "{requirement}: {expected:?}");
+    assert_eq!(expected[1]["detections"], json!([ORDINARY_NAME]));
+    assert_eq!(expected[1]["parent"], expected[0]["id"]);
+    expected[1]["type"] = Value::Null;
+    let settings = every_match();
+    let line_of =
+        |image: &[u8]| Scanned::under(&Image::open(image).unwrap(), &file, &settings).native_line();
+    for number in NUMBERS_WITHOUT_A_NAME {
+        let image = writing_as(number, &content, 1);
+        assert_eq!(
+            objects_reported(&image, &file),
+            expected,
+            "{requirement}: content of the kind numbered {number}"
+        );
+        assert_eq!(
+            line_of(&image)["findings"],
+            line_of(&as_a_text)["findings"],
+            "{requirement}: content of the kind numbered {number}"
+        );
+    }
 }
 
 fn a_detection_at_the_hook_point_of_typed_content_ends_the_scan(requirement: &str) {
@@ -6151,6 +6319,113 @@ fn a_program_whose_typed_content_starts_it_twice_stops_at_the_objects(requiremen
         reached.objects <= most_objects,
         "{requirement}: {} objects scanned",
         reached.objects
+    );
+}
+
+fn content_of_a_kind_without_a_name_is_no_container_of_any_kind(requirement: &str) {
+    const IN_NO_KNOWN_CONTAINER: &str = "Test.InNoKnownContainer";
+    for number in NUMBERS_WITHOUT_A_NAME {
+        let starting_again = program_writing_as(number, &file_holding(&[TYPED_MARK]), 1);
+        let mut builder = builder_writing_as_chosen_kinds(starting_again, silent());
+        builder
+            .add_logical_signature(&LogicalSignature {
+                outcome: LogicalOutcome::Detection,
+                group: GENERIC,
+                category: Category::Malware,
+                name: IN_NO_KNOWN_CONTAINER,
+                indicator: Indicator::Strong,
+                expression: &Expression::Subsignature {
+                    index: 0,
+                    count: None,
+                },
+                subsignatures: &[content(TYPED_MARK)],
+                conditions: &LogicalConditions {
+                    container: Some(KindCondition::AnyKind),
+                    ..LogicalConditions::default()
+                },
+            })
+            .unwrap();
+        let reported = objects_reported(&builder.finish().unwrap(), &file_holding(&[TYPED_MARK]));
+        let detected_in: Vec<&Value> = reported
+            .iter()
+            .filter(|object| object["detections"] == json!([IN_NO_KNOWN_CONTAINER]))
+            .map(|object| &object["depth"])
+            .collect();
+        assert!(reported.len() > 2, "{requirement}: {reported:?}");
+        assert_eq!(
+            detected_in,
+            [0],
+            "{requirement}: in content of the kind numbered {number}"
+        );
+    }
+}
+
+fn content_of_a_kind_never_scanned_is_matched_as_data_and_as_extra_content(requirement: &str) {
+    let content = file_holding(&[AFTER_HOOK_MARK, ORDINARY_MARK]);
+    let file = file_holding(&[TYPED_MARK]);
+    let handed_back = program_writing_as(NEVER_SCANNED_NUMBER, &content, 1);
+    let left_when_it_ends = asking_then_naming_when_answered(
+        TYPED_NAME,
+        &content,
+        &[Asked::ScanAs(NEVER_SCANNED_NUMBER), Asked::Write],
+        u32::MAX,
+    );
+    for (case, program) in [
+        ("handed back", handed_back),
+        ("left when the run ends", left_when_it_ends),
+    ] {
+        let mut builder = builder_writing_as_chosen_kinds(program, naming(AFTER_HOOK_NAME));
+        builder.describe_object_kind(
+            ObjectKind::Ignored,
+            KindDescription {
+                own_bytes: OwnBytes::MatchedByDebarAlone {
+                    as_kind: ObjectKind::Other,
+                },
+                ..matched_by_its_bytes("Ignored", false)
+            },
+        );
+        builder.describe_object_kind(ObjectKind::Other, matched_by_its_bytes("Other", false));
+        let image = builder.finish().unwrap();
+        let scanned = Scanned::under(&Image::open(&image).unwrap(), &file, &every_match());
+        assert_eq!(
+            names_reported(&scanned),
+            json!([ORDINARY_NAME]),
+            "{requirement}: content of a kind never scanned, {case}: {}",
+            scanned.native_line()
+        );
+        let reported = objects_reported(&image, &file);
+        assert_eq!(
+            types_and_detections(&reported),
+            [
+                (&json!("Text"), &json!([])),
+                (&json!("Ignored"), &json!([ORDINARY_NAME])),
+            ],
+            "{requirement}: content of a kind never scanned, {case}"
+        );
+        let mut no_extra_content = Limits::default();
+        no_extra_content.extra_content.most_files = 0;
+        assert_eq!(
+            objects_and_limits(&image, &no_extra_content).1,
+            [Limit::ExtraFiles],
+            "{requirement}: content of a kind never scanned, {case}"
+        );
+    }
+}
+
+fn content_recognised_as_of_any_kind_is_an_object_of_its_own(requirement: &str) {
+    const OF_ANY_KIND_MAGIC: &[u8] = b"OF-ANY-KIND";
+    let written = [OF_ANY_KIND_MAGIC, ORDINARY_MARK].concat();
+    let program = program_writing_as(RECOGNISED_NUMBER, &written, 1);
+    let mut builder = builder_writing_as_chosen_kinds(program, silent());
+    builder.add_type_magic(MagicTable::Files, 0, OF_ANY_KIND_MAGIC, ObjectKind::Untyped);
+    let reported = objects_reported(&builder.finish().unwrap(), &file_holding(&[TYPED_MARK]));
+    assert_eq!(
+        types_and_detections(&reported),
+        [
+            (&json!("Text"), &json!([])),
+            (&json!("Untyped"), &json!([ORDINARY_NAME])),
+        ],
+        "{requirement}"
     );
 }
 
