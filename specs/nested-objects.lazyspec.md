@@ -60,3 +60,7 @@ Which objects a scan finds inside a file, or makes of it again as another kind, 
 
 - A detection on an object whose hash a false-positive list holds is not reported; the detections on the file holding it still are.
 - A false-positive hash of the file suppresses every detection on the objects inside it.
+
+## Two Letters With No Program Where They Point Are No Object Past The Recorded Count
+
+- The mark of a Windows program is two letters and the header they point to. In an OLE2 document, letters met past the recorded count that point to no such header are no program, and `object-found-past-the-recorded-count` is not named for them; it is for a program no stream holds.

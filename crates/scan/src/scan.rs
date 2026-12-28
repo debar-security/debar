@@ -5835,6 +5835,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         } else {
             None
         };
+        if marked.is_some_and(|marked| self.is_no_program(marked.begun)) {
+            return;
+        }
         let inside = self.current().reading_of_other_parts;
         let reading = marked.and_then(|marked| {
             self.names_held_back
@@ -5874,6 +5877,21 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
+    fn is_no_program(&self, begun: ObjectBegun) -> bool {
+        begun.kind == ObjectKind::WindowsExecutable
+            && self
+                .accounts
+                .read_apart(&self.current().bytes)
+                .onward_from(begun.begins.offset)
+                .is_some_and(|onward| {
+                    matches!(
+                        self.modules
+                            .header_check(begun.kind, &onward, &mut |_| AfterTheEntry::GoOn),
+                        Ok(HeaderCheck::HoldsNothingOfItsFormat { .. })
+                    )
+                })
+    }
+
     fn note_a_find_passed_over(&mut self, found: &TypeFound, action: OffsetAction, by: LastTaken) {
         let Some(reading) = by.read_in else {
             return;
@@ -5891,6 +5909,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         let marked = self.object_marked_at(found, action);
+        if marked.is_some_and(|marked| self.is_no_program(marked.begun)) {
+            return;
+        }
         let readings = &mut self.names_held_back.readings;
         if let Some(marked) = marked {
             readings.passed_over_a_mark(reading, marked, &self.accounts);

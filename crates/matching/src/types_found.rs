@@ -364,18 +364,13 @@ impl TypesFound {
             .recorded_in_the_host
             .is_none_or(|recorded| recorded.count.get() < most_recorded);
         if !within_the_count {
-            let above = || {
-                let starts = starts.starts().iter().copied();
-                starts.filter(|start| self.above_the_highest_recorded(*start))
-            };
-            let is_one_of_several = above().nth(1).is_some();
-            if let Some(start) = above().max() {
-                let place = self.place_of(start, (starts, recognised));
-                self.furthest_offset = self.furthest_offset.max(start);
-                self.held_past_the_count(place, (kind, recognised_at), reorder_reach);
-                if is_one_of_several && self.past_the_count.contains_key(&place) {
-                    self.furthest_of_several.insert(place);
+            for start in starts.starts() {
+                if !self.above_the_highest_recorded(*start) {
+                    continue;
                 }
+                let place = self.place_of(*start, (starts, recognised));
+                self.furthest_offset = self.furthest_offset.max(*start);
+                self.held_past_the_count(place, (kind, recognised_at), reorder_reach);
             }
             return;
         }
@@ -830,13 +825,13 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_past_the_count_with_several_starts_is_kept_for_all_of_them() {
+    fn each_start_of_a_mark_past_the_count_above_the_highest_recorded_is_kept() {
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
-        for (starts, recording) in [
-            (vec![20], Recording::PastTheCount),
-            (vec![5, 20], Recording::PastTheCount),
-            (vec![15, 20], Recording::PastTheCountForSeveral),
+        for (starts, kept) in [
+            (vec![20], vec![20]),
+            (vec![5, 20], vec![20]),
+            (vec![15, 20], vec![15, 20]),
         ] {
             let mut found = TypesFound::new(ObjectKind::BinaryData, Some(3), None, None);
             found
@@ -855,8 +850,13 @@ mod tests {
             found
                 .found_where_admitted(&image, mark, starts, || REACH, None)
                 .unwrap();
-            let last = found.in_offset_order().pop().unwrap();
-            assert_eq!((last.offset, last.recording), (20, recording));
+            let past_the_count: Vec<u64> = found
+                .in_offset_order()
+                .iter()
+                .filter(|found| found.recording == Recording::PastTheCount)
+                .map(|found| found.offset)
+                .collect();
+            assert_eq!(past_the_count, kept);
         }
     }
 

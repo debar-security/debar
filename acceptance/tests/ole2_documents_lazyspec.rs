@@ -6612,15 +6612,6 @@ fn installer_of(packed: &[u8]) -> (Vec<u8>, usize) {
     (document, starts / LARGE_SECTOR_BYTES - 1)
 }
 
-fn stored_cabinet(length: usize) -> Vec<u8> {
-    let contents = bytes_that_do_not_compress(length);
-    cabinet(&[Folder::of(
-        CabinetCompression::Stored,
-        vec![File::new("stored.bin", &contents)],
-    )])
-    .unwrap()
-}
-
 fn small_cabinet(contents: &[u8]) -> Vec<u8> {
     cabinet(&[Folder::of(
         CabinetCompression::Mszip,
@@ -6812,14 +6803,11 @@ fn a_mail_in_an_installer_names_what_the_same_mail_names_alone() {
     }
 }
 
-#[test]
-fn what_a_search_of_a_documents_raw_bytes_meets_is_named_unless_a_stream_holds_it_whole() {
-    const REQUIREMENT: &str =
-        "What A Search Of A Document's Raw Bytes Meets Is Named Unless A Stream Holds It Whole";
-    let (directory, compiled) =
-        databases_with("ole2-raw-search", &[("cabinets.ftm", CABINET_TYPES)]);
-    let scanned = |contents: &[u8]| scanned_at_the_defaults(&directory, &compiled, contents);
-    let hidden = small_cabinet(MEMBER_BODY);
+fn what_lies_in_a_free_sector_of_a_cabinet_is_named(
+    requirement: &str,
+    hidden: &[u8],
+    (directory, compiled): (&Path, &CompiledImage),
+) {
     let archive_of = |contents: &[u8]| {
         arj_archive::arj_archive(&[arj_archive::Entry::compressed("a.txt", 1, contents)])
     };
@@ -6846,25 +6834,36 @@ fn what_a_search_of_a_documents_raw_bytes_meets_is_named_unless_a_stream_holds_i
     for (its_cabinet, in_the_free_sector, verdict_expected, names_expected) in [
         (&stored, &[][..], "clean", vec![]),
         (&with_an_archive, &[], "clean", vec![]),
-        (&stored, &hidden, "incomplete", vec!["damaged-structure"]),
+        (&stored, hidden, "incomplete", vec!["damaged-structure"]),
         (&packed, &archive, "incomplete", vec!["damaged-structure"]),
     ] {
         let (document, starts) = installer_of(its_cabinet);
-        let (verdict, _, named) = scanned(&with_a_free_sector_before_the_last(
-            document,
-            starts + 3,
-            in_the_free_sector,
-        ));
+        let (verdict, _, named) = scanned_at_the_defaults(
+            directory,
+            compiled,
+            &with_a_free_sector_before_the_last(document, starts + 3, in_the_free_sector),
+        );
         assert_eq!(
             (verdict.as_str(), named),
             (
                 verdict_expected,
                 names_expected.into_iter().map(str::to_owned).collect()
             ),
-            "{REQUIREMENT}: {} bytes in the free sector",
+            "{requirement}: {} bytes in the free sector",
             in_the_free_sector.len()
         );
     }
+}
+
+#[test]
+fn what_a_search_of_a_documents_raw_bytes_meets_is_named_unless_a_stream_holds_it_whole() {
+    const REQUIREMENT: &str =
+        "What A Search Of A Document's Raw Bytes Meets Is Named Unless A Stream Holds It Whole";
+    let (directory, compiled) =
+        databases_with("ole2-raw-search", &[("cabinets.ftm", CABINET_TYPES)]);
+    let scanned = |contents: &[u8]| scanned_at_the_defaults(&directory, &compiled, contents);
+    let hidden = small_cabinet(MEMBER_BODY);
+    what_lies_in_a_free_sector_of_a_cabinet_is_named(REQUIREMENT, &hidden, (&directory, &compiled));
 
     let marks = |count: usize| {
         let mark = [
