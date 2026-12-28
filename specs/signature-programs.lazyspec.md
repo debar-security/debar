@@ -66,7 +66,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 
 - A run may change the PDF's flags and the marks of an object; the reading goes on with them, and later runs see them.
 - An object marked for extraction is extracted, and one whose marks were taken away is not extracted for programs.
-- What the PDF would have given had no program changed a mark or called it decryptable or not, such as a stream, a script, the text of a page or an object in an object stream, is scanned all the same once the last point is past, so changing a mark loses no detection. It has no point, counts as extra content, and what was extracted already is not scanned again. Where a limit leaves some of it out, or a comparison report does, the file is not `clean`: it names `damaged-structure` among the limits reached.
+- What the PDF would have given had no program changed a mark or called it decryptable or not, such as a stream, a script, the text of a page or an object in an object stream, is scanned all the same once the last point is past, so changing a mark loses no detection. It has no point, counts as extra content, and what was extracted already is not scanned again. Where a limit leaves some of it out, the file is not `clean`: that limit, `damaged-structure` or both are named among the limits reached. A comparison report leaves it out, and names `damaged-structure`.
 - Whether the text of a page is drawn from an object is decided by its marks after its own point.
 - A PDF said to be decryptable has its strings and streams deciphered with the key its encryption gives for no password; where it gives none, they are left as they are stored.
 - Obfuscated names are told where their flag is set at the end, and not where a program took it away.

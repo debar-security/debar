@@ -26,6 +26,7 @@ mod x86_instruction_form;
 mod zip_archive;
 
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::PathBuf;
 
 use debar::for_the_crates_own_tests::{file_result, write_comparison_report};
@@ -58,8 +59,11 @@ use debar_scan::{
     DeepestLevel, FinishedObject, Limit, Limits, Matching, ObjectObserver, ObjectSteps,
     SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK, ScanReport, ScanSettings, ScanTime, SignaturePrograms,
     Unobserved, UnprovedExtraContent, UnsignedPrograms, Verdict, scan,
+    scan_for_a_comparison_report,
 };
 use document_in_memory::DocumentInMemory;
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
 use fsg_packed::Fsg20;
 use mew_packed::Mew;
 use serde_json::{Value, json};
@@ -6963,6 +6967,80 @@ fn what_a_program_of_a_pdf_changes_there_decides_what_is_extracted_and_told() {
 
     the_flags_as_programs_left_them_are_told(requirement, &scanned);
     no_change_of_a_mark_loses_a_detection(requirement);
+    what_a_limit_leaves_out_of_what_a_change_hid_is_named(requirement);
+}
+
+fn what_a_limit_leaves_out_of_what_a_change_hid_is_named(requirement: &str) {
+    let text = [vec![b'x'; 20_000].as_slice(), FIRST_OF_THE_STREAMS].concat();
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&text).unwrap();
+    let deflated = encoder.finish().unwrap();
+    let dictionary = format!("<< /Filter /FlateDecode /Length {} >>", deflated.len());
+    let stream = [
+        dictionary.as_bytes(),
+        b"\nstream\n",
+        &deflated,
+        b"\nendstream",
+    ]
+    .concat();
+    let file = pdf_of_objects(&[&stream], "/Root 1 0 R");
+    let hidden = [Given::Number(0), Given::Number(0)];
+    let hidden = [(
+        HostCall::OnTheDocument(DocumentCall::SetObjectFlags),
+        hidden.as_slice(),
+    )];
+    let image = image_running_in_a_pdf(&[calling_at(ONCE_ITS_OBJECTS_ARE_FOUND, &hidden)]);
+    let image = Image::open(&image).unwrap();
+    let whole = every_match();
+    let mut no_extra_objects = every_match();
+    no_extra_objects.limits.extra_content.most_files = 0;
+    let mut no_extra_work = every_match();
+    no_extra_work.limits.extra_content.longest_added_scan = ScanTime::from_milliseconds(1);
+    for (happening, settings, detected, limits) in [
+        ("no limit", &whole, true, &[][..]),
+        (
+            "a limit alone",
+            &no_extra_work,
+            false,
+            &[Limit::AddedScanTime],
+        ),
+        (
+            "a limit and what it left out",
+            &no_extra_objects,
+            false,
+            &[Limit::ExtraFiles, Limit::DamagedStructure],
+        ),
+    ] {
+        let report = report_under(&image, &file, settings);
+        assert_eq!(
+            !report.reported.is_empty(),
+            detected,
+            "{requirement}: {happening}"
+        );
+        assert_eq!(limits_of(&report), limits, "{requirement}: {happening}");
+        assert_eq!(
+            report.verdict == Verdict::NotWhollyScanned,
+            !detected,
+            "{requirement}: {happening}"
+        );
+    }
+    let compared = scan_for_a_comparison_report(
+        &image,
+        &file.as_slice(),
+        &whole,
+        UnprovedExtraContent::LeftOut,
+        &mut Unobserved,
+    );
+    assert_eq!(
+        compared.verdict,
+        Verdict::NotWhollyScanned,
+        "{requirement}: a comparison report"
+    );
+    assert_eq!(
+        limits_of(&compared),
+        [Limit::DamagedStructure],
+        "{requirement}: a comparison report"
+    );
 }
 
 fn no_change_of_a_mark_loses_a_detection(requirement: &str) {
