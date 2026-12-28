@@ -207,7 +207,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 ## A Mail In An Installer Names What The Same Mail Names Alone
 
-- A mail in a cabinet that is a stream of an OLE2 document has the verdict and the names it has as a file of its own, however long the cabinet is and wherever the reference scanner stops reading the stream.
+- A mail in a cabinet that is a stream of an OLE2 document has the verdict and the names it has as a file of its own, however long the cabinet is and wherever the reference scanner stops reading the stream, as long as the scan reaches no limit before the mail is read; one it reaches is named.
 - A mail first opened in a reading of the stream that another reading may answer for is opened again in that other one, so what is damaged in it is named.
 - What the text of a mail answers for by a decoding its headers state is answered for in every reading of the stream.
 

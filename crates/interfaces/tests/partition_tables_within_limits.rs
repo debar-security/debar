@@ -122,7 +122,6 @@ fn a_partition_refused_by_a_limit_ends_the_walk_the_reference_makes() {
         let listed = sectors_of(&disk, sectors);
         seen.objects.iter().position(|object| *object == listed)
     };
-    let named = seen.named();
-    assert!(!named.is_empty() && named.iter().all(|limit| *limit == "LargestScan"));
+    assert_eq!(seen.named(), ["LargestScan", "LargestScan"]);
     assert!(at(8..38).unwrap() < at(40..41).unwrap());
 }
