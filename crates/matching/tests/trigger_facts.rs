@@ -664,3 +664,152 @@ fn work_running_out_while_places_are_counted_is_never_taken_for_no_match() {
     }
     assert!(ran_out > 0);
 }
+
+fn form_with_alternatives_before_the_bytes_that_place_the_last(
+    begins: u8,
+    lengths: &[usize],
+    placed_by: &[u8],
+) -> Pattern {
+    let mut elements = bytes(b"XY");
+    elements.push(PatternElement::PartBreak {
+        minimum: 0,
+        maximum: None,
+    });
+    elements.extend(bytes(&[begins; 4]));
+    elements.push(PatternElement::Choice(
+        lengths
+            .iter()
+            .map(|length| vec![MaskedByte::ANY; *length])
+            .collect(),
+    ));
+    elements.extend(bytes(placed_by));
+    pattern(elements)
+}
+
+fn in_parts_with_alternatives_before_the_bytes_that_place_the_last(
+    lengths: &[usize],
+) -> Subsignature {
+    Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
+        placement: Placement::Anywhere,
+        patterns: vec![form_with_alternatives_before_the_bytes_that_place_the_last(
+            0, lengths, b"ABC",
+        )],
+    })
+}
+
+#[test]
+fn a_trigger_is_told_of_a_place_found_far_below_one_counted_before() {
+    let longest = 300;
+    let image = trigger_image(
+        &leaf(0),
+        &[in_parts_with_alternatives_before_the_bytes_that_place_the_last(&[longest, 1])],
+    );
+    let mut object = b"XY\0\0\0\0\0\0ABC".to_vec();
+    object.resize(b"XY\0\0\0\0".len() + longest, b'.');
+    object.extend(b"ABC");
+    assert_eq!(facts(&image, &object), [seen(2, 0)]);
+}
+
+#[test]
+fn a_trigger_of_two_forms_is_told_of_the_places_of_both() {
+    let lengths = [10_000, 1];
+    let image = trigger_image(
+        &leaf(0),
+        &[Subsignature::Content(ContentSubsignature {
+            in_either_case: false,
+            placement: Placement::Anywhere,
+            patterns: vec![
+                form_with_alternatives_before_the_bytes_that_place_the_last(0, &lengths, b"ABC"),
+                form_with_alternatives_before_the_bytes_that_place_the_last(1, &lengths, b"DEF"),
+            ],
+        })],
+    );
+    let object = b"XY\0\0\0\0.ABC\x01\x01\x01\x01.DEF";
+    assert_eq!(facts(&image, object), [seen(2, 0)]);
+}
+
+#[test]
+fn a_trigger_is_told_of_each_place_once_whatever_the_order_they_are_found_in() {
+    let image = trigger_image(
+        &leaf(0),
+        &[in_parts_with_alternatives_before_the_bytes_that_place_the_last(&[10, 1])],
+    );
+    for (object, count) in [
+        (&b"XY\0\0\0\0\0\0ABC.....ABC"[..], 2),
+        (b"XY\0\0\0\0\0\0\0ABC....ABCABC", 3),
+        (b"XY\0\0\0\0.ABC", 1),
+    ] {
+        assert_eq!(facts(&image, object), [seen(count, 0)], "{object:?}");
+    }
+}
+
+#[test]
+fn the_places_a_trigger_is_told_of_are_held_within_what_the_image_states() {
+    let stated = |image: &Image<'_>| {
+        image
+            .logical_group(GENERIC)
+            .unwrap()
+            .unwrap()
+            .program_trigger_place_bytes()
+    };
+    let held_after = |image: &Image<'_>, object: &[u8]| {
+        let mut scan = PatternScan::new(image, request(object), object, || Ok(None)).unwrap();
+        for chunk in object.chunks(4096) {
+            scan.feed(chunk).unwrap();
+        }
+        (scan.logical_state_bytes(), matched(scan, &[]))
+    };
+    let object = [&b"XY"[..], &b"\0\0\0\0.ABC".repeat(3_000)].concat();
+    let of_one_length = trigger_image(&leaf(0), &[in_parts(b"XY", 0, 9, b"\0\0\0\0.ABC")]);
+    let of_one_length = Image::open(&of_one_length).unwrap();
+    assert_eq!(stated(&of_one_length), 0);
+    let (without_places, _) = held_after(&of_one_length, &object);
+    for longest in [200, 10_000] {
+        let body = in_parts_with_alternatives_before_the_bytes_that_place_the_last(&[longest, 1]);
+        let decided = image_of(
+            LogicalOutcome::Detection,
+            &leaf(0),
+            std::slice::from_ref(&body),
+        );
+        assert_eq!(stated(&Image::open(&decided).unwrap()), 0);
+        let trigger = trigger_image(&leaf(0), &[body]);
+        let trigger = Image::open(&trigger).unwrap();
+        let (held, outcomes) = held_after(&trigger, &object);
+        assert_eq!(facts_from(&outcomes), [seen(3_000, 0)]);
+        let places = held.saturating_sub(without_places);
+        assert!(places as u64 <= stated(&trigger), "{places} bytes held");
+        assert!(longest != 200 || places > 0);
+    }
+}
+
+#[test]
+fn an_image_understating_the_places_a_trigger_is_told_of_is_refused_once_they_are_held() {
+    let object = b"XY\0\0\0\0.ABC";
+    let mut image = trigger_image(
+        &leaf(0),
+        &[in_parts_with_alternatives_before_the_bytes_that_place_the_last(&[200, 1])],
+    );
+    let stated = Image::open(&image)
+        .unwrap()
+        .logical_group(GENERIC)
+        .unwrap()
+        .unwrap()
+        .program_trigger_place_bytes();
+    let trigger_and_places = [1u64.to_le_bytes(), stated.to_le_bytes()].concat();
+    let at: Vec<usize> = (0..image.len() - trigger_and_places.len())
+        .filter(|at| image[*at..].starts_with(&trigger_and_places))
+        .collect();
+    assert_eq!(at.len(), 1, "one header states them");
+    image[at[0] + 8..at[0] + 16].copy_from_slice(&1u64.to_le_bytes());
+    let image = Image::open(&image).unwrap();
+    let mut scan = PatternScan::new(&image, request(object), &object[..], || Ok(None)).unwrap();
+    let refused = scan
+        .feed(object)
+        .and_then(|_| scan.finish().map(|_| ()))
+        .unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("StatePastItsHeader"),
+        "{refused:?}"
+    );
+}
