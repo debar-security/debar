@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-28T00:08:54Z",
+ "generatedAt": "2026-12-28T00:16:07Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -420,7 +420,7 @@
    "counts": {
     "open": 10,
     "closed14d": 21,
-    "active": 3,
+    "active": 4,
     "waiting": 0
    },
    "measurement": null,
@@ -544,9 +544,20 @@
      "url": "https://github.com/debar-security/debar/issues/1247",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1253,
+      "title": "Scan a compressed stream to its last byte, however its data ends",
+      "url": "https://github.com/debar-security/debar/pull/1253",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1252,
@@ -785,15 +796,25 @@
    ],
    "gaps": [],
    "label": "goal: Detection: executables",
-   "state": "done",
+   "state": "not-started",
    "counts": {
-    "open": 0,
+    "open": 1,
     "closed14d": 2,
     "active": 0,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
+    {
+     "number": 1254,
+     "title": "Microsoft's Visual C++ 2008 Redistributable is reported as malware: its signature is not trusted",
+     "url": "https://github.com/debar-security/debar/issues/1254",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
     {
      "number": 628,
      "title": "64-bit packed Windows executables are not unpacked",
