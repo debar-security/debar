@@ -71,6 +71,8 @@ pub struct ExpressionSurvey<'t> {
     called: BTreeSet<u32>,
     measured_with: BTreeMap<u32, BTreeSet<u32>>,
     lengths_of_groups: BTreeMap<u32, MatchLengths>,
+    parts_seen: usize,
+    parts: BTreeMap<*const ExpressionTree, usize>,
 }
 
 impl<'t> ExpressionSurvey<'t> {
@@ -114,7 +116,24 @@ impl<'t> ExpressionSurvey<'t> {
         }
     }
 
+    pub(crate) fn parts_of(&self, tree: &'t ExpressionTree) -> usize {
+        self.parts
+            .get(&std::ptr::from_ref(tree))
+            .copied()
+            .unwrap_or(1)
+    }
+
     fn visit(&mut self, tree: &'t ExpressionTree, open: &mut Open) {
+        let before = self.parts_seen;
+        self.parts_seen = self.parts_seen.saturating_add(1);
+        self.visit_what_it_holds(tree, open);
+        let parts = self.parts_seen.saturating_sub(before);
+        if parts > 1 {
+            self.parts.insert(std::ptr::from_ref(tree), parts);
+        }
+    }
+
+    fn visit_what_it_holds(&mut self, tree: &'t ExpressionTree, open: &mut Open) {
         match tree {
             ExpressionTree::Empty
             | ExpressionTree::Byte(_)

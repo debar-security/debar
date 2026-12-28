@@ -8,8 +8,9 @@
 )]
 
 use debar_image::{
-    Assertion, BacktrackingProgram, ByteSet, CaseFolding, ExpressionMatches, ExpressionTree, Greed,
-    LookDirection, TreeCondition, TreeConditional, TreeRepetition, compile_backtracking,
+    Assertion, BacktrackingNotCompiled, BacktrackingProgram, ByteSet, CaseFolding,
+    ExpressionMatches, ExpressionTree, Greed, LookDirection, TreeCondition, TreeConditional,
+    TreeRepetition, compile_backtracking,
 };
 use debar_matching::{
     BacktrackingBound, BacktrackingBounds, BacktrackingSearch, backtracking_search,
@@ -1213,4 +1214,37 @@ fn a_run_of_line_breaks_keeps_one_choice_open_and_takes_one_instruction() {
         found(&most, &[b"\r\n".repeat(65_535).as_slice(), b"a"].concat()),
         Some((0, 131_071))
     );
+}
+
+#[test]
+fn an_expression_that_takes_too_long_to_compile_is_refused_as_too_large() {
+    let never = |yes| {
+        ExpressionTree::Conditional(Box::new(TreeConditional {
+            condition: TreeCondition::Decided(false),
+            yes,
+            no: None,
+        }))
+    };
+    let wide = |parts| concat((0..parts).map(|_| set(b"ab")).collect());
+    let copies = |parts| {
+        concat(vec![
+            repeat(
+                concat(vec![bytes(b"b"), never(wide(parts))]),
+                20_000,
+                Some(20_000),
+                Greed::Greedy,
+            ),
+            look(LookDirection::Ahead, false, ExpressionTree::Empty),
+        ])
+    };
+    assert!(compile_backtracking(&copies(10)).is_ok());
+    assert_eq!(
+        compile_backtracking(&copies(10_000)).unwrap_err(),
+        BacktrackingNotCompiled::TooLarge
+    );
+    let nested = (0..3).fold(never(bytes(b"a")), |item, _| {
+        repeat(item, 60_000, Some(60_000), Greed::Greedy)
+    });
+    let nothing = concat(vec![capture(1, bytes(b"a")), nested, reference(1)]);
+    assert_eq!(found(&nothing, b"xaa"), Some((1, 3)));
 }

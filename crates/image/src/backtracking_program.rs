@@ -15,6 +15,7 @@ use crate::written_forms::{OneCharacter, WrittenForm};
 
 pub const LARGEST_BACKTRACKING_PROGRAM: usize = 65_536;
 pub const MOST_CAPTURE_GROUPS: u32 = 1_000;
+const MOST_PARTS_VISITED: usize = 16 * 1024 * 1024;
 const NO_MAXIMUM: u32 = u32::MAX;
 const FILTERS_START_BYTES: u8 = 1;
 const NAMES_A_NEEDED_BYTE: u8 = 2;
@@ -251,6 +252,7 @@ pub fn compile_backtracking(tree: &ExpressionTree) -> Result<Vec<u8>, Backtracki
         calls: Vec::new(),
         written: WrittenExpression::new(!survey.has_no_call()),
         runs_give_back: false,
+        parts_visited: 0,
         survey,
     };
     let end = Behind {
@@ -349,6 +351,7 @@ struct Compiler<'t> {
     calls: Vec<(u32, u32)>,
     written: WrittenExpression,
     runs_give_back: bool,
+    parts_visited: usize,
     survey: ExpressionSurvey<'t>,
 }
 
@@ -415,6 +418,7 @@ impl<'t> Compiler<'t> {
         tree: &'t ExpressionTree,
         follows: Behind,
     ) -> Result<(), BacktrackingNotCompiled> {
+        self.visit(1)?;
         match tree {
             ExpressionTree::Empty => Ok(()),
             ExpressionTree::Written { form, item } => match form {
@@ -450,7 +454,7 @@ impl<'t> Compiler<'t> {
                 let mut behind = follows;
                 for item in items.iter().rev() {
                     behind_each.push(behind);
-                    behind = self.before(item, behind);
+                    behind = self.before(item, behind)?;
                 }
                 behind_each.reverse();
                 for (item, follows) in items.iter().zip(behind_each) {
@@ -486,15 +490,29 @@ impl<'t> Compiler<'t> {
         }
     }
 
+    fn visit(&mut self, parts: usize) -> Result<(), BacktrackingNotCompiled> {
+        self.parts_visited = self.parts_visited.saturating_add(parts);
+        if self.parts_visited > MOST_PARTS_VISITED {
+            return Err(BacktrackingNotCompiled::TooLarge);
+        }
+        Ok(())
+    }
+
+    fn visit_all_of(&mut self, tree: &'t ExpressionTree) -> Result<(), BacktrackingNotCompiled> {
+        let parts = self.survey.parts_of(tree);
+        self.visit(parts)
+    }
+
     fn before(
         &mut self,
         item: &'t ExpressionTree,
         behind: Behind,
-    ) -> Behind {
-        Behind {
+    ) -> Result<Behind, BacktrackingNotCompiled> {
+        self.visit_all_of(item)?;
+        Ok(Behind {
             what_follows: behind.what_follows.behind(item),
             written: self.written.before(item, behind.written),
-        }
+        })
     }
 
     fn capture(
@@ -627,6 +645,7 @@ impl<'t> Compiler<'t> {
         &mut self,
         item: &'t ExpressionTree,
     ) -> Result<(), BacktrackingNotCompiled> {
+        self.visit(1)?;
         match item {
             ExpressionTree::Capture { group, item: body } => {
                 if self.survey.is_called(*group, body) && !self.called_groups.contains_key(group) {
@@ -814,6 +833,7 @@ impl<'t> Compiler<'t> {
             ExpressionTree::Alternation(branches) => branches.as_slice(),
             _ => std::slice::from_ref(item),
         };
+        self.visit_all_of(item)?;
         let lengths: Vec<_> = branches
             .iter()
             .map(|branch| self.survey.lengths(branch))
@@ -925,6 +945,7 @@ impl<'t> Compiler<'t> {
             };
             return self.emit(OP_REPEAT_LINE_BREAK, greed, set, range).map(drop);
         }
+        self.visit_all_of(&repetition.item)?;
         let greed = if kept_as_written {
             Greed::Possessive
         } else {
@@ -1155,10 +1176,15 @@ fn says_nothing(tree: &ExpressionTree) -> bool {
         }
         ExpressionTree::Repetition(repetition) => says_nothing(&repetition.item),
         ExpressionTree::Atomic(item) | ExpressionTree::Written { item, .. } => says_nothing(item),
-        ExpressionTree::Conditional(conditional) => {
-            !matches!(conditional.condition, TreeCondition::Look { .. })
-                && conditional.branches().all(says_nothing)
-        }
+        ExpressionTree::Conditional(conditional) => match &conditional.condition {
+            TreeCondition::Decided(holds) => {
+                conditional.branch_taken(*holds).is_none_or(says_nothing)
+            }
+            TreeCondition::Look { .. } => false,
+            TreeCondition::Captured(_) | TreeCondition::InACall | TreeCondition::InACallOf(_) => {
+                conditional.branches().all(says_nothing)
+            }
+        },
         ExpressionTree::Byte(_)
         | ExpressionTree::LineBreakOr(_)
         | ExpressionTree::Capture { .. }
