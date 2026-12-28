@@ -7,9 +7,9 @@ mod document_in_memory;
 mod x86_instruction_form;
 
 use debar_formats::{
-    ContentCollected, DocumentHookPoint, DocumentPhase, Limit, ProgramBounds, ProgramBuffers,
-    ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunsOn,
-    ScanTimeCharge, TriggerFacts, WhereAProgramRuns, run_program_charged,
+    ContentCollected, DocumentHookPoint, DocumentPhase, GlobalsBetweenRuns, Limit, ProgramBounds,
+    ProgramBuffers, ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun,
+    RunEnd, RunsOn, ScanTimeCharge, TriggerFacts, WhereAProgramRuns, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Comparison, DocumentCall, DocumentPhaseAnswers, Fact, FactField,
@@ -166,6 +166,7 @@ fn answering_the_last(calls: &[(HostCall, &[Given])]) -> SignatureProgram {
 
 struct Bounds<'b> {
     work: u64,
+    globals: &'b GlobalsBetweenRuns,
     buffers: &'b dyn ProgramBuffers,
 }
 
@@ -198,7 +199,9 @@ fn run_within(
         },
         ProgramHost {
             place: &WhereAProgramRuns {
-                runs_on: point.map_or(RunsOn::AnyObject, RunsOn::ADocument),
+                runs_on: point.map_or(RunsOn::AnyObject, |point| {
+                    RunsOn::ADocument(point, bounds.globals)
+                }),
                 ..WhereAProgramRuns::ANYWHERE
             },
             buffers: bounds.buffers,
@@ -248,6 +251,7 @@ impl Pdf {
             Some(self.point(phase)),
             &Bounds {
                 work: WORK,
+                globals: &GlobalsBetweenRuns::default(),
                 buffers: &ProgramBuffersInMemory::bounded_by(None),
             },
         )
@@ -283,6 +287,7 @@ impl Pdf {
             Some(self.point(FOUND)),
             &Bounds {
                 work: WORK,
+                globals: &GlobalsBetweenRuns::default(),
                 buffers: &ProgramBuffersInMemory::bounded_by(None),
             },
         );
@@ -316,6 +321,7 @@ impl Pdf {
             Some(self.point(phase)),
             &Bounds {
                 work: WORK,
+                globals: &GlobalsBetweenRuns::default(),
                 buffers: &ProgramBuffersInMemory::bounded_by(None),
             },
         );
@@ -591,6 +597,7 @@ fn a_call_about_a_document_in_a_run_without_one_ends_the_run_as_a_fault() {
             None,
             &Bounds {
                 work: WORK,
+                globals: &GlobalsBetweenRuns::default(),
                 buffers: &ProgramBuffersInMemory::bounded_by(None),
             },
         );
@@ -615,6 +622,7 @@ fn a_program_copying_an_object_for_ever_is_stopped_by_the_bound_on_its_buffers()
         Some(pdf.point(FOUND)),
         &Bounds {
             work: WORK,
+            globals: &GlobalsBetweenRuns::default(),
             buffers: &buffers,
         },
     );
@@ -652,6 +660,7 @@ fn a_program_asking_for_ever_is_stopped_by_the_bound_on_its_work() {
             Some(pdf.point(FOUND)),
             &Bounds {
                 work: 10_000,
+                globals: &GlobalsBetweenRuns::default(),
                 buffers: &ProgramBuffersInMemory::bounded_by(None),
             },
         );
@@ -689,6 +698,7 @@ fn a_program_reading_what_it_wrote_finds_the_bytes_of_an_object_there() {
         Some(pdf.point(FOUND)),
         &Bounds {
             work: WORK,
+            globals: &GlobalsBetweenRuns::default(),
             buffers: &ProgramBuffersInMemory::bounded_by(None),
         },
     );
@@ -707,6 +717,7 @@ fn a_run_at_a_point_of_a_document_is_charged_for_its_set_up() {
             point,
             &Bounds {
                 work: WORK,
+                globals: &GlobalsBetweenRuns::default(),
                 buffers: &ProgramBuffersInMemory::bounded_by(None),
             },
         )
@@ -729,6 +740,7 @@ fn each_call_about_the_document_is_charged_for_what_it_reads_changes_and_copies(
             Some(pdf.point(FOUND)),
             &Bounds {
                 work: WORK,
+                globals: &GlobalsBetweenRuns::default(),
                 buffers: &ProgramBuffersInMemory::bounded_by(None),
             },
         );

@@ -4,13 +4,13 @@ use debar_formats::{
     ContainerEntry, ContentBeingScanned, ContentSwitches, ContextOfTheObject, Decoded,
     DecoderHistoryHeld, DocumentAtAHookPoint, DocumentHookPoint, DocumentPhase,
     DocumentPointReached, EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact,
-    FileInfector, FileSystemVolume, FormatModule, GrowingRoom, HandedBack, HeaderCheck, HookPoints,
-    ImportsDigested, ImportsWanted, InfectorLookedFor, ItsMember, JudgedBytesInNoMember,
-    LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail, ListedMember, LzwStreams,
-    MagistrBody, MembersReadInside, MessagesOpened, ModuleContext, ModuleError, ModuleOutput,
-    NamesOfMailParts, NormalisedText, Object, ObjectExtracted, ObjectOrigin, ObjectWindow,
-    ObjectWindows, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PartitionTablesOpened, PictureFingerprint, PlacesHandedOn, PlacesOnceDecoded,
+    FileInfector, FileSystemVolume, FormatModule, GlobalsBetweenRuns, GrowingRoom, HandedBack,
+    HeaderCheck, HookPoints, ImportsDigested, ImportsWanted, InfectorLookedFor, ItsMember,
+    JudgedBytesInNoMember, LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail,
+    ListedMember, LzwStreams, MagistrBody, MembersReadInside, MessagesOpened, ModuleContext,
+    ModuleError, ModuleOutput, NamesOfMailParts, NormalisedText, Object, ObjectExtracted,
+    ObjectOrigin, ObjectWindow, ObjectWindows, PageScripts, Part, PartBytes, PartOutcome, PartRole,
+    PartSource, PartitionTablesOpened, PictureFingerprint, PlacesHandedOn, PlacesOnceDecoded,
     ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
     Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RoomAsked,
     RoomForVersionInformation, RoomToMatchAlone, RunEnd, RunFailure, RunsOn, SUBSIGNATURE_FACTS,
@@ -89,7 +89,9 @@ use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::opened_stretches::{FirstFind, ItsEnd, OpenedInOrder, OpenedStretches};
 use crate::own_bytes::{DigestsWhileRead, MatchingAllowance, OwnBytesEnd, match_own_bytes};
 use crate::peak_memory::{ROOM_A_GROWN_LIST_TAKES, widened};
-use crate::program_runs::{ReadByBlocks, RunAllowance, TriggerFactsHeld, run_allowance};
+use crate::program_runs::{
+    BlocksRead, ReadByBlocks, RunAllowance, TriggerFactsHeld, run_allowance,
+};
 use crate::readings_of_other_parts::PlaceInAContainer;
 use crate::report::{
     Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact,
@@ -4805,11 +4807,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             program,
             code,
             facts.facts(),
-            ReadByAProgram::TheCurrentObject(
-                executable
-                    .as_deref()
-                    .map_or(RunsOn::AnyObject, RunsOn::AnExecutable),
-            ),
+            ReadByAProgram::TheCurrentObject(executable.as_deref()),
         )?;
         let named_by = &self.program_rules()?.name_classes;
         self.program_run_ended(program, run, named_by, None)
@@ -4963,18 +4961,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.settings.limits.most_program_work,
             program_work.most_for_a_run_of(program.id),
         );
-        let (runs_on, object, blocks_read) = match reads {
-            ReadByAProgram::TheCurrentObject(runs_on) => {
-                let current = self.current_mut();
-                let blocks_read = Rc::clone(current.blocks_programs_read.get_or_insert_default());
-                (runs_on, current.bytes.clone(), blocks_read)
-            }
-            ReadByAProgram::AnObjectExtracted { point, object } => {
-                (RunsOn::ADocument(point), object.clone(), Rc::default())
-            }
+        let (object, blocks_read, globals) = self.what_a_run_reads(program.id, reads);
+        let runs_on = match reads {
+            ReadByAProgram::TheCurrentObject(None) => RunsOn::AnyObject,
+            ReadByAProgram::TheCurrentObject(Some(executable)) => RunsOn::AnExecutable(executable),
+            ReadByAProgram::ADocument { point, .. } => RunsOn::ADocument(point, &globals),
         };
         let scan_work = self.ledger.shared_work();
-        let state_held_by_others = self.state_held_by_waiting_programs;
+        let state_held_by_waiting = self.state_held_by_waiting_programs;
+        let state_held_by_others = state_held_by_waiting.saturating_add(globals.held_bytes());
         let bounds = ProgramBounds {
             work: allowance.work,
             state_bytes: self
@@ -4982,7 +4977,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .limits
                 .largest_program_state
                 .unwrap_or(u64::MAX)
-                .saturating_sub(state_held_by_others),
+                .saturating_sub(state_held_by_others)
+                .saturating_sub(self.state_held_between_points()),
         };
         let settings = self.settings.in_force();
         let place = WhereAProgramRuns {
@@ -5038,13 +5034,52 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Err(RunFailure::Store(fault)) => Err(ScanFailure::Store(fault)),
         };
         scan_work.stopped_as(program_work.meter());
+        content.scan.state_held_by_waiting_programs =
+            state_held_by_waiting.saturating_add(globals.held_bytes());
         let scan_ended = content.scanned_what_is_left(&end);
+        self.state_held_by_waiting_programs = state_held_by_waiting;
+        self.current_mut()
+            .globals_of_programs
+            .last_for(program.id, globals);
         Ok(EndOfARun {
             end: end?,
             named_before_its_fault,
             scan_ended: scan_ended?,
             allowance,
         })
+    }
+
+    fn what_a_run_reads(
+        &mut self,
+        program: SignatureProgramId,
+        reads: ReadByAProgram<'_, 'o>,
+    ) -> (Object<'o>, Rc<BlocksRead>, GlobalsBetweenRuns) {
+        let current = self.current_mut();
+        let mut of_the_current_object = || {
+            let blocks_read = Rc::clone(current.blocks_programs_read.get_or_insert_default());
+            (current.bytes.clone(), blocks_read)
+        };
+        match reads {
+            ReadByAProgram::TheCurrentObject(_) => {
+                let (object, blocks_read) = of_the_current_object();
+                (object, blocks_read, GlobalsBetweenRuns::default())
+            }
+            ReadByAProgram::ADocument { extracted, .. } => {
+                let (object, blocks_read) = extracted
+                    .map_or_else(of_the_current_object, |object| {
+                        (object.clone(), Rc::default())
+                    });
+                let globals = current.globals_of_programs.taken_for(program);
+                (object, blocks_read, globals)
+            }
+        }
+    }
+
+    fn state_held_between_points(&self) -> u64 {
+        self.layers
+            .each()
+            .map(|layer| layer.globals_of_programs.held_bytes())
+            .sum()
     }
 
     fn program_executable(
@@ -5103,7 +5138,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 self.limit_reached(run.allowance.ends_with)?
             }
-            RunEnd::LimitReached(ProgramLimit::State) => self.limit_reached(Limit::ProgramState)?,
+            RunEnd::LimitReached(ProgramLimit::State) => {
+                if program.kind == ProgramKind::Pdf {
+                    self.record_a_program_not_run(program.identifier, NotScannedCause::Limit);
+                }
+                self.limit_reached(Limit::ProgramState)?
+            }
             RunEnd::LimitReached(ProgramLimit::Buffers(limit)) => {
                 self.limit_reached_silently(limit)
             }
@@ -8016,24 +8056,13 @@ impl<'p, 'o> PointReached<'p, 'o> {
 
     const fn read_by_a_program(&self) -> ReadByAProgram<'p, 'o> {
         match self {
-            Self::OfAnExecutable {
-                executable: Some(executable),
-                ..
-            } => ReadByAProgram::TheCurrentObject(RunsOn::AnExecutable(executable)),
-            Self::OfAnExecutable {
-                executable: None, ..
-            } => ReadByAProgram::TheCurrentObject(RunsOn::AnyObject),
-            Self::OfADocument {
-                point,
-                extracted: Some(object),
-            } => ReadByAProgram::AnObjectExtracted {
+            Self::OfAnExecutable { executable, .. } => {
+                ReadByAProgram::TheCurrentObject(*executable)
+            }
+            Self::OfADocument { point, extracted } => ReadByAProgram::ADocument {
                 point: *point,
-                object,
+                extracted: *extracted,
             },
-            Self::OfADocument {
-                point,
-                extracted: None,
-            } => ReadByAProgram::TheCurrentObject(RunsOn::ADocument(*point)),
         }
     }
 
@@ -8057,10 +8086,10 @@ impl<'p, 'o> PointReached<'p, 'o> {
 
 #[derive(Clone, Copy)]
 enum ReadByAProgram<'p, 'o> {
-    TheCurrentObject(RunsOn<'p>),
-    AnObjectExtracted {
+    TheCurrentObject(Option<&'p ExecutableFacts>),
+    ADocument {
         point: DocumentHookPoint<'p>,
-        object: &'p Object<'o>,
+        extracted: Option<&'p Object<'o>>,
     },
 }
 

@@ -20,9 +20,9 @@ use debar_formats::{
     PartSource, Stage,
 };
 use debar_image::{
-    Argument, ArgumentRange, Comparison, DocumentCall, DocumentPhaseAnswers, FoundBy, GlobalSpan,
-    HookRules, HostAnswers, HostCall, Image, Indicator, MagicTable, NameClasses, ObjectKind,
-    Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
+    Argument, ArgumentRange, Arithmetic, Comparison, DocumentCall, DocumentPhaseAnswers, FoundBy,
+    GlobalSpan, HookRules, HostAnswers, HostCall, Image, Indicator, MagicTable, NameClasses,
+    ObjectKind, Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
     ProgramInstruction as I, ProgramKind, ProgramRules, SectionRecord, SignatureProgram, Width,
     X86InstructionRecord,
 };
@@ -396,6 +396,11 @@ fn scanned(file: &[u8], programs: &[ProgramOfATest]) -> Seen {
 }
 
 fn scanned_with(file: &[u8], programs: &[ProgramOfATest], limits: &Limits) -> Seen {
+    let image = image_running(programs);
+    scanned_by(&Image::open(&image).unwrap(), file, limits)
+}
+
+fn image_running(programs: &[ProgramOfATest]) -> Vec<u8> {
     let mut builder = test_container_image_builder().unwrap();
     builder.add_type_magic(MagicTable::Files, 0, MAGIC, ObjectKind::Pdf);
     describe(&mut builder, ObjectKind::Pdf, None);
@@ -413,12 +418,14 @@ fn scanned_with(file: &[u8], programs: &[ProgramOfATest], limits: &Limits) -> Se
             })
             .unwrap();
     }
-    let image = builder.finish().unwrap();
-    let image = Image::open(&image).unwrap();
+    builder.finish().unwrap()
+}
+
+fn scanned_by(image: &Image<'_>, file: &[u8], limits: &Limits) -> Seen {
     let modules: &[&dyn FormatModule] = &[&PdfOfATest];
     SEEN.take();
     let report = scan_with_modules(
-        &image,
+        image,
         &file,
         &ScanSettings {
             matching: Matching::EveryMatch,
@@ -707,4 +714,211 @@ fn a_program_reads_an_extracted_object_that_no_longer_lies_in_memory() {
     );
     assert!(seen.report.pages_opened_from_the_spill > 0);
     assert_eq!(seen.names().len(), 1);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterCounting {
+    Ends,
+    Fails,
+}
+
+const COUNTED: &[u8] = b"Test.Count.A";
+
+fn counting_its_runs(name: &[u8], then: AfterCounting) -> ProgramOfATest {
+    let in_the_globals = u64::from(GLOBALS.cast_unsigned()) << 32;
+    let last_letter = u64::try_from(name.len()).unwrap() - 1;
+    let returning = I::Return {
+        width: Width::Word,
+        value: Operand::Zero,
+    };
+    let instructions = vec![
+        I::Host {
+            call: HostCall::OnTheDocument(DocumentCall::Phase),
+            width: Width::Word,
+            destination: 0,
+            arguments: ArgumentRange { first: 0, count: 0 },
+        },
+        I::Compare {
+            comparison: Comparison::Equal,
+            width: Width::Word,
+            destination: 8,
+            left: Operand::Frame(0),
+            right: constant(0),
+        },
+        I::Branch {
+            condition: Operand::Frame(8),
+            if_set: 7,
+            if_clear: 3,
+        },
+        I::Load {
+            width: Width::Byte,
+            destination: 0,
+            address: constant(1),
+        },
+        I::Arithmetic {
+            operation: Arithmetic::Add,
+            width: Width::Byte,
+            destination: 0,
+            left: Operand::Frame(0),
+            right: constant(2),
+        },
+        I::Store {
+            width: Width::Byte,
+            value: Operand::Frame(0),
+            address: constant(1),
+        },
+        match then {
+            AfterCounting::Ends => returning,
+            AfterCounting::Fails => I::Abort,
+        },
+        I::Host {
+            call: HostCall::ReportDetection,
+            width: Width::Word,
+            destination: 0,
+            arguments: ArgumentRange { first: 0, count: 2 },
+        },
+        returning,
+    ];
+    let argument = |value, width| Argument {
+        value,
+        width,
+        to: 0,
+    };
+    ProgramOfATest {
+        kind: ProgramKind::Pdf,
+        body: ProgramBody {
+            globals: ProgramGlobals {
+                length: u32::try_from(name.len()).unwrap() + 1,
+                spans: vec![GlobalSpan {
+                    offset: 0,
+                    bytes: name.to_vec(),
+                }],
+            },
+            functions: vec![ProgramFunction {
+                frame_bytes: CONSTANTS_AT + 40,
+                constants_at: CONSTANTS_AT,
+                constants: vec![
+                    u64::from(ENDED),
+                    in_the_globals | last_letter,
+                    1,
+                    in_the_globals,
+                    last_letter + 1,
+                ],
+                instructions,
+                arguments: vec![
+                    argument(constant(3), Width::Double),
+                    argument(constant(4), Width::Word),
+                ],
+            }],
+        },
+        is_proven_inert: false,
+    }
+}
+
+fn holding_objects(objects: &[&[u8]]) -> Vec<u8> {
+    let mut steps = vec![FOUND];
+    for object in objects {
+        steps.extend(part(WINDOW, object));
+        steps.push(EXTRACTED);
+    }
+    steps.push(ENDED);
+    pdf(&[&steps])
+}
+
+#[test]
+fn a_program_counts_the_objects_extracted_in_its_globals_and_tells_them_at_the_end() {
+    let three_objects = holding_objects(&[b"one", b"two", b"three"]);
+    for then in [AfterCounting::Ends, AfterCounting::Fails] {
+        let seen = scanned(
+            &three_objects,
+            &[
+                counting_its_runs(COUNTED, then),
+                counting_its_runs(b"Test.Other.a", then),
+            ],
+        );
+        assert_eq!(seen.names(), ["Test.Count.E", "Test.Other.e"]);
+        assert_eq!(
+            seen.programs_left_out().is_empty(),
+            then == AfterCounting::Ends
+        );
+    }
+}
+
+#[test]
+fn a_document_in_a_document_has_globals_of_its_own_and_the_outer_ones_are_there_again() {
+    let inner = holding_objects(&[b"one"]);
+    let deeper = holding_objects(&[&inner, b"two", b"three"]);
+    let outer = holding_objects(&[b"one", &inner, &deeper, &inner, b"five"]);
+    let seen = scanned(&outer, &[counting_its_runs(COUNTED, AfterCounting::Ends)]);
+    assert_eq!(
+        seen.names(),
+        [
+            "Test.Count.C",
+            "Test.Count.C",
+            "Test.Count.E",
+            "Test.Count.C",
+            "Test.Count.G"
+        ]
+    );
+}
+
+#[test]
+fn what_a_program_counts_never_depends_on_a_file_scanned_before() {
+    let image = image_running(&[counting_its_runs(COUNTED, AfterCounting::Ends)]);
+    let image = Image::open(&image).unwrap();
+    let one = (holding_objects(&[b"one"]), "Test.Count.C");
+    let three = (holding_objects(&[b"one", b"two", b"three"]), "Test.Count.E");
+    let cut_short = (pdf(&[&[FOUND], &part(WINDOW, b"one"), &[EXTRACTED]]), "");
+    for files in [
+        [&one, &one, &three, &cut_short],
+        [&cut_short, &three, &one, &one],
+        [&three, &cut_short, &three, &one],
+    ] {
+        for (file, name) in files {
+            let seen = scanned_by(&image, file, &Limits::default());
+            assert_eq!(seen.names().concat(), *name);
+        }
+    }
+}
+
+#[test]
+fn a_program_whose_globals_the_state_limit_refuses_is_named_and_never_starts_afresh() {
+    let inner = holding_objects(&[b"one"]);
+    let outer = holding_objects(&[b"one", &inner, b"three"]);
+    let programs = [
+        counting_its_runs(COUNTED, AfterCounting::Ends),
+        counting_its_runs(b"Test.Other.a", AfterCounting::Ends),
+    ];
+    let whole = scanned(&outer, &programs);
+    let expected = [
+        "Test.Count.C",
+        "Test.Other.c",
+        "Test.Count.E",
+        "Test.Other.e",
+    ];
+    assert_eq!(whole.names(), expected);
+    let image = image_running(&programs);
+    let image = Image::open(&image).unwrap();
+    let mut least_that_is_enough = None;
+    for state in 0..2_000 {
+        let limits = Limits {
+            largest_program_state: Some(state),
+            ..Limits::default()
+        };
+        let seen = scanned_by(&image, &outer, &limits);
+        let is_named = seen
+            .programs_left_out()
+            .iter()
+            .any(|(_, cause)| *cause == NotScannedCause::Limit);
+        if is_named {
+            assert_eq!(least_that_is_enough, None, "{state}");
+            assert_ne!(seen.report.verdict, Verdict::NothingFound, "{state}");
+        } else {
+            assert_eq!(seen.names(), expected, "{state}");
+            least_that_is_enough.get_or_insert(state);
+        }
+    }
+    let of_a_run = 13 + 24 + 56;
+    let held_between_runs = 1 + 64;
+    assert_eq!(least_that_is_enough, Some(of_a_run + 4 * held_between_runs));
 }

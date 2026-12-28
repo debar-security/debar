@@ -8,9 +8,9 @@ mod x86_instruction_form;
 use std::process::ExitCode;
 
 use debar_formats::{
-    ContentCollected, DocumentHookPoint, DocumentPhase, ProgramBounds, ProgramBuffersInMemory,
-    ProgramHost, RunsOn, SUBSIGNATURE_FACTS, ScanTimeCharge, TriggerFacts, WhereAProgramRuns,
-    run_program_charged,
+    ContentCollected, DocumentHookPoint, DocumentPhase, GlobalsBetweenRuns, ProgramBounds,
+    ProgramBuffersInMemory, ProgramHost, RunsOn, SUBSIGNATURE_FACTS, ScanTimeCharge, TriggerFacts,
+    WhereAProgramRuns, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs, DocumentCall,
@@ -141,12 +141,16 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
     } else {
         document()
     };
+    let globals = GlobalsBetweenRuns::default();
     let place = WhereAProgramRuns {
         runs_on: if kind.starts_with("document") {
-            RunsOn::ADocument(DocumentHookPoint {
-                phase: DocumentPhase::ItsObjectsAreFound,
-                document: &document,
-            })
+            RunsOn::ADocument(
+                DocumentHookPoint {
+                    phase: DocumentPhase::ItsObjectsAreFound,
+                    document: &document,
+                },
+                &globals,
+            )
         } else {
             RunsOn::AnyObject
         },

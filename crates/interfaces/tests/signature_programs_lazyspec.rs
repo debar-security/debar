@@ -21,6 +21,9 @@ mod mew_packed;
 mod nspack_packed;
 #[path = "../../formats/tests/modules/x86_instruction_form.rs"]
 mod x86_instruction_form;
+#[path = "../../../acceptance/src/zip_archive.rs"]
+#[allow(dead_code)]
+mod zip_archive;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -29,9 +32,9 @@ use debar::for_the_crates_own_tests::{file_result, write_comparison_report};
 use debar::for_the_debar_program::run_measuring_tool;
 use debar::{EffectiveSettings, FileResult, GivenSettings, Provenance, json_line, text_line};
 use debar_formats::{
-    ContentCollected, DocumentHookPoint, DocumentPhase, ProgramBounds, ProgramBuffersInMemory,
-    ProgramHost, RunEnd, RunsOn, ScanTimeCharge, TriggerFacts, WhereAProgramRuns,
-    run_program_charged,
+    ContentCollected, DocumentHookPoint, DocumentPhase, GlobalsBetweenRuns, ProgramBounds,
+    ProgramBuffersInMemory, ProgramHost, RunEnd, RunsOn, ScanTimeCharge, TriggerFacts,
+    WhereAProgramRuns, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, ByteSet, Category, Comparison, ContentKinds,
@@ -2361,10 +2364,13 @@ fn run_beside_a_document(program: ProgramBody, object: &dyn ObjectBytes) -> RunE
         },
         ProgramHost {
             place: &WhereAProgramRuns {
-                runs_on: RunsOn::ADocument(DocumentHookPoint {
-                    phase: DocumentPhase::ItsObjectsAreFound,
-                    document: &document,
-                }),
+                runs_on: RunsOn::ADocument(
+                    DocumentHookPoint {
+                        phase: DocumentPhase::ItsObjectsAreFound,
+                        document: &document,
+                    },
+                    &GlobalsBetweenRuns::default(),
+                ),
                 ..WhereAProgramRuns::ANYWHERE
             },
             buffers: &ProgramBuffersInMemory::bounded_by(None),
@@ -6450,6 +6456,10 @@ fn body_of_a_pdf_program(program: PdfProgram<'_>) -> ProgramBody {
 }
 
 fn image_running_in_a_pdf(programs: &[PdfProgram<'_>]) -> Vec<u8> {
+    builder_running_in_a_pdf(programs).finish().unwrap()
+}
+
+fn builder_running_in_a_pdf(programs: &[PdfProgram<'_>]) -> ImageBuilder {
     let mut builder = builder_with_kinds();
     let mut rules = rules();
     rules.hooks.result_that_stops = Some(RESULT_THAT_STOPS);
@@ -6491,7 +6501,7 @@ fn image_running_in_a_pdf(programs: &[PdfProgram<'_>]) -> Vec<u8> {
             .unwrap();
     }
     builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
-    builder.finish().unwrap()
+    builder
 }
 
 fn pdf_program_numbered(number: usize) -> String {
@@ -7117,6 +7127,183 @@ fn the_flags_as_programs_left_them_are_told(
             );
         }
     }
+}
+
+const COUNTED_NAME: &str = "Test.Count.A";
+
+fn counting_its_runs(fails_once_counted: bool) -> ProgramBody {
+    let name = COUNTED_NAME.as_bytes();
+    let last_letter = u32::try_from(name.len()).unwrap() - 1;
+    let returning = I::Return {
+        width: Width::Word,
+        value: Operand::Zero,
+    };
+    let instructions = vec![
+        I::Host {
+            call: HostCall::OnTheDocument(DocumentCall::Phase),
+            width: Width::Word,
+            destination: 0,
+            arguments: ArgumentRange { first: 0, count: 0 },
+        },
+        I::Compare {
+            comparison: Comparison::Equal,
+            width: Width::Word,
+            destination: 8,
+            left: Operand::Frame(0),
+            right: frame_constant(0),
+        },
+        I::Branch {
+            condition: Operand::Frame(8),
+            if_set: 7,
+            if_clear: 3,
+        },
+        I::Load {
+            width: Width::Byte,
+            destination: 0,
+            address: frame_constant(1),
+        },
+        I::Arithmetic {
+            operation: Arithmetic::Add,
+            width: Width::Byte,
+            destination: 0,
+            left: Operand::Frame(0),
+            right: frame_constant(2),
+        },
+        I::Store {
+            width: Width::Byte,
+            value: Operand::Frame(0),
+            address: frame_constant(1),
+        },
+        if fails_once_counted {
+            I::Abort
+        } else {
+            returning
+        },
+        I::Host {
+            call: HostCall::ReportDetection,
+            width: Width::Word,
+            destination: 0,
+            arguments: ArgumentRange { first: 0, count: 2 },
+        },
+        returning,
+    ];
+    let globals = ProgramGlobals {
+        length: last_letter + 2,
+        spans: vec![GlobalSpan {
+            offset: 0,
+            bytes: name.to_vec(),
+        }],
+    };
+    let constants = vec![
+        u64::from(AT_ITS_END),
+        pointer_into(GLOBALS_REGION, last_letter),
+        1,
+        pointer_into(GLOBALS_REGION, 0),
+        u64::from(last_letter + 1),
+    ];
+    let arguments = vec![
+        passing(frame_constant(3), Width::Double),
+        passing(frame_constant(4), Width::Word),
+    ];
+    body(globals, constants, instructions, arguments)
+}
+
+fn pdf_of_streams(streams: &[&[u8]]) -> Vec<u8> {
+    let mut objects: Vec<Vec<u8>> = streams.iter().map(|text| encoded_stream(text)).collect();
+    objects.push(b"<< /OpenAction 77 0 R >>".to_vec());
+    let objects: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
+    pdf_of_objects(&objects, "/Root 1 0 R")
+}
+
+fn counted_after(streams: u8) -> String {
+    let runs_before_an_object = 2;
+    let after_the_object_with_the_action = 1;
+    let runs = runs_before_an_object + streams + after_the_object_with_the_action;
+    let letter = char::from(b'A' + runs);
+    format!("{}{letter}", COUNTED_NAME.strip_suffix('A').unwrap())
+}
+
+#[test]
+fn a_program_of_a_pdf_keeps_its_globals_from_point_to_point_of_that_pdf() {
+    let requirement = "A Program Of A PDF Keeps Its Globals From Point To Point Of That PDF";
+    let image_counting = |fails_once_counted| {
+        let mut builder = builder_running_in_a_pdf(&[]);
+        builder.add_type_magic(MagicTable::Files, 0, b"PK\x03\x04", ObjectKind::Zip);
+        builder.describe_object_kind(ObjectKind::Zip, matched_by_its_bytes("Zip", false));
+        builder
+            .add_signature_program(SignatureProgram {
+                body: Some(counting_its_runs(fails_once_counted)),
+                ..triggerless("counting.cbc", false)
+            })
+            .unwrap();
+        builder.finish().unwrap()
+    };
+    let one = pdf_of_streams(&[b"words of one"]);
+    let three = pdf_of_streams(&[b"words of one", b"of two", b"of three"]);
+    let around = pdf_of_streams(&[b"words of one", &three, b"of three", &one]);
+    let zipped = zip_archive::zip_archive(&[
+        zip_archive::Member::stored("one", &three),
+        zip_archive::Member::stored("the same", &three),
+        zip_archive::Member::stored("another", &one),
+    ]);
+    let files = [
+        ("a PDF of one stream", &one, vec![counted_after(1)]),
+        ("a PDF of three streams", &three, vec![counted_after(3)]),
+        (
+            "two PDFs in a PDF",
+            &around,
+            vec![counted_after(3), counted_after(1), counted_after(4)],
+        ),
+        (
+            "a PDF twice in a ZIP file, and another",
+            &zipped,
+            vec![counted_after(3), counted_after(3), counted_after(1)],
+        ),
+    ];
+    for fails_once_counted in [false, true] {
+        let image = image_counting(fails_once_counted);
+        let image = Image::open(&image).unwrap();
+        for (happening, file, names) in files.iter().chain(files.iter().rev()) {
+            let report = report_under(&image, file, &every_match());
+            let reported: Vec<&str> = report
+                .reported
+                .iter()
+                .map(|found| found.name.as_str())
+                .collect();
+            assert_eq!(&reported, names, "{requirement}: {happening}");
+        }
+    }
+    globals_past_the_state_limit_are_never_started_afresh_in_silence(
+        requirement,
+        &Image::open(&image_counting(false)).unwrap(),
+        &around,
+    );
+}
+
+fn globals_past_the_state_limit_are_never_started_afresh_in_silence(
+    requirement: &str,
+    image: &Image<'_>,
+    file: &[u8],
+) {
+    let in_the_defaults = names_reported(&Scanned::under(image, file, &every_match()));
+    let mut some_are_refused = false;
+    for state in (0..1_000).step_by(8) {
+        let mut settings = every_match();
+        settings.limits.largest_program_state = Some(state);
+        let scanned = Scanned::under(image, file, &settings);
+        if names_reported(&scanned) == in_the_defaults {
+            continue;
+        }
+        some_are_refused = true;
+        let line = scanned.native_line();
+        let findings = line["findings"].to_string();
+        assert_ne!(line["verdict"], "clean", "{requirement}: {state}: {line}");
+        assert!(
+            findings.contains("program-state") && findings.contains("counting.cbc"),
+            "{requirement}: {state}: {line}"
+        );
+    }
+    assert!(some_are_refused, "{requirement}");
 }
 
 #[test]

@@ -282,8 +282,8 @@ pub use riff::{RIFF_FILES, RiffFiles};
 pub use rtf::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, RTF_DOCUMENTS, RtfDocuments};
 pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use signature_program::{
-    ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ObjectOrigin, ProgramBounds,
-    ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunFailure, RunsOn,
+    ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, GlobalsBetweenRuns, ObjectOrigin,
+    ProgramBounds, ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunFailure, RunsOn,
     SUBSIGNATURE_FACTS, ScanTimeCharge, TriggerFacts, WhereAProgramRuns, run_program,
     run_program_charged,
 };

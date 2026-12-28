@@ -1,4 +1,5 @@
 mod arithmetic;
+mod globals_between_runs;
 mod host_calls;
 mod memory;
 mod needle_search;
@@ -16,6 +17,7 @@ use crate::document_at_a_hook_point::DocumentHookPoint;
 use crate::limits::Limit;
 use crate::program_buffers::{ProgramBuffers, ProgramBuffersInMemory};
 use crate::program_content::{ContentCollected, ProgramContent, ScanEnded};
+pub use globals_between_runs::GlobalsBetweenRuns;
 use memory::{Memory, Pointer, TextPiece, room_in, value_of, write_value};
 use work_of_a_run::{ByteWork, WorkOfARun};
 
@@ -126,20 +128,27 @@ pub enum ObjectOrigin {
 pub enum RunsOn<'h> {
     AnyObject,
     AnExecutable(&'h ExecutableFacts),
-    ADocument(DocumentHookPoint<'h>),
+    ADocument(DocumentHookPoint<'h>, &'h GlobalsBetweenRuns),
 }
 
 impl<'h> RunsOn<'h> {
+    const fn globals_between_runs(self) -> Option<&'h GlobalsBetweenRuns> {
+        match self {
+            Self::ADocument(_, globals) => Some(globals),
+            Self::AnyObject | Self::AnExecutable(_) => None,
+        }
+    }
+
     const fn executable(self) -> Option<&'h ExecutableFacts> {
         match self {
             Self::AnExecutable(executable) => Some(executable),
-            Self::AnyObject | Self::ADocument(_) => None,
+            Self::AnyObject | Self::ADocument(..) => None,
         }
     }
 
     const fn document(self) -> Option<DocumentHookPoint<'h>> {
         match self {
-            Self::ADocument(point) => Some(point),
+            Self::ADocument(point, _) => Some(point),
             Self::AnyObject | Self::AnExecutable(_) => None,
         }
     }
@@ -299,6 +308,8 @@ pub fn run_program_charged(
         },
         Err(stop) => Err(stop),
     };
+    let globals_held = run.hold_globals();
+    let ended = ended.and_then(|end| globals_held.map(|()| end));
     if let Some(first) = run.memory.first_buffer() {
         buffers.free_from(first);
     }
@@ -390,11 +401,29 @@ impl<'r> Run<'r> {
             self.state_bytes,
             self.memory.store(),
         )?;
+        if let Some(globals) = self.place.runs_on.globals_between_runs() {
+            self.charge_bytes(ByteWork::Copy, globals.length())?;
+            self.memory.globals_last(globals)?;
+        }
         self.fill_fact_regions(facts);
         self.most_state_held = self.memory.held_bytes();
         let entry = self.function(ENTRY_FUNCTION)?;
         self.enter(entry, ENTRY_FUNCTION)?;
         self.run_instructions(entry)
+    }
+
+    fn hold_globals(&mut self) -> Result<(), RunStop> {
+        let Some(globals) = self.place.runs_on.globals_between_runs() else {
+            return Ok(());
+        };
+        let Some((from, bytes)) = self.memory.globals_to_hold() else {
+            return Ok(());
+        };
+        let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        self.work.owes_after_its_end(ByteWork::Copy, length);
+        globals
+            .hold(from, bytes)
+            .map_err(|_| RunStop::Limit(ProgramLimit::State))
     }
 
     fn run_instructions(&mut self, entry: &'r FunctionView<'r>) -> Result<(), RunStop> {
@@ -757,7 +786,7 @@ impl<'r> Run<'r> {
         let (at_a_hook_point, work_of_the_point) = match self.place.runs_on {
             RunsOn::AnyObject => (false, 0),
             RunsOn::AnExecutable(executable) => (executable.headers.is_some(), 0),
-            RunsOn::ADocument(_) => (true, RUN_AT_A_DOCUMENT_POINT_WORK),
+            RunsOn::ADocument(..) => (true, RUN_AT_A_DOCUMENT_POINT_WORK),
         };
         self.rules
             .facts

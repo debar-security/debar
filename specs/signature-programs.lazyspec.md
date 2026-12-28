@@ -72,6 +72,14 @@ What a scan reports for the signature programs its image holds: the code a signa
 - Obfuscated names are told where their flag is set at the end, and not where a program took it away.
 - A PDF that is not encrypted is told as encrypted where a program sets that flag before the objects are found. An encrypted one is not told as encrypted where a program takes it away there, and is then `incomplete`, never `clean`. A change of that flag at a later point tells nothing else.
 
+## A Program Of A PDF Keeps Its Globals From Point To Point Of That PDF
+
+- What a run stores in its program's globals is there for the program's later runs at the points of the same PDF, also where the run then failed, asked for the reading to end or was stopped by a limit.
+- Each program has its own, and each PDF starts them as the program states them. A PDF inside a PDF is another one, and the outer one's are there again after it. So a result never depends on a file, an object or a PDF scanned before.
+- What is held from point to point, for the PDF scanned and those around it, counts against `memory.program-state` with the state of the runs: the globals from the first to the last byte a run stored, and 64 bytes a program. A run that would hold more stops before it stores, `program-state` is named among the limits reached and the program is named in a `not-scanned` finding with `cause` `limit`. The file is then never `clean`.
+- An address a run stored leads a later run to what that later run has under the same number, or ends it as a fault; never to memory of another run.
+- Programs that run elsewhere start with their globals as they state them at every run.
+
 ## A Program Of A PDF That Ends Its Reading Leaves The File Incomplete, Naming The Program
 
 - A program that asks for the reading of the PDF to end, before or once its objects are found, is heeded once the others at that point have run, unless it or a program before it at that point left a name: no object is extracted after it, nor read by Debar alone, and no later point is reached.
@@ -145,7 +153,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 
 ## memory.program-state Bounds The Fixed State One Run Holds
 
-- A run whose globals, facts and frames, with those of the runs waiting for it, would hold more than `memory.program-state` stops there and reports nothing, and `program-state` is named among the limits reached; the scan carries on.
+- A run whose globals, facts and frames, with those of the runs waiting for it and the globals held between the points of a PDF, would hold more than `memory.program-state` stops there and reports nothing, and `program-state` is named among the limits reached; the scan carries on.
 - A file with no detection on which a run stops so is `incomplete`, never `clean`.
 - Its default is 1 MiB.
 
@@ -194,7 +202,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 ## Signature Program Runs Count Two Units Of limits.all-programs-work For Every Unit Of Program Work
 
 - Each run counts its program work against `limits.all-programs-work`, two units for every unit of program work, each a unit as `limits.scan-work` counts them.
-- A run's program work includes setting up its state, before any of it is made: one unit for every 293 bytes of globals and facts zeroed, and one for every 235 bytes of starting globals copied in.
+- A run's program work includes setting up its state, before any of it is made: one unit for every 293 bytes of globals and facts zeroed, and one for every 235 bytes of starting globals copied in. At a point of a PDF, globals held from an earlier run are copied in at the same rate, and out again after a run that stored some.
 - A unit of the costliest kind of program work takes at most 140 processor instructions, twice the 35 that each of the two units it counts stands for, on each architecture measured.
 
 ## A Signature Program Reads Each Part Of Its Object From The File Once
