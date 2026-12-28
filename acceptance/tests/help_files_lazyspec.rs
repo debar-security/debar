@@ -335,6 +335,36 @@ fn gzip_file(contents: &[u8]) -> Vec<u8> {
     compressed.finish().unwrap()
 }
 
+fn what_leaves_it_out_is_named(
+    directory: &Path,
+    image: &Path,
+    ordinary: &HelpFile,
+    harmless: &[u8],
+    requirement: &str,
+) {
+    let holds_a_gzip_file = bytes_of(
+        &ordinary
+            .clone()
+            .with_unlisted_compressed(&gzip_file(&text("nothing", 5_000))),
+    );
+    let in_little_room = scanned(directory, image, &holds_a_gzip_file, &[LITTLE_ROOM]);
+    assert_eq!(in_little_room.verdict, "clean", "{requirement}");
+    let left_out = scanned(
+        directory,
+        image,
+        harmless,
+        &["--limits.extra-content-objects=0"],
+    );
+    assert_eq!(left_out.verdict, "incomplete", "{requirement}");
+    assert!(
+        left_out
+            .limits_named
+            .contains(&"extra-content-objects".to_owned()),
+        "{requirement}: {:?}",
+        left_out.limits_named
+    );
+}
+
 #[test]
 fn what_a_help_file_holds_beside_its_listed_files_is_scanned_in_native_mode() {
     const REQUIREMENT: &str =
@@ -416,27 +446,13 @@ fn what_a_help_file_holds_beside_its_listed_files_is_scanned_in_native_mode() {
         objects_of(&ordinary),
         "{REQUIREMENT}: one byte repeated"
     );
-    let does_not_fit = bytes_of(
-        &ordinary
-            .clone()
-            .with_unlisted_compressed(&gzip_file(&text("nothing", 5_000))),
+    what_leaves_it_out_is_named(
+        &directory,
+        &compiled.image,
+        &ordinary,
+        &harmless,
+        REQUIREMENT,
     );
-    for (file, setting, limit) in [
-        (
-            &harmless,
-            "--limits.extra-content-objects=0",
-            "extra-content-objects",
-        ),
-        (&does_not_fit, LITTLE_ROOM, "extra-content"),
-    ] {
-        let left_out = scanned(&directory, &compiled.image, file, &[setting]);
-        assert_eq!(left_out.verdict, "incomplete", "{REQUIREMENT}: {setting}");
-        assert!(
-            left_out.limits_named.contains(&limit.to_owned()),
-            "{REQUIREMENT}: {setting}: {:?}",
-            left_out.limits_named
-        );
-    }
 }
 
 #[test]

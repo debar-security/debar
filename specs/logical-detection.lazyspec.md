@@ -10,11 +10,11 @@ What a scan reports for a file whose content a logical signature describes.
 
 ## A File Is Detected Under A Logical Signature's Name Exactly When Its Expression Holds
 
-- Each subsignature's matches in the file are counted, a match at each distinct start once.
+- Each subsignature's matches in the file are counted. A body in one part counts once at each distinct start; one in several parts counts as the next section states.
 - `&` holds when both sides hold, `|` when either does.
 - `=N`, `>N` and `<N` after a subsignature compare its count of matches.
 - `=N`, `>N` and `<N` after parentheses compare the sum of the matches inside; `,M` after it also asks for at least `M` distinct subsignatures to have matched.
-- A subsignature with alternatives of which one holds no bytes, as in `616263(64|)65`, counts a match with the bytes and one without them alike.
+- A subsignature with alternatives of which one holds no bytes, as in `616263(64|)65`, counts a match with the bytes and one without them alike where they stand behind the fixed bytes their part is found by. Before those, as in `6162(63|)646566`, only a match with the bytes counts.
 - A subsignature with alternatives none of which holds a byte, as in `616263(|)65`, never matches.
 - A file for which the expression does not hold is not detected under the signature.
 - The verdict of a detected file is a strong indicator.

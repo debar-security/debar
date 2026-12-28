@@ -10082,7 +10082,7 @@ fn declared_counts_bytes(counts: MatchingCounts) -> Vec<u8> {
         .collect()
 }
 
-const fn counted_fields(counts: MatchingCounts) -> [u64; 16] {
+const fn counted_fields(counts: MatchingCounts) -> [u64; 17] {
     [
         counts.pattern_signatures,
         counts.programs_at_one_position,
@@ -10100,6 +10100,7 @@ const fn counted_fields(counts: MatchingCounts) -> [u64; 16] {
         counts.macro_match_reach,
         counts.window_overlap,
         counts.part_ends_in_reach,
+        counts.program_trigger_place_bytes,
     ]
 }
 
@@ -10235,7 +10236,7 @@ fn memory_matching_state_is_never_passed_by_an_image_understating_what_its_kinds
     type_recognition_of_an_undescribed_kind_is_checked_against_the_described_kinds(REQUIREMENT);
 }
 
-const fn counts_of_fields(fields: [u64; 16]) -> MatchingCounts {
+const fn counts_of_fields(fields: [u64; 17]) -> MatchingCounts {
     MatchingCounts {
         pattern_signatures: fields[0],
         programs_at_one_position: fields[1],
@@ -10253,6 +10254,7 @@ const fn counts_of_fields(fields: [u64; 16]) -> MatchingCounts {
         macro_match_reach: fields[13],
         window_overlap: fields[14],
         part_ends_in_reach: fields[15],
+        program_trigger_place_bytes: fields[16],
     }
 }
 
