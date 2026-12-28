@@ -22,6 +22,7 @@ const SHARE_OF_ENTROPY_WORK: u64 = 24;
 const COUNTED_PIECE: u32 = 1_024;
 const COUNTED_PIECE_BYTES: usize = 1_024;
 const SHARES_KEPT: usize = 32;
+const NUMBERS_COMPARED_WORK: u64 = 4;
 const TEXT_PIECE: u32 = 64;
 const TEXT_PIECE_BYTES: usize = 64;
 
@@ -354,6 +355,7 @@ fn compare_versions(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, 
             (None, Some(_)) => return Ok(LOWER),
             (Some(_), None) => return Ok(HIGHER),
             (Some(ours), Some(theirs)) if ours.is_ascii_digit() && theirs.is_ascii_digit() => {
+                run.charge_work(NUMBERS_COMPARED_WORK)?;
                 left.read_on_with_the_number(run)?;
                 right.read_on_with_the_number(run)?;
                 if left.number != right.number {
