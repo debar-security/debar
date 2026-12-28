@@ -1096,3 +1096,54 @@ fn a_repeated_backreference_to_an_empty_group_takes_no_step() {
 
     assert_eq!(steps(50), steps(1));
 }
+
+fn line_break() -> ExpressionTree {
+    ExpressionTree::LineBreakOr(ByteSet::of(*b"\n\x0b\x0c\r\x85"))
+}
+
+fn any_or_a_line_break() -> ExpressionTree {
+    ExpressionTree::LineBreakOr(ByteSet::of(0..=u8::MAX))
+}
+
+#[test]
+fn a_run_of_line_breaks_gives_back_a_carriage_return_and_its_newline_together() {
+    let run = |item: ExpressionTree, min, max, greed, next: &[u8]| {
+        concat(vec![repeat(item, min, max, greed), bytes(next)])
+    };
+    let greedy = run(line_break(), 1, None, Greed::Greedy, b"\n");
+    assert_eq!(found(&greedy, b"\r\n"), None);
+    assert_eq!(found(&greedy, b"\n\r\n\n"), Some((0, 4)));
+    assert_eq!(found(&greedy, b"\n\n\r\n"), Some((0, 2)));
+    let lazy = run(any_or_a_line_break(), 1, None, Greed::Lazy, b"\n");
+    assert_eq!(found(&lazy, b"\r\n"), None);
+    assert_eq!(found(&lazy, b"a\r\n\n"), Some((0, 4)));
+    let possessive = run(line_break(), 0, None, Greed::Possessive, b"\r");
+    assert_eq!(found(&possessive, b"\n\r"), None);
+    let counted = run(any_or_a_line_break(), 2, Some(3), Greed::Greedy, b"b");
+    assert_eq!(found(&counted, b"\r\n\r\n\r\nb"), Some((0, 7)));
+    assert_eq!(found(&counted, b"a\r\nbb"), Some((0, 5)));
+    assert_eq!(found(&counted, b"\r\nb"), None);
+    let lazily_counted = run(any_or_a_line_break(), 1, Some(2), Greed::Lazy, b"b");
+    assert_eq!(found(&lazily_counted, b"\r\n\r\n\r\nb"), Some((2, 7)));
+}
+
+#[test]
+fn a_run_of_line_breaks_keeps_one_choice_open_and_takes_one_instruction() {
+    let subject = [b"\r\n".repeat(20_000).as_slice(), b"a\nb"].concat();
+    let long = concat(vec![
+        repeat(any_or_a_line_break(), 0, None, Greed::Greedy),
+        bytes(b"a"),
+        capture(1, any()),
+        reference(1),
+    ]);
+    assert_eq!(found(&long, &subject), None);
+    let most = concat(vec![
+        repeat(line_break(), 65_535, Some(65_535), Greed::Greedy),
+        bytes(b"a"),
+    ]);
+    assert!(compile_backtracking(&most).unwrap().len() < 1_000);
+    assert_eq!(
+        found(&most, &[b"\r\n".repeat(65_535).as_slice(), b"a"].concat()),
+        Some((0, 131_071))
+    );
+}

@@ -43,6 +43,7 @@ const OP_JUMP_UNLESS_IN_A_CALL: u8 = 21;
 const OP_CONDITION: u8 = 22;
 const OP_JUMP_IF_CAPTURED_EMPTY: u8 = 23;
 const OP_LINE_BREAK_OR: u8 = 24;
+const OP_REPEAT_LINE_BREAK: u8 = 26;
 
 const LOOK_NEGATED: u8 = 1;
 const FOLDS_ASCII_LETTERS: u8 = 1;
@@ -117,6 +118,7 @@ pub enum Instruction {
     Assert(Assertion),
     Backreference { group: u32, folding: CaseFolding },
     RepeatByte(RepeatedByte),
+    RepeatLineBreak(RepeatedByte),
     Mark { register: u32 },
     CheckProgress { register: u32, loop_head: u32 },
     StepBack { shortest: u32, longest: u32 },
@@ -832,6 +834,17 @@ impl<'t> Compiler<'t> {
             };
             return self.emit(OP_REPEAT_BYTE, greed, set, range).map(drop);
         }
+        if let ExpressionTree::LineBreakOr(others) = repetition.item.as_written_within() {
+            let set = self.set(others)?;
+            let range = self.range(repetition.min, repetition.max)?;
+            let greed = match repetition.greed {
+                Greed::Greedy | Greed::Lazy if kept_as_written => GREED_POSSESSIVE,
+                Greed::Possessive => GREED_POSSESSIVE,
+                Greed::Greedy => GREED_GREEDY,
+                Greed::Lazy => GREED_LAZY,
+            };
+            return self.emit(OP_REPEAT_LINE_BREAK, greed, set, range).map(drop);
+        }
         let greed = if kept_as_written {
             Greed::Possessive
         } else {
@@ -1176,7 +1189,7 @@ impl<'m> BacktrackingProgram<'m> {
                 group: a,
                 folding: folding_of(entry.flag).ok_or(BacktrackingProgramMalformed)?,
             },
-            OP_REPEAT_BYTE => {
+            OP_REPEAT_BYTE | OP_REPEAT_LINE_BREAK => {
                 let (min, max) = range(b)?;
                 let (greed, written) = match entry.flag {
                     GREED_GREEDY => (Greed::Greedy, Greed::Greedy),
@@ -1186,13 +1199,18 @@ impl<'m> BacktrackingProgram<'m> {
                     GREED_LAZY_KEPT_WHOLE => (Greed::Possessive, Greed::Lazy),
                     _ => return Err(BacktrackingProgramMalformed),
                 };
-                Instruction::RepeatByte(RepeatedByte {
+                let repeated = RepeatedByte {
                     set: a,
                     min,
                     max,
                     greed,
                     written,
-                })
+                };
+                if entry.op == OP_REPEAT_BYTE {
+                    Instruction::RepeatByte(repeated)
+                } else {
+                    Instruction::RepeatLineBreak(repeated)
+                }
             }
             OP_STEP_BACK => {
                 let (shortest, longest) = range(b)?;

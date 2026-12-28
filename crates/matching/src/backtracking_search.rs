@@ -1,4 +1,5 @@
 mod frames;
+mod line_breaks;
 
 use std::ops::Range;
 
@@ -63,7 +64,6 @@ const UNITS_PAST_THE_BOUNDS_FOR_A_BYTE: u64 = 32;
 const UNITS_PAST_THE_BOUNDS_FOR_AN_OBJECT: u64 = 16_384;
 const NEWLINE: u8 = b'\n';
 const CARRIAGE_RETURN: u8 = b'\r';
-const LINE_BREAK_LENGTH: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BacktrackingSearch {
@@ -175,6 +175,17 @@ enum Entry {
         at: usize,
     },
     Lazy {
+        pc: u32,
+        at: usize,
+        remaining: Option<u32>,
+        set: u32,
+    },
+    GreedyLineBreaks {
+        pc: u32,
+        lowest: usize,
+        at: usize,
+    },
+    LazyLineBreaks {
         pc: u32,
         at: usize,
         remaining: Option<u32>,
@@ -590,6 +601,8 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             | Entry::Resume { .. }
             | Entry::Greedy { .. }
             | Entry::Lazy { .. }
+            | Entry::GreedyLineBreaks { .. }
+            | Entry::LazyLineBreaks { .. }
             | Entry::StepForward { .. } => {
                 self.choices = self.choices.saturating_sub(1);
             }
@@ -981,6 +994,9 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             BacktrackingInstruction::RepeatByte(repeated) => {
                 self.repeat_byte(work, next, at, repeated)?
             }
+            BacktrackingInstruction::RepeatLineBreak(repeated) => {
+                self.repeat_line_break(work, next, at, repeated)?
+            }
             BacktrackingInstruction::Mark { register } => {
                 let slot = self.register_slot(register)?;
                 self.set_slot(slot, at)?;
@@ -1147,17 +1163,6 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         Ok(Flow::Next(next, reached))
     }
 
-    fn past_a_line_break(&mut self, set: u32, at: usize) -> Result<Option<usize>, Halt> {
-        let next = at.saturating_add(1);
-        Ok(match self.subject.byte(at) {
-            Some(CARRIAGE_RETURN) if self.subject.byte(next) == Some(NEWLINE) => {
-                Some(at.saturating_add(LINE_BREAK_LENGTH))
-            }
-            Some(byte) if self.program.set_contains(set, byte)? => Some(next),
-            _ => None,
-        })
-    }
-
     #[inline]
     fn backtrack(&mut self, work: &WorkMeter) -> Result<Backtrack, Halt> {
         while let Some(entry) = self.stack.pop() {
@@ -1216,6 +1221,20 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                         self.choices = self.choices.saturating_sub(1);
                     }
                     return Ok(Backtrack::Resume(pc, shorter));
+                }
+                Entry::GreedyLineBreaks { pc, lowest, at } => {
+                    let shorter = self.one_line_break_less(work, pc, lowest, at)?;
+                    return Ok(Backtrack::Resume(pc, shorter));
+                }
+                Entry::LazyLineBreaks {
+                    pc,
+                    at,
+                    remaining,
+                    set,
+                } => {
+                    if let Some(longer) = self.one_line_break_more(work, pc, at, remaining, set)? {
+                        return Ok(Backtrack::Resume(pc, longer));
+                    }
                 }
                 Entry::Lazy {
                     pc,

@@ -59,6 +59,7 @@ The forms of a regular expression that wait, each with the reason:
 | Newlines of more than one byte | `(*CRLF)`, `(*ANYCRLF)`, `(*ANY)` | `.`, `^`, `$` and `\N` would look at two bytes at once; `(*CR)`, `(*LF)` and `(*NUL)` are read |
 | Non-atomic assertions | `(*napla:...)`, `(*naplb:...)`, `(?*...)`, `(?<*...)` and their long names | The ways through them stay open after they match |
 | Scan of captured text | `(*scs:(1)...)`, `(*scan_substring:(1)...)` | It matches inside what a group captured, a second text beside the file's |
+| Very many copies | `(a)\1{65535}` | A counted repeat of anything but one byte, class, `\R` or `\X` is written out copy by copy, and an expression that then takes more than 65,536 instructions is refused as too large |
 
 Every other form the signature format reads, calls and recursion, conditions, `\K`, `\G`, `\R`, `\X`, character properties, callouts and spelled-out assertions among them, is compiled.
 
