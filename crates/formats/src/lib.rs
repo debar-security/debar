@@ -162,12 +162,12 @@ pub use alz::{ALZ_ARCHIVES, AlzArchives};
 pub use authenticode::{HELD_CERTIFICATE_BYTES, TrustMemory};
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
-    CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject,
-    EncryptedMembers, HookPoints, InfectorLookedFor, InfectorsLookedFor, ItsMember,
-    LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext, NamesOfMailParts,
-    NormalisedText, OpenedAs, PageScripts, PartOutcome, PartitionTablesOpened, Residence,
-    RoomToMatchAlone, ScannedFor, SignatureTrust, TextsFoundToBePages, Unpacker,
-    UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
+    CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
+    InfectorLookedFor, InfectorsLookedFor, ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail,
+    LzwStreams, ModuleContext, NamesOfMailParts, NormalisedText, OpenedAs, PageScripts,
+    PartOutcome, PartitionTablesOpened, Residence, RoomToMatchAlone, ScannedFor, SignatureTrust,
+    TextsFoundToBePages, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound,
+    WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -207,8 +207,8 @@ pub use module::{
     AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
     IfItFails, JudgedBytesInNoMember, LeftOutOfAFind, ListedMember, MembersReadInside, ModuleError,
     ModuleOutput, ObjectWindow, OpenedByAMarkAlone, OpenedByItsBeginning, Part, PartBytes,
-    PartRole, PartSource, ReadAgainAs, ReadAs, Settled, Stage, ToldByItsListing, ToldOfItsContent,
-    TrustJudged, TrustJudgement, ViewOf, nothing_left_unopened,
+    PartRole, PartSource, ReadAgainAs, ReadAs, Settled, Stage, ToldByItsListing, TrustJudged,
+    TrustJudgement, ViewOf, nothing_left_unopened,
 };
 pub use nullsoft_installer::{
     NULLSOFT_INSTALLERS, NullsoftInstallers, a_program_holds_an_unopened_installer,
@@ -301,6 +301,7 @@ pub use xml_documents::{
     EXCEL_XML_DOCUMENTS, HANGUL_XML_DOCUMENTS, WORD_XML_DOCUMENTS, XML_DATA_PACKAGES, XmlDocuments,
 };
 pub use xz::{XZ_FILES, XzFiles};
+pub use zip::listed_passwords::{EncryptedArchives, ListedPasswords, PasswordsTried};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
 
 pub const BUILT_IN_MODULES_FOR_ANY_KIND: &[&dyn OpenedByAMarkAlone] =

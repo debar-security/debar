@@ -1,13 +1,10 @@
-mod records_found_by_their_mark;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::{Fields, read_within};
-use crate::module::{IfItFails, ListedMember, ReadAs, ToldByItsListing, ToldOfItsContent};
+use crate::module::{IfItFails, ListedMember, ReadAs, ToldByItsListing};
 use crate::object::Object;
 use crate::zip::carried_data::{CarriedData, data_of_a_header_at};
 use crate::zip::directories::{
@@ -16,11 +13,7 @@ use crate::zip::directories::{
     ZIP64_END_RECORD_LENGTH, ZIP64_END_RECORD_MAGIC, central_record_length, charge_a_structure,
     charge_searched, last_end_record,
 };
-use crate::zip::every_reading::records_found_by_their_mark::RecordsLedTo;
-use crate::zip::every_statement::{
-    DataOfAMember, EveryStatement, FLAGS_ENCRYPTED_DATA_GOES_BY, is_understood_with,
-};
-use crate::zip::headers::{CENTRAL_HEADER_LENGTH, ENCRYPTED, ENCRYPTION_HEADER_LENGTH, IMPLODED};
+use crate::zip::headers::{CENTRAL_HEADER_LENGTH, ENCRYPTED};
 use crate::zip::listed_sizes::{
     EachWayTold, HowFieldsAreRead, ReadByOneWay, SizesLeftUntold, a_local_header_asks,
     each_way_a_central_record_tells, each_way_a_local_header_tells, is_negative,
@@ -29,9 +22,9 @@ use crate::zip::listed_sizes::{
 use crate::zip::marks::{RecordsMarked, SearchedForAMark};
 use crate::zip::read_in_pieces::ReadInPieces;
 use crate::zip::settlement::{HowRead, MembersRead};
-use crate::zip::told_of_encrypted_data::ToldOfEncryptedData;
 
 const STORED: u16 = 0;
+const IMPLODED: u16 = 6;
 const SHAPE_OF_IMPLODED_DATA: u16 = 0x0006;
 const UNITS_FOR_A_ZIP64_FIELD: u64 = 12;
 const PLACES_COUNT_MODULO: u64 = 0xffff_ffff;
@@ -63,41 +56,13 @@ struct Reading {
     method: u16,
     packed: u64,
     flags_it_goes_by: u16,
-    judged_by: Option<Judgement>,
     is_decoded_though_stored: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Judgement {
-    check: Option<u32>,
-    length: u64,
-    is_understood: bool,
-    passwords_checked_by: [u8; 2],
-    imploded_length: Option<u64>,
-}
-
-impl Judgement {
-    fn of(read: ReadAsTold, told: ToldOfItsContent) -> Option<Self> {
-        read.is_encrypted().then_some(Self {
-            check: told.check,
-            length: told.real_size,
-            is_understood: told.is_understood,
-            passwords_checked_by: told.bytes_that_may_check_a_password(),
-            imploded_length: (read.method == IMPLODED).then_some(read.real),
-        })
-    }
-}
-
 impl Reading {
-    fn of(data_at: u64, read: ReadAsTold, packed: u64, judged_by: Option<Judgement>) -> Self {
-        let ReadAsTold { method, flags, .. } = read;
-        let shape = if method == IMPLODED {
-            SHAPE_OF_IMPLODED_DATA
-        } else {
-            0
-        };
-        let encryption = if read.is_encrypted() {
-            FLAGS_ENCRYPTED_DATA_GOES_BY
+    const fn of(data_at: u64, method: u16, packed: u64, flags: u16) -> Self {
+        let gone_by = if method == IMPLODED {
+            ENCRYPTED | SHAPE_OF_IMPLODED_DATA
         } else {
             ENCRYPTED
         };
@@ -105,8 +70,7 @@ impl Reading {
             data_at,
             method,
             packed,
-            flags_it_goes_by: flags & (shape | encryption),
-            judged_by,
+            flags_it_goes_by: flags & gone_by,
             is_decoded_though_stored: false,
         }
     }
@@ -130,27 +94,8 @@ impl ReadingsMade {
         }
     }
 
-    pub fn note(
-        &mut self,
-        data_at: u64,
-        read: ReadAsTold,
-        judged_by: impl FnOnce() -> Result<EveryStatement, InputError>,
-    ) -> Result<(), InputError> {
-        if !read.is_encrypted() {
-            self.note_as_judged(data_at, read, None);
-            return Ok(());
-        }
-        let judged_by = judged_by()?;
-        if judged_by.the_one_content_told().is_some() {
-            for told in judged_by.each() {
-                self.note_as_judged(data_at, read, Judgement::of(read, *told));
-            }
-        }
-        Ok(())
-    }
-
-    fn note_as_judged(&mut self, data_at: u64, read: ReadAsTold, judged_by: Option<Judgement>) {
-        let reading = Reading::of(data_at, read, read.packed, judged_by);
+    pub fn note(&mut self, data_at: u64, read: ReadAsTold) {
+        let reading = Reading::of(data_at, read.method, read.packed, read.flags);
         self.is_new(reading, IfItFails::TheFileIsNamed);
         if read.is_stored_yet_grows() {
             self.is_new(reading.decoded_though_stored(), IfItFails::TheFileIsNamed);
@@ -196,7 +141,6 @@ enum Way {
     WhereTheLastSaysItIs,
     ByTheLengthOfTheLastZip64Record,
     FromTheNextMark,
-    ByItsMarkAlone,
 }
 
 impl Way {
@@ -213,7 +157,6 @@ impl Way {
             Self::FromTheNextMark => 1 << 8,
             Self::WhereTheLastSaysItIs => 1 << 9,
             Self::ByTheLengthOfTheLastZip64Record => 1 << 10,
-            Self::ByItsMarkAlone => 1 << 11,
         }
     }
 }
@@ -247,7 +190,6 @@ impl Ways {
         Way::FromTheFirstHeader,
         Way::FromTheFirstHeaderWhereTheLastMisleads,
         Way::FromTheNextMark,
-        Way::ByItsMarkAlone,
     ]);
     const ALIKE_IN_A_COPY: Self = Self::of(&[
         Way::ByItsLength,
@@ -314,7 +256,6 @@ pub struct EveryReading<'a, 'b, 'o> {
     carried: CarriedData<'a, 'o>,
     made: &'a mut ReadingsMade,
     not_made: &'a mut dyn FnMut(ListedMember),
-    encrypted: &'a mut ToldOfEncryptedData,
     records: ReadInPieces<'a, 'o>,
     headers: ReadInPieces<'a, 'o>,
     marked: &'a mut RecordsMarked<'b, 'o>,
@@ -330,9 +271,6 @@ pub struct EveryReading<'a, 'b, 'o> {
     left_for_records: u64,
     left_for_packed_bytes: u64,
     first_left_out_at: Option<u64>,
-    led_to: Option<RecordsLedTo>,
-    led_to_an_encrypted_member: bool,
-    leads_to_no_member_at: Option<u64>,
 }
 
 impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
@@ -342,8 +280,6 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         marked: &'a mut RecordsMarked<'b, 'o>,
         made: &'a mut ReadingsMade,
         not_made: &'a mut dyn FnMut(ListedMember),
-        encrypted: &'a mut ToldOfEncryptedData,
-        leads_to_no_directory_at: Option<u64>,
     ) -> Result<Option<u64>, InputError> {
         let for_each_byte = |units: u64| {
             archive
@@ -357,7 +293,6 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             carried: CarriedData::of(archive, read),
             made,
             not_made,
-            encrypted,
             records: ReadInPieces::of(archive),
             headers: ReadInPieces::of(archive),
             marked,
@@ -373,9 +308,6 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             left_for_records: for_each_byte(RECORDS_READ_FOR_EACH_BYTE),
             left_for_packed_bytes: for_each_byte(PACKED_BYTES_READ_FOR_EACH_BYTE),
             first_left_out_at: None,
-            led_to: read.passwords_are_listed().then(RecordsLedTo::default),
-            led_to_an_encrypted_member: false,
-            leads_to_no_member_at: leads_to_no_directory_at,
         };
         every.has_a_zip64_record = every.marked.zip64_records.next_from(0)?.is_some();
         loop {
@@ -385,9 +317,6 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             }
             every.left_untold = every.left_untold_now;
             every.followed.clear();
-        }
-        if let Some(led_to) = every.led_to.take() {
-            every.each_record_no_end_record_leads_to(&led_to)?;
         }
         Ok(every.first_left_out_at)
     }
@@ -503,13 +432,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
                     real: told.real,
                     flags: local.u16_at(6),
                 };
-                let content = ToldOfItsContent {
-                    check: Some(local.u32_at(14)),
-                    real_size: told.real,
-                    modified_at: [local.u16_at(10); 2],
-                    is_understood: is_understood_with(local.u16_at(6)),
-                };
-                self.handed_on(data_at, read, content, IfItFails::NothingIsNamed);
+                self.handed_on(data_at, read, IfItFails::NothingIsNamed);
             }
         }
         Ok(())
@@ -692,10 +615,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             let ends_at = at.saturating_add(length);
             let record = RecordRead { at, fixed };
             let around = copy.filter(|copy| copy.start <= at && ends_at <= copy.end);
-            let leads_to_a_header = self.each_reading_of(&record, way, around)?;
-            if let Some(led_to) = self.led_to.as_mut().filter(|_| leads_to_a_header) {
-                led_to.note(at);
-            }
+            self.each_reading_of(&record, way, around)?;
             if let Some(also_at) = self.where_a_full_zip64_field_leads(&record, ends_at)? {
                 self.also_from.push(Followed {
                     starts_at: also_at,
@@ -733,7 +653,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         record: &RecordRead,
         way: &Followed,
         copy: Option<&Range<u64>>,
-    ) -> Result<bool, InputError> {
+    ) -> Result<(), InputError> {
         let central = Fields::of(&record.fixed);
         let told = self.each_way_told_at(record.at, &central, way.base)?;
         if way.ways.hold_any_of(Ways::LEADING_WHEREVER_A_RECORD_SAYS)
@@ -742,14 +662,13 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         {
             self.left_out(record.at);
         }
-        let mut leads_to_a_header = false;
         for told in told.ways {
             let Some(place) = self.place_in_the_file(told.local_header_at) else {
                 continue;
             };
-            leads_to_a_header |= self.member_read_at(place, &central, told, way, copy)?;
+            self.member_read_at(place, &central, told, way, copy)?;
         }
-        Ok(leads_to_a_header)
+        Ok(())
     }
 
     fn leads_outside_the_file(&self, told: &EachWayTold, base: u64) -> bool {
@@ -802,18 +721,17 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         told: ReadByOneWay,
         way: &Followed,
         copy: Option<&Range<u64>>,
-    ) -> Result<bool, InputError> {
+    ) -> Result<(), InputError> {
         charge_a_structure(self.archive)?;
         let Some(header) = self.headers.read::<30>(place)? else {
-            return Ok(false);
+            return Ok(());
         };
         let is_marked = header.starts_with(LOCAL_HEADER_MAGIC);
         if !is_marked && !way.ways.hold_any_of(Ways::TAKEN_WITHOUT_A_HEADERS_MARK) {
-            return Ok(false);
+            return Ok(());
         }
         let local = Fields::of(&header);
         let data_at = data_of_a_header_at(place, &local);
-        self.led_to_an_encrypted_member |= central.u16_at(8) & ENCRYPTED != 0;
         let by_its_record = ReadAsTold {
             method: central.u16_at(10),
             packed: told.compressed,
@@ -822,7 +740,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         };
         let mut read_as = vec![by_its_record];
         if is_marked {
-            self.note_as_made(place, data_at, &local)?;
+            self.note_as_made(place, data_at, &local);
             if way.ways.hold_any_of(Ways::READING_AS_THE_HEADER_TELLS) {
                 read_as = self.as_its_header_and_its_record_tell(place, &local, by_its_record)?;
                 for _ in 1..read_as.len() {
@@ -836,82 +754,23 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             .max()
             .unwrap_or(data_at);
         if is_marked && copy.is_some_and(|copy| copy.start <= place && ends_at <= copy.end) {
-            return Ok(true);
+            return Ok(());
         }
         let if_it_fails = if way.ways.hold_any_of(Ways::GOING_ON_PAST_DAMAGE) && is_marked {
             IfItFails::TheFileIsNamed
         } else {
             IfItFails::NothingIsNamed
         };
-        let beside = is_marked.then_some(&local);
         for read in read_as {
-            self.with_each_content_told(data_at, read, central, beside, if_it_fails)?;
-        }
-        Ok(is_marked)
-    }
-
-    fn with_each_content_told(
-        &mut self,
-        data_at: u64,
-        read: ReadAsTold,
-        central: &Fields<'_>,
-        beside: Option<&Fields<'_>>,
-        if_it_fails: IfItFails,
-    ) -> Result<(), InputError> {
-        let by_its_record = ToldOfItsContent {
-            check: Some(central.u32_at(16)),
-            real_size: read.real,
-            modified_at: [
-                central.u16_at(12),
-                beside.map_or_else(|| central.u16_at(12), |local| local.u16_at(10)),
-            ],
-            is_understood: is_understood_with(central.u16_at(8)),
-        };
-        if !read.is_encrypted() {
-            self.handed_on(data_at, read, by_its_record, if_it_fails);
-            return Ok(());
-        }
-        if tells_of_a_member(central) {
-            self.handed_on(data_at, read, by_its_record, if_it_fails);
-        } else if beside
-            .is_none_or(|local| (read.method, read.flags) != (local.u16_at(8), local.u16_at(6)))
-        {
-            return Ok(());
-        }
-        if let Some(local) = beside {
-            for told in self.statements_beside(data_at, read, local)? {
-                self.handed_on(data_at, read, told, if_it_fails);
-            }
+            self.handed_on(data_at, read, if_it_fails);
         }
         Ok(())
     }
 
-    fn statements_beside(
-        &self,
-        data_at: u64,
-        read: ReadAsTold,
-        local: &Fields<'_>,
-    ) -> Result<Vec<ToldOfItsContent>, InputError> {
-        if read.packed == 0 {
-            return Ok(Vec::new());
-        }
-        Ok(every_statement_beside(self.archive, data_at, read, local)?
-            .each()
-            .iter()
-            .filter(|told| told.tells_more_than_a_length())
-            .copied()
-            .collect())
-    }
-
-    fn note_as_made(
-        &mut self,
-        place: u64,
-        data_at: u64,
-        local: &Fields<'_>,
-    ) -> Result<(), InputError> {
+    fn note_as_made(&mut self, place: u64, data_at: u64, local: &Fields<'_>) {
         let read = self.read.first_from(place);
         let read = match read.filter(|(at, _)| *at == place) {
-            None | Some((_, HowRead::NamedAsLeftOut)) => return Ok(()),
+            None | Some((_, HowRead::NamedAsLeftOut)) => return,
             Some((
                 _,
                 HowRead::As {
@@ -932,14 +791,8 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
                 flags: local.u16_at(6),
             },
         };
-        let read = ReadAsTold {
-            packed: self.packed_in_the_file(data_at, read.packed),
-            ..read
-        };
-        let archive = self.archive;
-        self.made.note(data_at, read, || {
-            every_statement_beside(archive, data_at, read, local)
-        })
+        let packed = self.packed_in_the_file(data_at, read.packed);
+        self.made.note(data_at, ReadAsTold { packed, ..read });
     }
 
     fn as_its_header_and_its_record_tell(
@@ -950,12 +803,12 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
     ) -> Result<Vec<ReadAsTold>, InputError> {
         let method = local.u16_at(8);
         let flags = local.u16_at(6);
-        let mut sizes = vec![(Packed::To(by_its_record.packed), by_its_record.real)];
+        let mut sizes = vec![(by_its_record.packed, by_its_record.real)];
         let mut lengths_of_content = Vec::new();
         for told in self.sizes_a_header_tells(place, local)? {
-            sizes.push((Packed::To(told.compressed), told.real));
-            if method == STORED && told.compressed != told.real {
-                lengths_of_content.push((Packed::AsLongAsItsContent, told.real));
+            sizes.push((told.compressed, told.real));
+            if method == STORED {
+                lengths_of_content.push((told.real, told.real));
             }
         }
         sizes.append(&mut lengths_of_content);
@@ -965,7 +818,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
                 for flags in [by_its_record.flags, flags] {
                     let read = ReadAsTold {
                         method,
-                        packed: packed.length(real, flags),
+                        packed,
                         real,
                         flags,
                     };
@@ -1006,42 +859,29 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         packed.min(self.archive.length().saturating_sub(data_at))
     }
 
-    fn handed_on(
-        &mut self,
-        data_at: u64,
-        read: ReadAsTold,
-        content: ToldOfItsContent,
-        if_it_fails: IfItFails,
-    ) {
+    fn handed_on(&mut self, data_at: u64, read: ReadAsTold, if_it_fails: IfItFails) {
         let packed = self.packed_in_the_file(data_at, read.packed);
-        let reading = Reading::of(data_at, read, packed, Judgement::of(read, content));
+        let reading = Reading::of(data_at, read.method, packed, read.flags);
         let of_its_bytes = if read.method == STORED {
             ReadAsTold {
                 packed,
-                real: read.length_as_it_lies(packed),
+                real: packed,
                 ..read
             }
         } else {
             ReadAsTold { packed, ..read }
         };
-        self.handed_on_once(reading, of_its_bytes, content, if_it_fails);
+        self.handed_on_once(reading, of_its_bytes, if_it_fails);
         if read.is_stored_yet_grows() && packed == read.packed {
             self.handed_on_once(
                 reading.decoded_though_stored(),
                 read,
-                content,
                 IfItFails::NothingIsNamed,
             );
         }
     }
 
-    fn handed_on_once(
-        &mut self,
-        reading: Reading,
-        read: ReadAsTold,
-        content: ToldOfItsContent,
-        if_it_fails: IfItFails,
-    ) {
+    fn handed_on_once(&mut self, reading: Reading, read: ReadAsTold, if_it_fails: IfItFails) {
         if read.packed == 0 || !self.made.is_new(reading, if_it_fails) {
             return;
         }
@@ -1050,67 +890,23 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             return;
         };
         self.left_for_packed_bytes = left;
-        let member = ListedMember {
+        (self.not_made)(ListedMember {
             starts_at: reading.data_at,
             length: read.packed,
             told: ToldByItsListing {
                 compressed_size: read.packed,
                 real_size: read.real,
                 method: read.method,
-                contents: Rc::from([content]),
                 read_as: ReadAs::DataAlone {
                     flags: read.flags,
                     if_it_fails,
                 },
             },
-        };
-        if !read.is_encrypted() {
-            (self.not_made)(member);
-        } else if !self.encrypted.takes_in(member) {
-            self.left_out(reading.data_at);
-        }
+        });
     }
 
     fn left_out(&mut self, at: u64) {
         self.first_left_out_at.get_or_insert(at);
-    }
-}
-
-fn every_statement_beside(
-    archive: &Object<'_>,
-    data_at: u64,
-    read: ReadAsTold,
-    local: &Fields<'_>,
-) -> Result<EveryStatement, InputError> {
-    charge_a_structure(archive)?;
-    let data = DataOfAMember {
-        at: data_at,
-        packed: read.packed,
-        real: read.real,
-    };
-    EveryStatement::in_its_header_and_behind_its_data(local, data, archive)
-}
-
-fn tells_of_a_member(central: &Fields<'_>) -> bool {
-    central.u32_at(0).to_le_bytes() == *CENTRAL_RECORD_MAGIC
-        || [16, 20].iter().any(|field| central.u32_at(*field) != 0)
-}
-
-#[derive(Clone, Copy)]
-enum Packed {
-    To(u64),
-    AsLongAsItsContent,
-}
-
-impl Packed {
-    const fn length(self, real: u64, flags: u16) -> u64 {
-        match self {
-            Self::To(packed) => packed,
-            Self::AsLongAsItsContent if flags & ENCRYPTED != 0 => {
-                real.saturating_add(ENCRYPTION_HEADER_LENGTH)
-            }
-            Self::AsLongAsItsContent => real,
-        }
     }
 }
 
@@ -1128,20 +924,8 @@ pub struct ReadAsTold {
 }
 
 impl ReadAsTold {
-    pub const fn is_encrypted(self) -> bool {
-        self.flags & ENCRYPTED != 0
-    }
-
     const fn is_stored_yet_grows(self) -> bool {
-        self.method == STORED && self.real > self.length_as_it_lies(self.packed)
-    }
-
-    const fn length_as_it_lies(self, packed: u64) -> u64 {
-        if self.is_encrypted() {
-            packed.saturating_sub(ENCRYPTION_HEADER_LENGTH)
-        } else {
-            packed
-        }
+        self.method == STORED && self.real > self.packed
     }
 }
 

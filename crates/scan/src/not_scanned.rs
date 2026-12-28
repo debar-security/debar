@@ -355,7 +355,6 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
             LeftByASwitch::BootRecord => "mbr-partition-table",
             LeftByASwitch::GuidPartitionTable => "gpt-partition-table",
             LeftByASwitch::ApplePartitionMap => "apple-partition-map",
-            LeftByASwitch::EncryptedArchiveMember => ENCRYPTED_ARCHIVE_MEMBER,
         },
         cause: NotScannedCause::SwitchedOffByTheDatabases(unopened.feature()),
     }
@@ -674,4 +673,9 @@ mod tests {
             assert_eq!(on_its_page, expected, "{}", format.name);
         }
     }
+}
+
+pub(crate) fn is_an_encrypted_archive_member(left: &ContentNotScanned) -> bool {
+    left.what == WhatWasNotScanned::Content(ENCRYPTED_ARCHIVE_MEMBER)
+        && left.cause == NotScannedCause::Encrypted
 }

@@ -6,23 +6,19 @@ mod decoded;
 mod decoded_before_the_damage;
 mod deflate64;
 mod directories;
-mod encrypted_data;
-mod encrypted_members;
 mod every_reading;
-mod every_statement;
 mod headers;
 mod imploded;
+pub mod listed_passwords;
 mod listed_sizes;
 mod marks;
 mod members;
 mod members_left_out;
 mod office_open;
 mod passed_over;
-mod proof;
 mod read_in_pieces;
 mod settlement;
 mod shannon_fano;
-mod told_of_encrypted_data;
 mod zip64_records;
 
 use debar_image::ObjectKind;
@@ -41,6 +37,7 @@ use crate::where_it_ends::WhereItEnds;
 use crate::zip::headers::{
     ItsStartHeld, LocalParse, SizesTold, holds_nothing, local_record_at, reads_as_a_local_header,
 };
+use crate::zip::listed_passwords::members_opened_with;
 use crate::zip::members::Members;
 use crate::zip::members_left_out::left_out_of_a_find;
 
@@ -96,7 +93,10 @@ impl FormatModule for ZipArchives {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        Ok(Box::new(Members::new(object, context)))
+        Ok(match context.listed_passwords() {
+            None => Box::new(Members::new(object, context)),
+            Some(listed) => members_opened_with(object, context, listed),
+        })
     }
 
     fn header_check(

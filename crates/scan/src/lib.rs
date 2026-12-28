@@ -32,6 +32,7 @@ mod room_for_names;
 mod scan;
 mod scan_end;
 mod scan_time;
+mod second_reading;
 mod section_digests;
 mod settings;
 mod sightings;

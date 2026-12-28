@@ -21,7 +21,7 @@ use crate::report::{LayerId, Verdict};
 use crate::sightings::{Sight, Sighting};
 use crate::texts_read::{TextId, Within};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Embedding {
     FragmentOfAMemberAPartScanned,
     InBytesAPartWasScannedFrom,
@@ -32,7 +32,7 @@ pub(crate) enum Embedding {
 }
 
 impl Embedding {
-    pub(crate) const fn was_found_by_marks_inside_another(&self) -> bool {
+    pub(crate) const fn was_found_by_marks_inside_another(self) -> bool {
         match self {
             Self::FragmentOfAMemberAPartScanned
             | Self::InBytesAPartWasScannedFrom
@@ -43,7 +43,7 @@ impl Embedding {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Arrival {
     TopLevel,
     Part,
@@ -64,7 +64,7 @@ pub(crate) enum FoundByItsBeginning {
 }
 
 impl Arrival {
-    const fn taken_up(&self) -> SetupWork {
+    const fn taken_up(self) -> SetupWork {
         match self {
             Self::View(_) | Self::MatchedAlone => SetupWork::ViewTakenUp,
             Self::TopLevel
@@ -78,7 +78,7 @@ impl Arrival {
         }
     }
 
-    const fn gives_the_layer_bytes_of_its_own(&self) -> bool {
+    const fn gives_the_layer_bytes_of_its_own(self) -> bool {
         match self {
             Self::Part
             | Self::PartAnotherOpensAs(_)
@@ -90,18 +90,18 @@ impl Arrival {
         }
     }
 
-    const fn holds_text_made_from_a_layer(&self) -> bool {
+    const fn holds_text_made_from_a_layer(self) -> bool {
         matches!(self, Self::View(_) | Self::NormalisedPart)
     }
 
-    const fn is_held_by_the_layer_it_was_taken_from(&self) -> bool {
+    const fn is_held_by_the_layer_it_was_taken_from(self) -> bool {
         !matches!(
             self,
             Self::View(ViewOf::TheObject) | Self::NormalisedPart | Self::ReadAgain
         )
     }
 
-    pub(crate) const fn brings_bytes_no_other_layer_searches(&self) -> bool {
+    pub(crate) const fn brings_bytes_no_other_layer_searches(self) -> bool {
         match self {
             Self::TopLevel | Self::Part | Self::PartAnotherOpensAs(_) | Self::Retyped => true,
             Self::Embedded(_)
@@ -113,15 +113,15 @@ impl Arrival {
         }
     }
 
-    pub(crate) const fn has_its_hashes_looked_up(&self) -> bool {
+    pub(crate) const fn has_its_hashes_looked_up(self) -> bool {
         !matches!(self, Self::MatchedAlone)
     }
 
-    const fn runs_its_owners_programs(&self) -> bool {
+    const fn runs_its_owners_programs(self) -> bool {
         matches!(self, Self::View(_) | Self::MatchedAlone)
     }
 
-    pub(crate) const fn brings_data_alone(&self) -> bool {
+    pub(crate) const fn brings_data_alone(self) -> bool {
         matches!(
             self,
             Self::Embedded(Embedding::MemberToldOfByItsListing(ToldByItsListing {
@@ -131,7 +131,7 @@ impl Arrival {
         )
     }
 
-    pub(crate) const fn listing(&self) -> Option<&ToldByItsListing> {
+    pub(crate) const fn listing(self) -> Option<ToldByItsListing> {
         match self {
             Self::Embedded(Embedding::MemberToldOfByItsListing(told)) => Some(told),
             Self::TopLevel
@@ -292,18 +292,6 @@ impl<'o> FoundChild<'o> {
 
 impl<'o> Layer<'o> {
     fn new(id: LayerId, parent: Option<&Self>, arrival: Arrival, bytes: Object<'o>) -> Self {
-        let within = parent.map_or(Within::Nothing, |parent| match &arrival {
-            Arrival::Retyped => parent.within,
-            Arrival::TopLevel
-            | Arrival::Part
-            | Arrival::OwnBytesOnly
-            | Arrival::PartAnotherOpensAs(_)
-            | Arrival::NormalisedPart
-            | Arrival::View(_)
-            | Arrival::ReadAgain
-            | Arrival::MatchedAlone
-            | Arrival::Embedded(_) => parent.within.of_a_part(),
-        });
         Self {
             id,
             parent: parent.map(Self::object_its_children_lie_in),
@@ -341,7 +329,18 @@ impl<'o> Layer<'o> {
             naming: Naming::NothingYet,
             broken_unless_opened_as: None,
             reading_of_other_parts: parent.and_then(|parent| parent.reading_of_other_parts),
-            within,
+            within: parent.map_or(Within::Nothing, |parent| match arrival {
+                Arrival::Retyped => parent.within,
+                Arrival::TopLevel
+                | Arrival::Part
+                | Arrival::OwnBytesOnly
+                | Arrival::PartAnotherOpensAs(_)
+                | Arrival::NormalisedPart
+                | Arrival::View(_)
+                | Arrival::ReadAgain
+                | Arrival::MatchedAlone
+                | Arrival::Embedded(_) => parent.within.of_a_part(),
+            }),
             places_once_decoded: None,
             place: None,
             program_executable: ProgramExecutable::NotRead,
@@ -435,6 +434,10 @@ pub(crate) struct Layers<'o> {
 }
 
 impl<'o> Layers<'o> {
+    pub(crate) const fn pushed(&self) -> u64 {
+        self.pushed
+    }
+
     pub(crate) fn with_top_level(bytes: &'o dyn ObjectBytes, work: WorkMeter) -> Self {
         work.charge_setup(Arrival::TopLevel.taken_up());
         Self {
@@ -476,10 +479,9 @@ impl<'o> Layers<'o> {
         work: &WorkMeter,
     ) {
         self.pushed = self.pushed.saturating_add(1);
-        let is_read_again = matches!(arrival, Arrival::ReadAgain);
         let mut child = Layer::new(LayerId(self.pushed), None, arrival, bytes);
         child.parent = Some(place.parent);
-        child.depth = if is_read_again {
+        child.depth = if matches!(arrival, Arrival::ReadAgain) {
             place.parent_depth
         } else {
             place.parent_depth.saturating_add(1)

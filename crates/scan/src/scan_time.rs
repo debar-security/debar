@@ -35,6 +35,14 @@ impl ScanTime {
     }
 
     #[must_use]
+    pub(crate) fn left_after(self, work_spent: u64) -> Option<Self> {
+        let milliseconds = self
+            .milliseconds
+            .checked_sub(work_spent.div_ceil(WORK_PER_MILLISECOND))?;
+        (milliseconds > 0).then_some(Self { milliseconds })
+    }
+
+    #[must_use]
     pub const fn work_allowed(self) -> u64 {
         self.milliseconds.saturating_mul(WORK_PER_MILLISECOND)
     }

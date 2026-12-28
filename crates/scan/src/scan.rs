@@ -2,22 +2,22 @@ use debar_formats::{
     Accounts, AccountsForItself, Admitted, AfterTheEntry, AfterTheWindow, AlreadyRead,
     AuxiliaryContentKept, BoundedMemory, ByteStore, CharacterReferences, ChargedList, ChargedRoom,
     ContainerEntry, ContentBeingScanned, ContentSwitches, ContextOfTheObject, Decoded,
-    DecoderHistoryHeld, EncodedDataInAText, EncodedText, EncryptedMembers, ExecutableFacts,
-    ExtentFound, Fact, FileInfector, FileSystemVolume, FormatModule, GrowingRoom, HandedBack,
-    HeaderCheck, HookPoints, ImportsDigested, ImportsWanted, InfectorLookedFor, ItsMember,
-    JudgedBytesInNoMember, LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail,
-    ListedMember, LzwStreams, MagistrBody, MembersReadInside, MessagesOpened, ModuleContext,
-    ModuleError, ModuleOutput, NamesOfMailParts, NormalisedText, Object, ObjectWindow,
-    ObjectWindows, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PartitionTablesOpened, PictureFingerprint, PlacesHandedOn, PlacesOnceDecoded,
-    ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
-    Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RoomAsked,
-    RoomForVersionInformation, RoomToMatchAlone, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded,
-    ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept,
-    Stage, StoreError, TablesRead, TakenByTheScan, TextsFoundToBePages, TriggerFacts, TrustJudged,
-    TrustJudgement, TrustMemory, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by,
-    disk_layouts_of, ends_told_by_the_format_of, executable_icons, fingerprint_picture,
+    DecoderHistoryHeld, EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact,
+    FileInfector, FileSystemVolume, FormatModule, GrowingRoom, HandedBack, HeaderCheck, HookPoints,
+    ImportsDigested, ImportsWanted, InfectorLookedFor, ItsMember, JudgedBytesInNoMember,
+    LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail, ListedMember, ListedPasswords,
+    LzwStreams, MagistrBody, MembersReadInside, MessagesOpened, ModuleContext, ModuleError,
+    ModuleOutput, NamesOfMailParts, NormalisedText, Object, ObjectWindow, ObjectWindows,
+    PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource, PartitionTablesOpened,
+    PictureFingerprint, PlacesHandedOn, PlacesOnceDecoded, ProducedBytesHeld, Production,
+    ProgramBounds, ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause,
+    ReadFrom, ReadingCharged, Regenerable, RoomAsked, RoomForVersionInformation, RoomToMatchAlone,
+    RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor,
+    Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead,
+    TakenByTheScan, TextsFoundToBePages, TriggerFacts, TrustJudged, TrustJudgement, TrustMemory,
+    UnopenedFormat, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewOf,
+    WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by, disk_layouts_of,
+    ends_told_by_the_format_of, executable_icons, fingerprint_picture,
     formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, links_in,
     office_document_in_xml, program_executable_facts, recognised_picture, released_unfinished,
     run_program_charged, stands_unopened, unopened_format,
@@ -97,6 +97,10 @@ use crate::report::{
 use crate::results_held::{MadeAt, Results, ResultsHeld};
 use crate::scan_end::completion_of;
 use crate::scan_time::{SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK, ScanTime, work_meter_for};
+use crate::second_reading::{
+    AskedOfAScan, OpenedByPasswords, OpeningWithPasswords, ReadOnce, SpentByAReading,
+    scan_every_reading,
+};
 use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{
     CertificateTrust, Facts, Matching, NotScannedRecords, ObjectSteps, PictureHashes, ScanSettings,
@@ -163,7 +167,7 @@ pub fn scan_with_modules(
     modules: FormatModules<'_>,
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
-    scan_stopped_by(
+    scan_every_reading(
         image,
         object,
         settings,
@@ -181,7 +185,7 @@ pub fn scan_unless_stopped(
     stop: &ScanStop,
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
-    scan_stopped_by(
+    scan_every_reading(
         image,
         object,
         settings,
@@ -200,7 +204,7 @@ pub fn scan_with_modules_unless_stopped(
     stop: &ScanStop,
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
-    scan_stopped_by(
+    scan_every_reading(
         image,
         object,
         settings,
@@ -218,7 +222,7 @@ pub fn scan_for_a_comparison_report(
     unproved_extra_content: UnprovedExtraContent,
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
-    scan_stopped_by(
+    scan_every_reading(
         image,
         object,
         settings,
@@ -268,15 +272,19 @@ fn extra_content_memory(settings: &ScanSettings<'_>, held: &ProducedBytesHeld) -
     BoundedMemory::sharing(held, settings.limits.extra_content.most_bytes_held)
 }
 
-fn scan_stopped_by(
-    image: &Image<'_>,
+pub(crate) fn read_once(
+    asked: AskedOfAScan<'_, '_>,
     object: &dyn ObjectBytes,
-    settings: &ScanSettings<'_>,
-    modules: FormatModules<'_>,
-    stop: Option<&ScanStop>,
-    scanned_for: ScannedFor,
+    opening: OpeningWithPasswords<'_>,
     observer: &mut dyn ObjectObserver,
-) -> ScanReport {
+) -> ReadOnce {
+    let AskedOfAScan {
+        image,
+        settings,
+        modules,
+        stop,
+        scanned_for,
+    } = asked;
     let ledger = Ledger::new(&settings.limits, stop);
     let layers = Layers::with_top_level(object, ledger.shared_work());
     let held_by_modules = ProducedBytesHeld::default();
@@ -360,18 +368,13 @@ fn scan_stopped_by(
         last_popped: LastPopped::NotScanned,
         container_signature_tests: ContainerSignatureTests::of(image),
         names_of_mail_parts: None,
+        listed_passwords: opening.listed,
+        opened_by_passwords: opening.opened,
     };
     let ended = scan.scan_top_level();
     scan.give_the_names_never_answered();
     let ended = scan.ended_unless_the_scanned_file_changed(ended);
-    let completion = completion_of(
-        ended.map(|_| ()),
-        scan.stop_seen(),
-        scan.results
-            .limits()
-            .any(|event| !event.declined_trust_only && leaves_the_scan_short(event.limit)),
-    );
-    scan.report(completion)
+    scan.read_once_ending(ended)
 }
 
 fn how_extra_content_is_kept(settings: &ScanSettings<'_>) -> KeptBytesSettings {
@@ -621,7 +624,7 @@ enum TypesSought {
 }
 
 impl TypesSought {
-    const fn of(recognising_types: bool, arrival: &Arrival) -> Self {
+    const fn of(recognising_types: bool, arrival: Arrival) -> Self {
         match (recognising_types, arrival) {
             (_, Arrival::Embedded(_) | Arrival::OwnBytesOnly) => Self::NotAny,
             (true, _) => Self::Every,
@@ -667,10 +670,9 @@ impl MembersNotRead {
             self.more_were_listed = true;
             return;
         }
-        let starts_at = member.starts_at;
         let is_listed = self.starts_at.room_for_one_more()
             && self.listed.pushed(member)
-            && self.starts_at.pushed(starts_at);
+            && self.starts_at.pushed(member.starts_at);
         self.some_found_no_room |= !is_listed;
     }
 }
@@ -962,6 +964,8 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     last_popped: LastPopped,
     container_signature_tests: ContainerSignatureTests<'i, 'm>,
     names_of_mail_parts: Option<NamesOfMailParts>,
+    listed_passwords: Option<ListedPasswords<'b>>,
+    opened_by_passwords: Option<&'b OpenedByPasswords>,
 }
 
 impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
@@ -1081,6 +1085,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn waiting_object_scanned(&mut self, waiting: WaitingObject<'o>) -> Result<Flow, ScanFailure> {
+        match self.opened_by_passwords {
+            Some(opened) if opened.holds_what_waits_at(&waiting.place) => {
+                let is_outermost = opened.begins_after(self.layers.pushed());
+                let flow = self.waiting_object_taken_up(waiting);
+                if is_outermost {
+                    opened.ends_with(self.layers.pushed());
+                }
+                flow
+            }
+            Some(_) | None => self.waiting_object_taken_up(waiting),
+        }
+    }
+
+    fn waiting_object_taken_up(&mut self, waiting: WaitingObject<'o>) -> Result<Flow, ScanFailure> {
         let WaitingObject {
             arrival,
             kind,
@@ -1091,7 +1109,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             text,
             ..
         } = waiting;
-        if let (Arrival::ReadAgain, Some(kind)) = (&arrival, kind) {
+        if let (Arrival::ReadAgain, Some(kind)) = (arrival, kind) {
             let of = place.parent();
             self.layers
                 .push_in_its_place(arrival, bytes, place, self.ledger.work());
@@ -2222,7 +2240,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.settings.limits.extra_content.most_bytes_held,
         );
         let in_no_member = Cell::new(Ok(None));
-        let passwords_are_listed = self.image.archive_passwords().is_some();
         let scan = RefCell::new(&mut *self);
         let settled = modules.archives_inside_settled(
             &apart,
@@ -2250,7 +2267,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     },
                     not_learned: &|| in_no_member.set(Ok(Some(ACCOUNT_NOT_CHECKED))),
                 },
-                passwords_are_listed,
             },
             &mut |member| not_read.add(member),
         );
@@ -2623,6 +2639,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(Some(ModuleOutput::Part(part))) => {
                 flow_after_a_part(self.part_of_a_module_scanned(part, run, room)?)
             }
+            Ok(Some(ModuleOutput::OpenedByAPassword(part))) => self.opened(part, run, room)?,
             Ok(Some(ModuleOutput::Settling { owed, settlement })) => match settlement {
                 Settlement::Part(part) => {
                     let speaks_for_its_place = part.is_read_as_any_other_reading_of_its_place();
@@ -2731,6 +2748,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn content_output_refused(&mut self, output: &ModuleOutput<'o>) -> bool {
         match output {
             ModuleOutput::Part(part)
+            | ModuleOutput::OpenedByAPassword(part)
             | ModuleOutput::Settling {
                 settlement: Settlement::Part(part),
                 ..
@@ -2741,6 +2759,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 false
             }
             ModuleOutput::Part(part)
+            | ModuleOutput::OpenedByAPassword(part)
             | ModuleOutput::Settling {
                 settlement: Settlement::Part(part),
                 ..
@@ -2751,6 +2770,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 false
             }
             ModuleOutput::Part(_)
+            | ModuleOutput::OpenedByAPassword(_)
             | ModuleOutput::Entry(_)
             | ModuleOutput::Fact(_)
             | ModuleOutput::Settling { .. }
@@ -2769,6 +2789,31 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | ModuleOutput::HookPoint { .. }
             | ModuleOutput::MemberHandedOnFrom { .. } => false,
         }
+    }
+
+    fn opened(
+        &mut self,
+        part: Part<'o>,
+        run: &mut ModuleRun,
+        room: &RoomOfAModuleRun,
+    ) -> Result<Flow, ScanFailure> {
+        let Some(opened) = self.opened_by_passwords else {
+            return self
+                .part_of_a_module_scanned(part, run, room)
+                .map(flow_after_a_part);
+        };
+        let waiting_before = self.waiting.len();
+        let is_outermost = opened.begins_after(self.layers.pushed());
+        let child = self.part_of_a_module_scanned(part, run, room);
+        if self.waiting.len() > waiting_before
+            && let Some(waiting) = self.waiting.back()
+        {
+            opened.waits_at(&waiting.place);
+        }
+        if is_outermost {
+            opened.ends_with(self.layers.pushed());
+        }
+        child.map(flow_after_a_part)
     }
 
     fn work_of_content_found_by(&self, found_by: FoundBy) -> WorkMeter {
@@ -2866,6 +2911,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     }
                     | ModuleOutput::EmbeddedCertificatesUnreadable { .. }
                     | ModuleOutput::Part(_)
+                    | ModuleOutput::OpenedByAPassword(_)
                     | ModuleOutput::Entry(_)
                     | ModuleOutput::Fact(_)
                     | ModuleOutput::Settling { .. }
@@ -3233,7 +3279,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 largest_vba_module: self.settings.limits.largest_vba_module,
                 deepest_rtf_object_data: self.settings.limits.deepest_rtf_object_data,
                 found_inside_another: matches!(
-                    &self.current().arrival,
+                    self.current().arrival,
                     Arrival::Embedded(embedding) if embedding.was_found_by_marks_inside_another()
                 ),
                 facts_wanted: self.settings.facts == Facts::Gathered
@@ -3265,6 +3311,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 })
                 .keeping_bytes_beyond_the_reference_in(self.extra_kept)
                 .metering_work_beyond_the_reference_by(self.extra_work)
+                .opening_with(self.listed_passwords)
                 .reading_beyond_the_reference_within(BoundedMemory::sharing(
                     &self.held_beyond_the_reference,
                     self.settings.limits.extra_content.most_bytes_held,
@@ -3274,7 +3321,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .leaving_no_place_beyond_the_reference(no_place_beyond_the_reference)
             .scanned_for(self.scanned_for)
             .scanning(self.content.being_scanned())
-            .read_as_told_by(self.current().arrival.listing().cloned())
+            .read_as_told_by(self.current().arrival.listing())
             .holding_a_script_within(room_for_a_script)
             .whose_member_is(if self.layers.current_is_a_fragment() {
                 ItsMember::ScannedInAPart
@@ -3287,7 +3334,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .opening_it_as(self.current().within.the_text().map(TextId::as_an_opening))
             .watching_the_room_of(room)
             .typing_by(type_magic)
-            .trying(self.image.archive_passwords())
             .unpacking_with(unpackers_switched_on)
             .keeping_accounts(accounts)
             .where_the_tables_read_are(tables_read)
@@ -4306,9 +4352,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             guid_tables: !self.feature_switched_off(EngineFeature::ArchiveGpt)?,
             apple_maps: !self.feature_switched_off(EngineFeature::ArchiveApm)?,
         };
-        if self.feature_switched_off(EngineFeature::ArchiveEncrypted)? {
-            switches.encrypted_members = EncryptedMembers::PassedOver;
-        }
         for (infector, feature) in [
             (
                 InfectorLookedFor::Parite,
@@ -5106,7 +5149,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             OwnBytes::NotMatched => return self.own_bytes_not_matched(kind),
         };
         let matched_as = as_kind.unwrap_or(kind);
-        let sought = match TypesSought::of(recognising_types, &self.current().arrival) {
+        let sought = match TypesSought::of(recognising_types, self.current().arrival) {
             TypesSought::BeyondTheReferenceEndingTheObject => {
                 self.sought_where_types_are_not_searched()?
             }
@@ -5323,8 +5366,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         found_in: ObjectKind,
     ) -> Result<Flow, ScanFailure> {
         let is_another_reading_of_bytes_searched_already = matches!(
-            &self.current().arrival,
-            Arrival::Embedded(embedding) if *embedding != Embedding::WhatStandsBehindAnEnd
+            self.current().arrival,
+            Arrival::Embedded(embedding) if embedding != Embedding::WhatStandsBehindAnEnd
         );
         if is_another_reading_of_bytes_searched_already
             || !self
@@ -7274,6 +7317,28 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 bytes: &layer.bytes,
             });
         });
+    }
+
+    fn read_once_ending(self, ended: Result<Flow, ScanFailure>) -> ReadOnce {
+        let completion = completion_of(
+            ended.map(|_| ()),
+            self.stop_seen(),
+            self.results
+                .limits()
+                .any(|event| !event.declined_trust_only && leaves_the_scan_short(event.limit)),
+        );
+        let spent = SpentByAReading {
+            scanning: self.ledger.work_spent(),
+            programs: self.ledger.program_work_spent(),
+            extra_content: self.extra_work.spent(),
+        };
+        ReadOnce {
+            detections_made: self.detections_made,
+            objects_pushed: self.layers.pushed(),
+            room_left_for_results: self.results.room_left(),
+            spent,
+            report: self.report(completion),
+        }
     }
 
     fn report(self, completion: Completion) -> ScanReport {

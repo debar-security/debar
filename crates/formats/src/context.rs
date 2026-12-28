@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
-use debar_image::{ArchivePasswords, FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
+use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
 use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -27,6 +27,7 @@ use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
 use crate::solid_blocks::{SolidBlockKept, SolidBlocksKept};
 use crate::tables_read::TablesRead;
+use crate::zip::listed_passwords::ListedPasswords;
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
 
@@ -77,7 +78,7 @@ pub struct ModuleContext<'s> {
     content_being_scanned: ContentBeingScanned,
     its_member: ItsMember,
     type_magic: Option<TypeMagic<'s>>,
-    archive_passwords: Option<ArchivePasswords<'s>>,
+    listed_passwords: Option<ListedPasswords<'s>>,
     links_in_mail: LinksInMail,
     names_of_mail_parts: NamesOfMailParts,
     opened_as: OpenedAs,
@@ -105,7 +106,6 @@ pub struct ContentSwitches {
     pub normalised_text: NormalisedText,
     pub texts_found_to_be_pages: TextsFoundToBePages,
     pub partition_tables: PartitionTablesOpened,
-    pub encrypted_members: EncryptedMembers,
     pub infectors: InfectorsLookedFor,
 }
 
@@ -175,15 +175,8 @@ impl ContentSwitches {
             guid_tables: true,
             apple_maps: true,
         },
-        encrypted_members: EncryptedMembers::TriedWithPasswords,
         infectors: InfectorsLookedFor::EVERY_ONE,
     };
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EncryptedMembers {
-    TriedWithPasswords,
-    PassedOver,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -479,7 +472,7 @@ impl<'s> ModuleContext<'s> {
             content_being_scanned: ContentBeingScanned::Required,
             its_member: ItsMember::OnlyHere,
             type_magic: None,
-            archive_passwords: None,
+            listed_passwords: None,
             links_in_mail: LinksInMail::NotChecked,
             names_of_mail_parts: NamesOfMailParts::Tested,
             opened_as: OpenedAs::TheKindItIsTypedAs,
@@ -526,14 +519,14 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub fn read_as_told_by(mut self, listing: Option<ToldByItsListing>) -> Self {
+    pub const fn read_as_told_by(mut self, listing: Option<ToldByItsListing>) -> Self {
         self.told_by_its_listing = listing;
         self
     }
 
     #[must_use]
-    pub const fn told_by_its_listing(&self) -> Option<&ToldByItsListing> {
-        self.told_by_its_listing.as_ref()
+    pub const fn told_by_its_listing(&self) -> Option<ToldByItsListing> {
+        self.told_by_its_listing
     }
 
     #[must_use]
@@ -624,14 +617,14 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn trying(mut self, archive_passwords: Option<ArchivePasswords<'s>>) -> Self {
-        self.archive_passwords = archive_passwords;
+    pub const fn opening_with(mut self, listed_passwords: Option<ListedPasswords<'s>>) -> Self {
+        self.listed_passwords = listed_passwords;
         self
     }
 
     #[must_use]
-    pub const fn archive_passwords(&self) -> Option<ArchivePasswords<'s>> {
-        self.archive_passwords
+    pub const fn listed_passwords(&self) -> Option<ListedPasswords<'s>> {
+        self.listed_passwords
     }
 
     #[must_use]
