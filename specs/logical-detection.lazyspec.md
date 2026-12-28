@@ -14,8 +14,21 @@ What a scan reports for a file whose content a logical signature describes.
 - `&` holds when both sides hold, `|` when either does.
 - `=N`, `>N` and `<N` after a subsignature compare its count of matches.
 - `=N`, `>N` and `<N` after parentheses compare the sum of the matches inside; `,M` after it also asks for at least `M` distinct subsignatures to have matched.
+- A subsignature with alternatives of which one holds no bytes, as in `616263(64|)65`, counts a match with the bytes and one without them alike.
+- A subsignature with alternatives none of which holds a byte, as in `616263(|)65`, never matches.
 - A file for which the expression does not hold is not detected under the signature.
 - The verdict of a detected file is a strong indicator.
+
+## A Body In Several Parts Is Counted Once For Each Match Of Its Last Part
+
+- One match counts once where the last part holds alternatives of several lengths, also when the byte after them repeats.
+- A match of the last part is placed by the first three fixed bytes that stand together in it or, where no three do, by the longest run of them, the last of those equally long.
+- Three bytes that begin with two zero bytes place it as others do only where the part begins with them and the third is not zero. Where such a run is the longest, the first run of two other bytes before it places the part, if there is one.
+- A lone byte or a boundary asked for before the part's first bytes does not change what the part begins with.
+- With the modifier `i`, zero bytes place the part as any other bytes do.
+- Matches placed at one point count once, whichever alternatives fit before and after it.
+- A body with the modifiers `w` and `a` has a wide and a narrow form. Each counts on its own, also where both are placed at one point.
+- Matches placed at two points count twice, also where they share their start or their end.
 
 ## A Logical Expression Is Read Without Operator Precedence
 

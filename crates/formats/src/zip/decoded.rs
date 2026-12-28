@@ -210,12 +210,6 @@ impl<'o> Deflate<'o> {
 
     fn fill(&mut self, into: &mut [u8]) -> Result<Filled, InputError> {
         let input = self.input.unused()?;
-        if input.is_empty() && !self.decoder.holds_output() {
-            return Ok(Filled {
-                written: 0,
-                decoding: Decoding::CutShort,
-            });
-        }
         let in_before = self.decoder.total_in();
         let out_before = self.decoder.total_out();
         let outcome = self.decoder.inflate(input, into);

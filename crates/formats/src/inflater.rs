@@ -109,23 +109,12 @@ impl Inflater {
     }
 
     #[must_use]
-    pub const fn holds_output(&self) -> bool {
-        self.window_held != 0
-    }
-
-    #[must_use]
-    pub fn ran_out_with_its_data_whole(&mut self) -> bool {
+    pub fn ran_out_with_its_data_whole(&self) -> bool {
         self.data_when_it_ran_out() != DataWhenItRanOut::Cut
     }
 
     #[must_use]
-    pub fn data_when_it_ran_out(&mut self) -> DataWhenItRanOut {
-        if self.last_status == TINFLStatus::HasMoreOutput && self.window_held == 0 {
-            let _ = self.inflate(&[], &mut []);
-            if self.window_held != 0 {
-                return DataWhenItRanOut::Cut;
-            }
-        }
+    pub fn data_when_it_ran_out(&self) -> DataWhenItRanOut {
         if self.last_status != TINFLStatus::NeedsMoreInput {
             DataWhenItRanOut::Cut
         } else if self.format == InflatedFormat::Zlib && self.lacks_only_its_checksum() {
