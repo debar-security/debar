@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-28T04:09:25Z",
+ "generatedAt": "2026-12-28T05:22:47Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -396,10 +396,10 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 9,
+    "open": 10,
     "closed14d": 22,
     "active": 3,
-    "waiting": 0
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -461,16 +461,16 @@
      "url": "https://github.com/debar-security/debar/issues/1228",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 1248,
-      "title": "Scan current Windows installers whole at the default settings",
-      "url": "https://github.com/debar-security/debar/pull/1248",
-      "draft": true,
+      "number": 1271,
+      "title": "Scan current Windows installers whole, trust what a named root signed, and tell programs every match",
+      "url": "https://github.com/debar-security/debar/pull/1271",
+      "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pending",
        "harness": "pending"
       }
@@ -747,7 +747,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 1248,
+     "title": "Scan current Windows installers whole at the default settings",
+     "url": "https://github.com/debar-security/debar/pull/1248",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pass",
+      "harness": "pending"
+     }
+    }
+   ]
   },
   {
    "id": "detect-executables",
@@ -765,10 +778,10 @@
    "label": "goal: Detection: executables",
    "state": "active",
    "counts": {
-    "open": 2,
+    "open": 3,
     "closed14d": 2,
     "active": 2,
-    "waiting": 0
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -778,17 +791,17 @@
      "url": "https://github.com/debar-security/debar/issues/1254",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 1257,
-      "title": "Trust programs signed under a root that a trusting rule names and that does not call itself an authority",
-      "url": "https://github.com/debar-security/debar/pull/1257",
-      "draft": true,
+      "number": 1271,
+      "title": "Scan current Windows installers whole, trust what a named root signed, and tell programs every match",
+      "url": "https://github.com/debar-security/debar/pull/1271",
+      "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
-       "review": "pass",
+       "ci": "pass",
+       "review": "pending",
        "harness": "pending"
       }
      }
@@ -835,7 +848,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 1257,
+     "title": "Trust programs signed under a root that a trusting rule names and that does not call itself an authority",
+     "url": "https://github.com/debar-security/debar/pull/1257",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pass",
+      "harness": "pending"
+     }
+    }
+   ]
   },
   {
    "id": "detect-pictures",
@@ -905,10 +931,10 @@
    "label": "goal: Detection: signature programs",
    "state": "active",
    "counts": {
-    "open": 11,
+    "open": 12,
     "closed14d": 2,
     "active": 9,
-    "waiting": 0
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -938,16 +964,16 @@
      "url": "https://github.com/debar-security/debar/issues/1266",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 1268,
-      "title": "Tell a signature program every place its trigger matched at",
-      "url": "https://github.com/debar-security/debar/pull/1268",
-      "draft": true,
+      "number": 1271,
+      "title": "Scan current Windows installers whole, trust what a named root signed, and tell programs every match",
+      "url": "https://github.com/debar-security/debar/pull/1271",
+      "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pending",
        "harness": "pending"
       }
@@ -1070,6 +1096,18 @@
       "review": "none",
       "harness": "pending"
      }
+    },
+    {
+     "number": 1268,
+     "title": "Tell a signature program every place its trigger matched at",
+     "url": "https://github.com/debar-security/debar/pull/1268",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pass",
+      "harness": "pending"
+     }
     }
    ]
   },
@@ -1092,7 +1130,7 @@
     "open": 17,
     "closed14d": 21,
     "active": 9,
-    "waiting": 0
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -1319,9 +1357,20 @@
      "url": "https://github.com/debar-security/debar/issues/1269",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Review",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1271,
+      "title": "Scan current Windows installers whole, trust what a named root signed, and tell programs every match",
+      "url": "https://github.com/debar-security/debar/pull/1271",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pass",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 18,
@@ -1555,8 +1604,8 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "none",
-      "harness": "pending"
+      "review": "pass",
+      "harness": "pass"
      }
     }
    ]
