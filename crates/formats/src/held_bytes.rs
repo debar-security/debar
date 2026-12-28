@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
+use std::num::NonZeroU64;
 use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
@@ -64,6 +65,14 @@ impl BoundedMemory {
         Self {
             held: held.clone(),
             most: Some(most),
+        }
+    }
+
+    #[must_use]
+    pub fn up_to_one_part_in(&self, parts: NonZeroU64) -> Self {
+        Self {
+            held: self.held.clone(),
+            most: self.most.map(|most| most / parts),
         }
     }
 

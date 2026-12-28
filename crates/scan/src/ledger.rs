@@ -112,7 +112,6 @@ impl Ledger {
         Self {
             limits: Limits {
                 longest_scan: Some(extra.longest_added_scan),
-                largest_scan: None,
                 most_files: Some(extra.most_files),
                 ..self.limits
             },

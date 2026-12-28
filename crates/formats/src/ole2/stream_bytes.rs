@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::accounts::{Accounts, Holds, WhereItLies};
+use crate::accounts::{Accounts, Holds, ReadBy, WhereItLies};
 use crate::charged_list::ChargedList;
 use crate::held_bytes::ChargedRoom;
 use crate::module::ObjectWindow;
@@ -172,6 +172,12 @@ impl<'o> ChainedStream<'o> {
             }
         }
         Ok(Some(StreamTail::of(self, from, lies.0)))
+    }
+
+    pub fn begins_at(&self) -> Result<Option<u64>, InputError> {
+        let first =
+            Cursor::reading(&self.sectors, self.chain, self.length).next_unit(&self.sectors)?;
+        Ok(first.map(|unit| unit.span.offset))
     }
 
     pub fn into_an_object(self) -> Option<Object<'o>> {
@@ -564,11 +570,17 @@ impl PlaceNoted {
         length: u64,
         reading: HowTheSectorsAreRead,
     ) -> RefCell<Option<Box<WhereItLies>>> {
-        if let Some(lies) = &mut self.0
-            && reading == HowTheSectorsAreRead::AsTheFormatStates
-            && length < u64::from(chain.declared_size)
-        {
-            lies.now_holds(Holds::LessThanItDeclares);
+        if let Some(lies) = &mut self.0 {
+            match reading {
+                HowTheSectorsAreRead::AsTheFormatStates => {
+                    if length < u64::from(chain.declared_size) {
+                        lies.now_holds(Holds::LessThanItDeclares);
+                    }
+                }
+                HowTheSectorsAreRead::AsOnlyTheReferenceDoes => {
+                    lies.is_read_by(ReadBy::TheReferenceAlone);
+                }
+            }
         }
         RefCell::new(self.0)
     }

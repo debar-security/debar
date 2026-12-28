@@ -39,6 +39,7 @@ pub struct DecoderInput<'o, B> {
     handed_out_after_the_input: u64,
     held: Vec<u8>,
     used: usize,
+    goes_back_to: usize,
     ended: bool,
     data_taken_past_its_end: bool,
     tally: DecodingTally,
@@ -54,6 +55,7 @@ impl<'o, B: CompressedBytes> DecoderInput<'o, B> {
             handed_out_after_the_input: 0,
             held: Vec::with_capacity(INPUT_HELD_BYTES),
             used: 0,
+            goes_back_to: 0,
             ended: false,
             data_taken_past_its_end: false,
         }
@@ -122,10 +124,25 @@ impl<'o, B: CompressedBytes> DecoderInput<'o, B> {
         &mut self.tally
     }
 
+    pub const fn may_go_back_to_here(&mut self) {
+        self.goes_back_to = self.used;
+    }
+
+    pub fn go_back_in_the_run_held(&mut self) -> Result<(), InputError> {
+        let again = u64::try_from(self.used.saturating_sub(self.goes_back_to)).unwrap_or(u64::MAX);
+        self.used = self.goes_back_to;
+        self.handed_out = self.handed_out.saturating_sub(again);
+        if self.ended {
+            self.handed_out_after_the_input = self.handed_out_after_the_input.saturating_sub(again);
+        }
+        self.tally.bytes_taken(again)
+    }
+
     fn read(&mut self) -> Result<(), InputHalt> {
         let handed_out = self.handed_out_of_those_held();
         self.held.clear();
         self.used = 0;
+        self.goes_back_to = 0;
         self.tally.bytes_taken(handed_out)?;
         if !self.bytes.read_into(
             &self.object,

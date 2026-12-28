@@ -13,7 +13,6 @@ const READ_AS: AsItIsRead = AsItIsRead {
 };
 const LEFT: WhatItsScanLeft = WhatItsScanLeft {
     levels_scanned_inside: 3,
-    members_scanned_where_they_start: false,
 };
 
 fn content(read_as: AsItIsRead, number: usize) -> ContentToLookFor {

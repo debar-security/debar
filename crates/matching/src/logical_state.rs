@@ -16,6 +16,7 @@ use crate::held_lists::{
 };
 use crate::macro_turns::{MacroTurns, PartsMatched, TurnsSeen, TurnsToTake};
 use crate::pattern_scan::{PatternDetection, PatternScanError, PatternSettings};
+use crate::places_counted::PlacesCounted;
 use crate::room_for_finds::{DetectionsLeftUnlisted, RoomForFinds};
 use crate::work_meter::{CandidateWork, WorkMeter};
 
@@ -376,6 +377,7 @@ pub(crate) enum CountedMatches {
     CompletionsAt {
         places: Vec<u64>,
         form: FormOfABody,
+        longest: u32,
         first_part_start: Option<u64>,
     },
 }
@@ -398,7 +400,7 @@ impl SubsignatureCount {
 struct ProgramCount {
     counted: u32,
     last_counted: Option<u64>,
-    last_completed_at: OfEachForm<Option<u64>>,
+    completed_at: Option<Box<OfEachForm<PlacesCounted>>>,
     first_start: Option<u64>,
 }
 
@@ -420,14 +422,18 @@ impl ProgramCount {
             CountedMatches::CompletionsAt {
                 places,
                 form,
+                longest,
                 first_part_start,
             } => {
                 for place in places.iter().copied() {
-                    let last_completed_at = self.last_completed_at.of_mut(*form);
-                    if last_completed_at.is_some_and(|last| place <= last) {
+                    if !self
+                        .completed_at
+                        .get_or_insert_default()
+                        .of_mut(*form)
+                        .counts_anew(place, *longest)
+                    {
                         continue;
                     }
-                    *last_completed_at = Some(place);
                     match first_part_start {
                         Some(start) => self.add_completion(*start),
                         None => self.counted = self.counted.saturating_add(1),
@@ -450,6 +456,14 @@ impl ProgramCount {
             self.counted = self.counted.saturating_add(1);
             self.last_counted = Some(start);
         }
+    }
+
+    fn place_bytes(&self) -> usize {
+        self.completed_at.as_ref().map_or(0, |completed_at| {
+            std::mem::size_of::<OfEachForm<PlacesCounted>>()
+                .saturating_add(completed_at.first.held_bytes())
+                .saturating_add(completed_at.second.held_bytes())
+        })
     }
 
     const fn facts(&self) -> SubsignatureFacts {
@@ -482,6 +496,7 @@ pub(crate) struct LogicalState<'m> {
     armed_in_order: Vec<u32>,
     left_incomplete: Box<[u64]>,
     counted_starts_held: u32,
+    program_place_bytes_held: u64,
     second_pass_wanted: bool,
     levels_up_a_condition_failed: Cell<usize>,
 }
@@ -530,6 +545,7 @@ impl<'m> LogicalState<'m> {
             armed_in_order: Vec::new(),
             left_incomplete: Box::default(),
             counted_starts_held: 0,
+            program_place_bytes_held: 0,
             second_pass_wanted: false,
             levels_up_a_condition_failed: Cell::new(0),
         }
@@ -701,6 +717,12 @@ impl<'m> LogicalState<'m> {
             .saturating_add(self.program_counts.len().saturating_mul(
                 std::mem::size_of::<u32>().saturating_add(std::mem::size_of::<ProgramCount>()),
             ))
+            .saturating_add(
+                self.program_counts
+                    .values()
+                    .map(ProgramCount::place_bytes)
+                    .fold(0, usize::saturating_add),
+            )
             .saturating_add(
                 self.macros
                     .as_ref()
@@ -890,12 +912,20 @@ impl<'m> LogicalState<'m> {
         matches: &CountedMatches,
     ) -> Result<(), LogicalGroupMalformed> {
         let held = u64::try_from(self.program_counts.len()).unwrap_or(u64::MAX);
-        match self.program_counts.entry(global) {
-            Entry::Occupied(count) => count.into_mut().add(matches),
+        let count = match self.program_counts.entry(global) {
+            Entry::Occupied(count) => count.into_mut(),
             Entry::Vacant(_) if held >= self.view.program_trigger_subsignature_count() => {
                 return Err(LogicalGroupMalformed::StatePastItsHeader);
             }
-            Entry::Vacant(count) => count.insert(ProgramCount::default()).add(matches),
+            Entry::Vacant(count) => count.insert(ProgramCount::default()),
+        };
+        let held_before = count.place_bytes();
+        count.add(matches);
+        self.program_place_bytes_held = self
+            .program_place_bytes_held
+            .saturating_add(widened(count.place_bytes().saturating_sub(held_before)));
+        if self.program_place_bytes_held > self.view.program_trigger_place_bytes() {
+            return Err(LogicalGroupMalformed::StatePastItsHeader);
         }
         Ok(())
     }

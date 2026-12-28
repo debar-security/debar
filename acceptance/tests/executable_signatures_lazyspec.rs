@@ -19,18 +19,20 @@ use acceptance::authenticode_signing::{
     CODE_SIGNING, Countersigning, DIGITAL_SIGNATURE, INTERMEDIATE_KEY, KEY_CERTIFICATE_SIGNING,
     LEAF_KEY, ROOT_KEY, SHA512, STAMPING_KEY, SignerDigest, Signing, TIME_STAMPING,
     TIMESTAMP_TOKEN_ATTRIBUTE, TestKey, attribute, basic_constraints, extended_key_usage,
-    indirect_data_contents, indirect_data_with_digest_field, key_usage, signed_certificate,
+    extension, indirect_data_contents, indirect_data_with_digest_field, key_usage,
+    signed_certificate,
 };
 use acceptance::database_container::unsigned_container;
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::read_ahead_memory::{DEFAULT_READ_AHEAD_BYTES, pages_and_bookkeeping_kept_open};
 use acceptance::signed_executable::{
     Certificate, CertificateTableHeader, EC_PUBLIC_KEY, FIRST_CONTEXT, GENERALIZED_TIME,
-    INDIRECT_DATA, INTEGER, MD2_WITH_RSA, OBJECT_ID, OCTET_STRING, RSA_ENCRYPTION, SEQUENCE, SET,
-    SHA1_WITH_RSA, SHA512_WITH_RSA, SIGNED_DATA, SignedData, UNKNOWN_SIGNATURE_ALGORITHM, UTC_TIME,
-    algorithm, authenticode_sha256, certificate_table, element, element_with_four_length_bytes,
-    executable_signed_by, name_contents, set_security_directory, signed_executable,
-    signed_executable_whose_digest_matches, unsigned_executable, with_certificate_table,
+    INDIRECT_DATA, INTEGER, MD2_WITH_RSA, MD5_WITH_RSA, OBJECT_ID, OCTET_STRING, RSA_ENCRYPTION,
+    SEQUENCE, SET, SHA1_WITH_RSA, SHA512_WITH_RSA, SIGNED_DATA, SignedData,
+    UNKNOWN_SIGNATURE_ALGORITHM, UTC_TIME, algorithm, authenticode_sha256, certificate_table,
+    element, element_with_four_length_bytes, executable_signed_by, name_contents,
+    set_security_directory, signed_executable, signed_executable_whose_digest_matches,
+    unsigned_executable, with_certificate_table,
 };
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
@@ -1062,6 +1064,8 @@ const STAMPER_VALID_UNTIL: (u8, &str) = (UTC_TIME, "320101000000Z");
 const STAMPER_EXPIRED_BEFORE_SIGNING: (u8, &str) = (UTC_TIME, "240101000000Z");
 const STAMPER_VALID_ONLY_AFTER_SIGNING: (u8, &str) = (UTC_TIME, "250601000000Z");
 const LATER_THAN_THE_LEAF: &str = "1609459200";
+const AUTHORITY_KEY_IDENTIFIER_OF_1996: &[u8] = &[0x55, 0x1d, 0x01];
+const ANOTHER_SERIAL: [u8; 2] = [0x7a, 0x11];
 const PE_IMAGE_DATA_OID: &[u8] = &[
     0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x0f,
 ];
@@ -1530,6 +1534,11 @@ fn issued_only_by_an_authority(requirement: &str, directory: &Path, image: &Path
         ),
         (vec![], false, "are absent"),
         (
+            vec![extension(AUTHORITY_KEY_IDENTIFIER_OF_1996, &[])],
+            false,
+            "are absent beside another extension",
+        ),
+        (
             vec![basic_constraints(false)],
             false,
             "say it is not an authority",
@@ -1560,6 +1569,307 @@ fn issued_only_by_an_authority(requirement: &str, directory: &Path, image: &Path
             ),
             trusts,
             "{requirement}: a signer issued by a certificate whose constraints {case}"
+        );
+    }
+    a_root_the_rule_names_need_not_name_itself_an_authority(requirement, directory, image, chain);
+    a_root_signs_only_as_the_rule_that_names_it_allows(requirement, chain);
+    signed_as_the_programs_of_2007_are(requirement, chain);
+    a_certificate_of_version_one_issues_only_where_a_rule_names_it(requirement, chain);
+}
+
+fn root_as_embedded(extensions: Vec<Vec<u8>>, key: TestKey) -> Certificate {
+    signed_certificate(
+        "Debar Test Root CA",
+        "Debar Test Root CA",
+        key,
+        ROOT_KEY,
+        extensions,
+    )
+}
+
+fn of_unstated_authority() -> Vec<Vec<u8>> {
+    vec![extension(AUTHORITY_KEY_IDENTIFIER_OF_1996, &[])]
+}
+
+fn trusted_with_its_root_embedded(
+    directory: &Path,
+    image: &Path,
+    chain: &Chain,
+    root: &Certificate,
+) -> bool {
+    trusted(
+        directory,
+        image,
+        &signed_with(
+            &[&chain.leaf, &chain.intermediate, root],
+            &by_the_leaf(chain),
+        ),
+    )
+}
+
+fn a_root_the_rule_names_need_not_name_itself_an_authority(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    chain: &Chain,
+) {
+    let named = |extensions| root_as_embedded(extensions, ROOT_KEY);
+    for (root, trusts, case) in [
+        (
+            named(of_unstated_authority()),
+            true,
+            "says nothing of what it may sign",
+        ),
+        (
+            named(vec![key_usage(KEY_CERTIFICATE_SIGNING)]),
+            true,
+            "may sign certificates and has no basic constraints",
+        ),
+        (named(vec![]), false, "has no extension at all"),
+        (
+            named(vec![basic_constraints(false)]),
+            false,
+            "says it is not an authority",
+        ),
+        (
+            named(vec![key_usage(DIGITAL_SIGNATURE)]),
+            false,
+            "has a key usage that does not sign certificates",
+        ),
+        (
+            root_as_embedded(of_unstated_authority(), STAMPING_KEY),
+            false,
+            "carries another key than the rule's",
+        ),
+        (
+            Certificate {
+                serial: ANOTHER_SERIAL.to_vec(),
+                ..named(of_unstated_authority())
+            },
+            false,
+            "has another serial",
+        ),
+        (
+            Certificate {
+                not_before: (UTC_TIME, "100101000000Z"),
+                not_after: (UTC_TIME, "191231000000Z"),
+                ..named(of_unstated_authority())
+            },
+            false,
+            "ended before the certificate it signs starts",
+        ),
+    ] {
+        assert_eq!(
+            trusted_with_its_root_embedded(directory, image, chain, &root),
+            trusts,
+            "{requirement}: a chain that embeds a root of the rule's subject that {case}"
+        );
+    }
+}
+
+fn signed_as_the_programs_of_2007_are(requirement: &str, chain: &Chain) {
+    let valid = |certificate: Certificate, not_before, not_after| Certificate {
+        not_before: (UTC_TIME, not_before),
+        not_after: (UTC_TIME, not_after),
+        inner_algorithm: SHA1_WITH_RSA,
+        outer_algorithm: SHA1_WITH_RSA,
+        ..certificate
+    };
+    let root = Certificate {
+        inner_algorithm: MD5_WITH_RSA,
+        outer_algorithm: MD5_WITH_RSA,
+        ..valid(
+            root_as_embedded(of_unstated_authority(), ROOT_KEY),
+            "970110070000Z",
+            "201231070000Z",
+        )
+    };
+    let authority_for = |purpose, subject| {
+        signed_certificate(
+            subject,
+            "Debar Test Root CA",
+            INTERMEDIATE_KEY,
+            ROOT_KEY,
+            vec![
+                extended_key_usage(&[purpose]),
+                extension(AUTHORITY_KEY_IDENTIFIER_OF_1996, &[]),
+                basic_constraints(true),
+                key_usage(KEY_CERTIFICATE_SIGNING),
+            ],
+        )
+    };
+    let signing_authority = valid(
+        authority_for(CODE_SIGNING, "Debar Test Intermediate"),
+        "070822223102Z",
+        "120825070000Z",
+    );
+    let stamping_authority = valid(
+        authority_for(TIME_STAMPING, "Debar Test Stamping Authority"),
+        "060916010447Z",
+        "190915070000Z",
+    );
+    let signer = valid(chain.leaf.clone(), "070823002313Z", "090223003313Z");
+    let stamper = valid(
+        signed_certificate(
+            "Debar Test Stamper",
+            "Debar Test Stamping Authority",
+            STAMPING_KEY,
+            INTERMEDIATE_KEY,
+            vec![
+                extended_key_usage(&[TIME_STAMPING]),
+                key_usage(DIGITAL_SIGNATURE),
+            ],
+        ),
+        "070612235451Z",
+        "120613000451Z",
+    );
+    let signed_beside = |root: &Certificate| {
+        signed_with(
+            &[
+                root,
+                root,
+                &signing_authority,
+                &signer,
+                &stamper,
+                &stamper,
+                &stamping_authority,
+            ],
+            &Signing {
+                countersigning: Some(Countersigning::by(
+                    &stamper,
+                    STAMPING_KEY,
+                    (UTC_TIME, "071107160125Z"),
+                )),
+                ..Signing::by(&signer, LEAF_KEY)
+            },
+        )
+    };
+    let (directory, compiled) = trust_databases(
+        "executable-signatures-trust-signed-in-2007",
+        &trusting_line("Test.Trust.Root", &root, "1;1;1"),
+        Some(BUILT_WHILE_VALID),
+    );
+    for (root, trusts, case) in [
+        (root.clone(), true, "the root the rule names"),
+        (
+            Certificate {
+                modulus: STAMPING_KEY.modulus_integer(),
+                ..root
+            },
+            false,
+            "a root of that name under another key",
+        ),
+    ] {
+        assert_eq!(
+            trusted(&directory, &compiled.image, &signed_beside(&root)),
+            trusts,
+            "{requirement}: a program signed and countersigned in 2007, its certificates since expired, that embeds {case} twice"
+        );
+    }
+}
+
+fn a_certificate_of_version_one_issues_only_where_a_rule_names_it(
+    requirement: &str,
+    chain: &Chain,
+) {
+    let of_version_one = |certificate| Certificate {
+        version: None,
+        ..certificate
+    };
+    let root = root_as_embedded(vec![], ROOT_KEY);
+    let authority_no_rule_names = of_version_one(signed_certificate(
+        "Debar Test Stamping Authority",
+        "Debar Test Root CA",
+        INTERMEDIATE_KEY,
+        ROOT_KEY,
+        vec![],
+    ));
+    let stamper_of_that_authority = signed_certificate(
+        "Debar Test Stamper",
+        "Debar Test Stamping Authority",
+        STAMPING_KEY,
+        INTERMEDIATE_KEY,
+        vec![extended_key_usage(&[TIME_STAMPING])],
+    );
+    let (directory, compiled) = trust_databases(
+        "executable-signatures-trust-version-one",
+        &[
+            trusting_line("Test.Trust.Root", &chain.root, "1;1;1"),
+            trusting_line("Test.Trust.Intermediate", &chain.intermediate, "1;1;1"),
+        ]
+        .concat(),
+        Some(BUILT_WHILE_VALID),
+    );
+    for (issuers, stamper, trusts, case) in [
+        (
+            vec![&chain.intermediate, &of_version_one(root)],
+            &chain.stamper,
+            true,
+            "a root of version 1 that a rule names",
+        ),
+        (
+            vec![&chain.intermediate, &chain.root, &authority_no_rule_names],
+            &stamper_of_that_authority,
+            false,
+            "a certificate of version 1 that no rule names",
+        ),
+    ] {
+        let signing = Signing {
+            countersigning: Some(Countersigning::by(
+                stamper,
+                STAMPING_KEY,
+                SIGNED_WHILE_VALID,
+            )),
+            ..by_the_leaf(chain)
+        };
+        let certificates = [vec![&chain.leaf, stamper], issuers].concat();
+        assert_eq!(
+            trusted(
+                &directory,
+                &compiled.image,
+                &signed_with(&certificates, &signing)
+            ),
+            trusts,
+            "{requirement}: countersigned by a certificate issued by {case}"
+        );
+    }
+}
+
+fn a_root_signs_only_as_the_rule_that_names_it_allows(requirement: &str, chain: &Chain) {
+    let of_another_serial = Certificate {
+        serial: ANOTHER_SERIAL.to_vec(),
+        ..root_as_embedded(of_unstated_authority(), ROOT_KEY)
+    };
+    let comparing_no_serial = format!(
+        "Test.Trust.Root;1;{};;{};010001;1;1;1;;\n",
+        subject_identifier(&chain.root),
+        chain.root.modulus_hex()
+    );
+    for (name, line, root, trusts, case) in [
+        (
+            "any-serial",
+            comparing_no_serial,
+            of_another_serial,
+            true,
+            "a rule that compares no serial names a root of any serial",
+        ),
+        (
+            "signing-no-certificates",
+            trusting_line("Test.Trust.Root", &chain.root, "1;1;0"),
+            root_as_embedded(of_unstated_authority(), ROOT_KEY),
+            false,
+            "a rule that may not sign certificates lets no embedded copy of its root sign one",
+        ),
+    ] {
+        let (directory, compiled) = trust_databases(
+            &format!("executable-signatures-trust-root-as-named-{name}"),
+            &line,
+            Some(BUILT_WHILE_VALID),
+        );
+        assert_eq!(
+            trusted_with_its_root_embedded(&directory, &compiled.image, chain, &root),
+            trusts,
+            "{requirement}: {case}"
         );
     }
 }
@@ -3811,13 +4121,7 @@ fn databases_beside(directory: &Path, name: &str, extra: &[(&str, String)]) -> (
 
 fn table_trusted_by_a_hash(directory: &Path, signed: &[u8]) {
     const REQUIREMENT: &str = "A Trusted Executable's Certificate Table Is Still Scanned";
-    let table_length = usize::try_from(u32::from_le_bytes(
-        signed[SECURITY_DIRECTORY_SIZE_AT..SECURITY_DIRECTORY_SIZE_AT + 4]
-            .try_into()
-            .unwrap(),
-    ))
-    .unwrap();
-    let table = &signed[signed.len() - table_length..];
+    let table = table_ending(signed);
     let table_hash = format!(
         "{}:{}",
         lowercase_hex(&md5::Md5::digest(table)),
@@ -3859,6 +4163,81 @@ fn table_trusted_by_a_hash(directory: &Path, signed: &[u8]) {
                 signed,
             );
         }
+    }
+}
+
+fn table_ending(signed: &[u8]) -> &[u8] {
+    let table_length = usize::try_from(u32::from_le_bytes(
+        signed[SECURITY_DIRECTORY_SIZE_AT..SECURITY_DIRECTORY_SIZE_AT + 4]
+            .try_into()
+            .unwrap(),
+    ))
+    .unwrap();
+    &signed[signed.len() - table_length..]
+}
+
+fn the_report_does_not_list_the_table(
+    requirement: &str,
+    case: &str,
+    directory: &Path,
+    image: &Path,
+    signed: &[u8],
+) {
+    let objects = directory.join("objects");
+    std::fs::create_dir(&objects).unwrap();
+    let table = lowercase_hex(&sha2::Sha256::digest(table_ending(signed)));
+    let records = reports(
+        directory,
+        image,
+        &[
+            "--objects",
+            objects.to_str().unwrap(),
+            VALIDITY_MOMENT_OPTION,
+            &recorded_moment(directory),
+            "--every-match",
+        ],
+        signed,
+    );
+    assert!(
+        records.iter().all(|record| record["sha256"] != table),
+        "{requirement}: {case}: the table is not listed: {records:?}"
+    );
+    assert!(
+        !objects.join(&table).exists(),
+        "{requirement}: {case}: the table is not written among the objects"
+    );
+    std::fs::remove_dir_all(&objects).unwrap();
+}
+
+fn no_report_lists_the_table(
+    requirement: &str,
+    chain: &Chain,
+    (directory, image): (&Path, &Path),
+    [clean, holding_a_payload]: [&Vec<u8>; 2],
+) {
+    let holding_an_archive = {
+        let mut signing = by_the_leaf(chain);
+        signing.unauthenticated = vec![attribute(
+            UNKNOWN_ATTRIBUTE,
+            &element(
+                OCTET_STRING,
+                &zip_archive(&[Member::stored("inner", b"a member")]),
+            ),
+        )];
+        signed_with(&[&chain.leaf, &chain.intermediate], &signing)
+    };
+    for (contents, case) in [
+        (clean, "a trusted executable"),
+        (
+            holding_a_payload,
+            "an executable whose table holds a payload",
+        ),
+        (
+            &holding_an_archive,
+            "an executable whose table holds an archive",
+        ),
+    ] {
+        the_report_does_not_list_the_table(requirement, case, directory, image, contents);
     }
 }
 
@@ -3908,6 +4287,13 @@ fn a_trusted_executables_certificate_table_is_still_scanned() {
             "{REQUIREMENT}: {case}: the certificate table's own scan reports nothing: {reported_beyond_the_executable:?}"
         );
     }
+
+    no_report_lists_the_table(
+        REQUIREMENT,
+        &chain,
+        (&directory, &compiled.image),
+        [&clean, &in_the_lists],
+    );
 
     let (regex_directory, with_a_regex) = databases_beside(
         &directory,

@@ -218,7 +218,7 @@ pub(crate) type MemberLeftOut = (StartOfAMember, LeftOutOfAFind);
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct BoundToItsPlace {
     pub(crate) hangs_on_what_holds_it: bool,
-    pub(crate) lies_in_its_container: bool,
+    pub(crate) bytes_it_lies_in: u64,
 }
 
 pub(crate) struct Layer<'o> {
@@ -299,7 +299,7 @@ pub(crate) struct Begins {
     pub(crate) tables_read: TablesRead,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
     pub(crate) text: Option<TextId>,
-    pub(crate) lies_in_its_container: bool,
+    pub(crate) bytes_it_lies_in: u64,
 }
 
 impl Begins {

@@ -31,7 +31,6 @@ pub(crate) struct ContentToLookFor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WhatItsScanLeft {
     pub(crate) levels_scanned_inside: u32,
-    pub(crate) members_scanned_where_they_start: bool,
 }
 
 #[derive(Default)]

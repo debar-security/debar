@@ -54,6 +54,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - An embedded certificate is trusted directly by a trusting rule with its subject and the rule's public key, its serial unless the rule does not compare serials, a validity starting no earlier than the rule's, and uses within the rule's.
 - A trusting rule trusts a certificate directly only when its key-usage and basic-constraints extensions agree on whether it may sign certificates, so that the order they are listed in does not change the result.
 - An embedded certificate is also trusted when a trusted certificate that may sign certificates, or a trusting rule standing for one the signature does not embed, signed it; its code-signing and time-stamping uses are then no wider than its issuer's.
+- An embedded certificate signs another only when its basic constraints name it an authority. One that a trusting rule trusts directly need not say so. No certificate signs another when its own basic constraints or key usage deny it that, or when it is of version 3 and has no extensions.
 - A trusting rule signs an embedded certificate only when the rule may sign certificates and the certificate's validity starts no earlier than the rule's.
 - A trusted embedded certificate signs another only when the other's validity starts within its own.
 - Judging trust, and scanning the certificate table before it, count against `limits.certificate-trust-work`, never against `limits.scan-work`.
@@ -90,6 +91,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - Before its signature trusts an executable, the whole certificate table is scanned as an object inside it, checked against what remains of the limits like any other, but spending none of the scan's file-count and scan-size allowances; its work counts against `limits.certificate-trust-work`.
 - A detection in the table, such as one in bytes the signature does not cover, leaves the executable untrusted and scanned as any other; the table's own scan reports nothing, so what is reported is what scanning the executable finds.
 - A table the limits refuse to scan, or whose scan reaches any limit, leaves the executable untrusted, scanned as any other, and no limit is named for it.
+- `debar comparison-report` does not list the table, whether or not the executable is trusted: scanned only before trust, it reports nothing.
 
 ## matching.certificate-trust Turned Off Trusts No Executable By Its Signature
 
