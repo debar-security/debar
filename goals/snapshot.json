@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-28T02:45:35Z",
+ "generatedAt": "2026-12-28T02:55:52Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -426,7 +426,7 @@
       "title": "Scan what uuencoded files outside mail and CryptFF files hold",
       "url": "https://github.com/debar-security/debar/pull/1157",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -970,7 +970,7 @@
      "title": "Answer the signature program calls that need no new machinery",
      "url": "https://github.com/debar-security/debar/pull/1214",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -1018,7 +1018,7 @@
      "title": "Run signature programs attached to PDFs at the four points of a PDF's reading",
      "url": "https://github.com/debar-security/debar/pull/1238",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -1042,7 +1042,7 @@
      "title": "Work out the kind again where a handler type names any kind",
      "url": "https://github.com/debar-security/debar/pull/1264",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -3287,7 +3287,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 212,
+    "open": 213,
     "closed14d": 4,
     "active": 13,
     "waiting": 0
@@ -5517,6 +5517,16 @@
      "number": 1260,
      "title": "Test where a cut gzip file and a cut OLE2 stream are named damaged",
      "url": "https://github.com/debar-security/debar/issues/1260",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1267,
+     "title": "A signed mail's earlier text can find no room after the style images of a later one",
+     "url": "https://github.com/debar-security/debar/issues/1267",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
