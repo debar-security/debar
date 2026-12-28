@@ -1,12 +1,11 @@
 use debar_formats::{
     Accounts, AccountsForItself, Admitted, AfterTheEntry, AfterTheWindow, AlreadyRead,
-    AuxiliaryContentKept, BlocksHandedOn, BoundedMemory, ByteStore, CharacterReferences,
-    ChargedList, ChargedRoom, ContainerEntry, ContentBeingScanned, ContentSwitches,
-    ContextOfTheObject, Decoded, DecoderHistoryHeld, EncodedDataInAText, EncodedText,
-    EncryptedContent, ExecutableFacts, ExtentFound, Fact, FileInfector, FileSystemVolume,
-    FormatModule, GrowingRoom, HandedBack, HeaderCheck, HeldByABlock, HookPoints, ImportsDigested,
-    ImportsWanted, InfectorLookedFor, ItsMember, JudgedBytesInNoMember, LeftByASwitch,
-    LeftOutOfAFind, Limit, LinesRead, LinesReadBy, LinksInMail, ListedMember, LzwStreams,
+    AuxiliaryContentKept, BoundedMemory, ByteStore, CharacterReferences, ChargedList, ChargedRoom,
+    ContainerEntry, ContentBeingScanned, ContentSwitches, ContextOfTheObject, Decoded,
+    DecoderHistoryHeld, EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact,
+    FileInfector, FileSystemVolume, FormatModule, GrowingRoom, HandedBack, HeaderCheck, HookPoints,
+    ImportsDigested, ImportsWanted, InfectorLookedFor, ItsMember, JudgedBytesInNoMember,
+    LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail, ListedMember, LzwStreams,
     MagistrBody, MembersReadInside, MessagesOpened, ModuleContext, ModuleError, ModuleOutput,
     NamesOfMailParts, NormalisedText, Object, ObjectWindow, ObjectWindows, PageScripts, Part,
     PartBytes, PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint,
@@ -16,12 +15,11 @@ use debar_formats::{
     RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled,
     Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
     TextsFoundToBePages, TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat,
-    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, ViewOf, WhereAVolumeIsSought,
+    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAVolumeIsSought,
     WhyNoFingerprint, bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
     fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
-    links_in, office_document_in_xml, only_text_belongs_behind_the_end_of,
-    program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
-    stands_unopened, unopened_format, what_a_block_holds,
+    is_one_plain_uuencoded_block, links_in, office_document_in_xml, program_executable_facts,
+    recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -73,9 +71,8 @@ use crate::extra_work::ExtraWork;
 use crate::finds_kept::{ActedOn, FindsKept, room_for_finds_past_the_count};
 use crate::format_modules::FormatModules;
 use crate::layers::{
-    Arrival, Begins, BeingReadFor, BrokenUnlessOpenedAs, Embedding, FoundByItsBeginning,
-    FoundChild, LayIn, Layer, Layers, LedTo, Naming, OwnBytesPass, PlaceInTheTree,
-    ProgramExecutable, UuencodedDataShown,
+    Arrival, Begins, BrokenUnlessOpenedAs, Embedding, FoundByItsBeginning, FoundChild, Layer,
+    Layers, LedTo, Naming, OwnBytesPass, PlaceInTheTree, ProgramExecutable, UuencodedData,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::names_held_back::{MetIn, Name, NamesHeldBack};
@@ -713,23 +710,6 @@ impl Child {
     }
 }
 
-fn holds_more_than_the_text_that_belongs_there(
-    kind: ObjectKind,
-    bytes: &Object<'_>,
-    not_known: Option<ObjectWindow>,
-    work: &WorkMeter,
-) -> Result<bool, ScanFailure> {
-    let Some((holds_more_than_text, window)) =
-        only_text_belongs_behind_the_end_of(kind).zip(not_known)
-    else {
-        return Ok(false);
-    };
-    let read_apart = bytes.clone().read_again_and_metered_by(work.clone());
-    read_apart
-        .window(window.offset, window.length)
-        .map_or(Ok(false), |rest| Ok(holds_more_than_text(&rest)?))
-}
-
 fn nothing_waits_for_the_parts_of(kind: ObjectKind, opened: OpenedStretches) -> OwnBytesPassed {
     OwnBytesPassed::Finished {
         matched_groups: GroupsHeld::default(),
@@ -919,8 +899,6 @@ struct WaitingObject<'o> {
     place: Rc<PlaceInTheTree>,
     read_from: Option<PlaceInAContainer>,
     text: Option<TextId>,
-    uuencoded_data_shown: Option<UuencodedDataShown>,
-    lay_in: LayIn,
 }
 
 const COUNTS_OF_ITS_SHARERS_BYTES: usize = 2 * size_of::<usize>();
@@ -1109,15 +1087,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             place,
             read_from,
             text,
-            uuencoded_data_shown,
-            lay_in,
             ..
         } = waiting;
         if let (Arrival::ReadAgain, Some(kind)) = (arrival, kind) {
             let of = place.parent();
             self.layers
                 .push_in_its_place(arrival, bytes, place, self.ledger.work());
-            self.current_mut().uuencoded_data_shown = uuencoded_data_shown;
             return self.opened_as_what_it_is_read_again_as(kind, of);
         }
         if let Err(limit) = self
@@ -1135,7 +1110,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.layers
             .push_in_its_place(arrival, bytes, place, self.ledger.work());
         self.the_current_is(text);
-        self.current_mut().lay_in = lay_in;
         self.current_mut().tables_read = tables_read;
         let flow = self.object_steps(kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
@@ -1404,7 +1378,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.current_mut().reading_of_other_parts = begins.reading_of_other_parts;
         }
         self.the_current_is(begins.text);
-        self.current_mut().lay_in = begins.lay_in;
         let flow = self.object_steps(given_kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
@@ -1723,8 +1696,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             place: Rc::new(self.layers.place_of_a_child()),
             read_from,
             text: begins.text,
-            uuencoded_data_shown: begins.uuencoded_data_shown,
-            lay_in: begins.lay_in,
         });
         let memory = self.regenerated_reading.clone();
         self.current_mut()
@@ -1947,7 +1918,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn read_again_beyond_the_reference(&mut self) -> Result<Flow, ScanFailure> {
-        let uuencoded_data_shown = self.current_mut().uuencoded_data_shown.take();
+        let uuencoded_data = std::mem::replace(
+            &mut self.current_mut().uuencoded_data,
+            UuencodedData::NotShown,
+        );
         let object = self
             .current()
             .bytes
@@ -1969,17 +1943,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some((found, bytes)) =
             found.and_then(|found| Some((found, object.onward_from(found.starts_at)?)))
         else {
-            return match uuencoded_data_shown {
-                Some(shown) => self.each_uuencoded_block_opened(shown),
-                None => Ok(Flow::Continue),
+            return if uuencoded_data == UuencodedData::Shown {
+                self.each_uuencoded_block_opened()
+            } else {
+                Ok(Flow::Continue)
             };
         };
-        if let Some(shown) = uuencoded_data_shown
-            && KINDS_OF_TWO_BYTES_A_CHARACTER.contains(&shown.in_a)
-            && !found.starts_at.is_multiple_of(2)
-        {
-            self.name_uuencoded_data(shown.first_at)?;
-        }
         match self.content {
             Content::Required => {
                 let bytes = WaitingBytes::Found(bytes);
@@ -1988,10 +1957,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     kind: Some(found.kind),
                     bytes,
                     held: None,
-                    begins: Begins {
-                        uuencoded_data_shown,
-                        ..Begins::default()
-                    },
+                    begins: Begins::default(),
                     read_from: None,
                     lies_in: ObjectWindows::none(),
                 })?;
@@ -2000,7 +1966,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Content::Extra => {
                 let of = self.current().id;
                 self.layers.push_read_again(bytes, self.ledger.work());
-                self.current_mut().uuencoded_data_shown = uuencoded_data_shown;
                 self.opened_as_what_it_is_read_again_as(found.kind, of)
             }
         }
@@ -2013,7 +1978,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Flow, ScanFailure> {
         self.current_mut().kind = Some(kind);
         self.observer.view_pushed(self.current().id, of);
-        let flow = self.read_by_the_readers_of(kind);
+        let flow = match self.switch_leaving_unopened(kind) {
+            Ok(None) => {
+                self.run_those_for(kind, self.modules.for_kind(kind, Stage::BeforeOwnBytes))
+            }
+            Ok(Some(_)) => self.named_if_it_would_be_opened_as(kind),
+            Err(failure) => Err(failure),
+        };
         let flow = self.stopped_if_the_work_was_spent(flow);
         Ok(match self.popped_after(flow)? {
             Child::Aborted => Flow::Abort,
@@ -2024,18 +1995,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | Child::LeftOutOfTheQueue
             | Child::FailedOnItsOwn => Flow::Continue,
         })
-    }
-
-    fn read_by_the_readers_of(&mut self, kind: ObjectKind) -> Result<Flow, ScanFailure> {
-        if let Some(shown) = self.current_mut().uuencoded_data_shown.take()
-            && self.each_uuencoded_block_opened(shown)? == Flow::Abort
-        {
-            return Ok(Flow::Abort);
-        }
-        match self.switch_leaving_unopened(kind)? {
-            None => self.run_those_for(kind, self.modules.for_kind(kind, Stage::BeforeOwnBytes)),
-            Some(_) => self.named_if_it_would_be_opened_as(kind),
-        }
     }
 
     fn asks_for_what_the_reference_passes_over(&self) -> bool {
@@ -2161,19 +2120,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             memory: &memory,
             work: &work,
         };
-        let behind = recognised.behind_the_ends_of(kind, ends_of_the_first, &bytes, opened);
-        let more_than_text = behind.as_ref().map_or(Ok(false), |behind| {
-            holds_more_than_the_text_that_belongs_there(kind, &bytes, behind.not_known, &work)
-        });
-        match more_than_text {
-            Ok(false) => {}
-            Ok(true) => self.note_an_unopened_kind(kind)?,
-            Err(failure) => {
-                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
-            }
-        }
-        let windows = match behind {
-            Ok(behind) => behind.known,
+        let windows = match recognised.behind_the_ends_of(kind, ends_of_the_first, &bytes, opened) {
+            Ok(windows) => windows,
             Err(failure) => {
                 self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
                 return Ok(Flow::Continue);
@@ -3344,7 +3292,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .keeping_solid_blocks_within(self.solid_blocks_kept)
             .keeping_auxiliary_content_within(self.auxiliary_content_kept)
             .noting_messages_opened_in(self.messages_opened)
-            .sharing_the_blocks_handed_on(self.current().blocks_handed_on.clone())
             .whose_lines_the_message_around_it_reads(self.is_a_text_of_a_message())
             .opening_it_as(self.current().within.the_text().map(TextId::as_an_opening))
             .watching_the_room_of(room)
@@ -3557,7 +3504,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let mut places = self.places_of(&part, its_own_windows.as_slice());
         places.begins.text = self.text_read_in(&part);
-        places.begins.lay_in = self.what_a_part_of_it_lies_in();
         self.last_popped = LastPopped::NotScanned;
         let in_the_account = PartInTheAccount::taken_from(&mut part.bytes);
         self.last_part_scanned = None;
@@ -4551,7 +4497,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         if self.modules.claim(kind)
             && !self.its_message_reads_the_lines_of(kind)
-            && !KINDS_OPENED_AND_NAMED_ALL_THE_SAME.contains(&kind)
+            && !self.is_opened_and_named_all_the_same(kind)?
             && self.switch_leaving_unopened(kind)?.is_none()
         {
             return Ok(());
@@ -6259,20 +6205,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             GroupSelection::ForKindRecognisingTypes(host_kind) => {
                 let kind = self.current_kind();
                 let text = holds_encoded_data(kind).then(|| {
-                    let read_apart = bytes
+                    bytes
                         .clone()
-                        .read_again_and_metered_by(self.work_beyond_the_reference());
-                    let data = EncodedDataInAText::new(read_apart);
-                    if self.is_a_text_of_a_message() {
-                        data
-                    } else {
-                        data.in_a_shell_archive_too()
-                    }
+                        .read_again_and_metered_by(self.work_beyond_the_reference())
                 });
+                let shell_archive = text.clone().filter(|_| !self.is_a_text_of_a_message());
                 Some(admitting_only_kinds_acting_in(
                     self.image,
                     host_kind,
-                    MarksNamedIn::an_object(kind, text),
+                    MarksNamedIn::an_object(kind, text).that_may_be_a_shell_archive(shell_archive),
                     search,
                 ))
             }
@@ -6287,13 +6228,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         search: EndingArchiveSearch,
     ) -> Result<(), ScanFailure> {
+        let mut shows_uuencoded_data = search.a_shell_archive_holds_uuencoded_data();
         for MarkLeftUnopened { kind, at } in search.marks_left_unopened() {
             if kind == ObjectKind::UuencodedDataInAText {
-                self.uuencoded_data_shown_at(at)?;
+                shows_uuencoded_data = true;
+                self.name_uuencoded_data(at)?;
             } else if let Some(unopened) = kind_left_unopened(kind) {
                 let left = unopened.left_unscanned(self.why_unopened(kind)?);
                 self.record_left_unscanned(left);
             }
+        }
+        if shows_uuencoded_data {
+            self.current_mut().uuencoded_data = UuencodedData::Shown;
         }
         if let Some(limit) = search.left_unproved_by()? {
             let parent = self.current().id;
@@ -6303,26 +6249,57 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
-    fn uuencoded_data_shown_at(&mut self, at: Option<u64>) -> Result<(), ScanFailure> {
-        if self.is_a_text_of_a_message() || !self.uuencoded_data_is_opened()? {
-            return self.name_uuencoded_data(at);
-        }
-        if self.current_kind() != ObjectKind::Uuencoded {
-            let in_a = self.current_kind();
-            self.current_mut()
-                .uuencoded_data_shown
-                .get_or_insert(UuencodedDataShown { first_at: at, in_a });
-        }
-        Ok(())
-    }
-
     fn name_uuencoded_data(&mut self, at: Option<u64>) -> Result<(), ScanFailure> {
+        if self.its_message_reads_the_block_around_it() || self.is_one_plain_uuencoded_block()? {
+            return Ok(());
+        }
         let kind = ObjectKind::UuencodedDataInAText;
         if let Some(unopened) = kind_left_unopened(kind) {
             let left = unopened.left_unscanned(self.why_unopened(ObjectKind::Uuencoded)?);
             self.record_uuencoded_data(left, at);
         }
         Ok(())
+    }
+
+    fn is_opened_and_named_all_the_same(&mut self, kind: ObjectKind) -> Result<bool, ScanFailure> {
+        if kind == ObjectKind::Uuencoded {
+            return Ok(!self.its_message_reads_the_block_around_it()
+                && !self.is_one_plain_uuencoded_block()?);
+        }
+        Ok(KINDS_OPENED_AND_NAMED_ALL_THE_SAME.contains(&kind))
+    }
+
+    fn is_one_plain_uuencoded_block(&mut self) -> Result<bool, ScanFailure> {
+        if let Some(told) = self.current().is_one_plain_uuencoded_block {
+            return Ok(told);
+        }
+        let lies_in_a_text = self
+            .layers
+            .ancestor_kinds()
+            .into_iter()
+            .any(|around| holds_encoded_data(around) || MAIL_MESSAGE_KINDS.contains(&around));
+        let is_plain = self.current_kind() == ObjectKind::Uuencoded
+            && !lies_in_a_text
+            && self.uuencoded_data_is_opened()?
+            && self.has_the_plain_form_of_a_uuencoded_file()?;
+        self.current_mut().is_one_plain_uuencoded_block = Some(is_plain);
+        Ok(is_plain)
+    }
+
+    fn has_the_plain_form_of_a_uuencoded_file(&mut self) -> Result<bool, ScanFailure> {
+        let read_apart = self
+            .current()
+            .bytes
+            .clone()
+            .read_again_and_metered_by(self.work_beyond_the_reference());
+        match is_one_plain_uuencoded_block(&read_apart) {
+            Ok(is_plain) => Ok(is_plain),
+            Err(failure) => {
+                let parent = self.current().id;
+                self.left_out_of_the_queue(extra_content_left_out_by(failure.into())?, parent);
+                Ok(false)
+            }
+        }
     }
 
     fn uuencoded_data_is_opened(&self) -> Result<bool, ScanFailure> {
@@ -6334,142 +6311,38 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.current().within.the_text().is_some()
     }
 
+    fn its_message_reads_the_block_around_it(&self) -> bool {
+        let around = self.layers.ancestor_kinds();
+        let message = around
+            .iter()
+            .position(|kind| MAIL_MESSAGE_KINDS.contains(kind));
+        message
+            .and_then(|at| around.get(..at))
+            .is_some_and(|below_it| below_it.contains(&ObjectKind::Uuencoded))
+    }
+
     fn its_message_reads_the_lines_of(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Uuencoded && self.is_a_text_of_a_message()
     }
 
     fn uuencoded_data_in_its_text_opened(&mut self) -> Result<Flow, ScanFailure> {
-        let a_block_starts = self.a_block_starts_in_what_lay_in_one()?;
-        let shown = match self.current_mut().uuencoded_data_shown.take() {
-            Some(shown) => shown,
-            None if a_block_starts => {
-                return self.each_uuencoded_block_opened_by_its_readers(UuencodedDataShown {
-                    first_at: None,
-                    in_a: self.current_kind(),
-                });
-            }
-            None => return Ok(Flow::Continue),
-        };
-        if !a_block_starts && !KINDS_OF_PLAIN_TEXT.contains(&self.current_kind()) {
-            self.name_uuencoded_data(shown.first_at)?;
+        let is_opened = self.current().uuencoded_data == UuencodedData::Shown
+            && KINDS_OF_PLAIN_TEXT.contains(&self.current_kind())
+            && !self.is_a_text_of_a_message()
+            && self.uuencoded_data_is_opened()?;
+        if !is_opened {
+            self.current_mut().uuencoded_data = UuencodedData::NotShown;
             return Ok(Flow::Continue);
         }
-        self.each_uuencoded_block_opened_by_its_readers(shown)
-    }
-
-    fn each_uuencoded_block_opened_by_its_readers(
-        &mut self,
-        shown: UuencodedDataShown,
-    ) -> Result<Flow, ScanFailure> {
         if self.current().found_by_its_beginning == FoundByItsBeginning::PerhapsAsAnotherKind {
-            self.current_mut().uuencoded_data_shown = Some(shown);
             return Ok(Flow::Continue);
         }
-        self.each_uuencoded_block_opened(shown)
+        self.current_mut().uuencoded_data = UuencodedData::NotShown;
+        self.each_uuencoded_block_opened()
     }
 
-    fn each_uuencoded_block_opened(
-        &mut self,
-        shown: UuencodedDataShown,
-    ) -> Result<Flow, ScanFailure> {
-        let mut blocks = BlocksHandedOn::of_a_text(
-            shown.in_a,
-            &BoundedMemory::sharing(
-                &self.held_beyond_the_reference,
-                self.settings.limits.extra_content.most_bytes_held,
-            ),
-        );
-        self.current_mut().being_read_for = BeingReadFor::ItsEncodedBlocks;
-        if self.what_a_part_of_it_lies_in() == LayIn::AnEncodedBlockOfAMessage {
-            blocks = blocks.with_each_reading_of_a_block();
-        }
-        self.current_mut().blocks_handed_on = Some(Rc::new(blocks));
-        let flow = self.run_those(self.modules.claiming(ObjectKind::Uuencoded));
-        self.current_mut().being_read_for = BeingReadFor::AnythingElse;
-        flow
-    }
-
-    fn what_a_part_of_it_lies_in(&self) -> LayIn {
-        let current = self.current();
-        let is_of_a_message = current.lay_in == LayIn::AnEncodedBlockOfAMessage
-            || current
-                .kind
-                .is_some_and(|kind| MAIL_MESSAGE_KINDS.contains(&kind));
-        if current.being_read_for != BeingReadFor::ItsEncodedBlocks
-            && current.kind != Some(ObjectKind::Uuencoded)
-        {
-            LayIn::AnythingElse
-        } else if is_of_a_message {
-            LayIn::AnEncodedBlockOfAMessage
-        } else {
-            LayIn::AnEncodedBlock
-        }
-    }
-
-    fn a_block_is_sought_in_what_lay_in_one(&self) -> Result<bool, ScanFailure> {
-        let kind = self.current_kind();
-        let its_lines_are_looked_at = match self.current().lay_in {
-            LayIn::AnythingElse => false,
-            LayIn::AnEncodedBlock => KINDS_LOOKED_THROUGH_FOR_BLOCKS.contains(&kind),
-            LayIn::AnEncodedBlockOfAMessage => kind != ObjectKind::Uuencoded,
-        };
-        Ok(its_lines_are_looked_at
-            && self.asks_for_what_the_reference_passes_over()
-            && (MAIL_MESSAGE_KINDS.contains(&kind) || !self.is_a_text_of_a_message())
-            && self.uuencoded_data_is_opened()?)
-    }
-
-    fn a_block_starts_in_what_lay_in_one(&mut self) -> Result<bool, ScanFailure> {
-        if !self.a_block_is_sought_in_what_lay_in_one()? {
-            return Ok(false);
-        }
-        let kind = self.current_kind();
-        let is_mail = MAIL_MESSAGE_KINDS.contains(&kind);
-        let read_by = if is_mail {
-            LinesReadBy::TheReaderOfMail
-        } else {
-            LinesReadBy::TheReaderOfUuencodedFiles
-        };
-        let read_apart = self
-            .current()
-            .bytes
-            .clone()
-            .read_again_and_metered_by(self.work_beyond_the_reference());
-        let held = match what_a_block_holds(&read_apart, kind, read_by) {
-            Ok(held) => held,
-            Err(failure) => {
-                let parent = self.current().id;
-                self.left_out_of_the_queue(extra_content_left_out_by(failure.into())?, parent);
-                return Ok(false);
-            }
-        };
-        let is_of_a_message = self.current().lay_in == LayIn::AnEncodedBlockOfAMessage;
-        if is_of_a_message && !is_mail {
-            self.name_what_the_mail_reader_names(held);
-        }
-        if held.data_to_read_or_name && is_mail {
-            self.name_uuencoded_data(None)?;
-        }
-        Ok(held.data_to_read_or_name && !is_mail)
-    }
-
-    fn name_what_the_mail_reader_names(&mut self, held: HeldByABlock) {
-        let encrypted = Fact::Encrypted {
-            content: EncryptedContent::MailPart,
-            decryptable: false,
-        };
-        let binhex_is_opened = self.current_kind() == ObjectKind::BinHex;
-        for (is_held, fact) in [
-            (held.encrypted_text, encrypted),
-            (
-                held.binhex_file && !binhex_is_opened,
-                Fact::Unsupported(Unsupported::BinhexFile),
-            ),
-        ] {
-            if is_held && let Some(left) = left_unscanned_by(fact) {
-                self.record_left_unscanned(left);
-            }
-        }
+    fn each_uuencoded_block_opened(&mut self) -> Result<Flow, ScanFailure> {
+        self.run_those(self.modules.claiming(ObjectKind::Uuencoded))
     }
 
     fn pass(
@@ -7727,24 +7600,6 @@ pub(crate) const KINDS_OPENED_AND_NAMED_ALL_THE_SAME: [ObjectKind; 5] = [
     ObjectKind::MasterBootRecord,
     ObjectKind::GuidPartitionTable,
     ObjectKind::ApplePartitionMap,
-];
-const KINDS_LOOKED_THROUGH_FOR_BLOCKS: [ObjectKind; 12] = [
-    ObjectKind::Text,
-    ObjectKind::TextUtf8,
-    ObjectKind::TextUtf16LittleEndian,
-    ObjectKind::TextUtf16BigEndian,
-    ObjectKind::BinaryData,
-    ObjectKind::Html,
-    ObjectKind::HtmlUtf16,
-    ObjectKind::RichText,
-    ObjectKind::Script,
-    ObjectKind::PostScript,
-    ObjectKind::Mail,
-    ObjectKind::Mhtml,
-];
-const KINDS_OF_TWO_BYTES_A_CHARACTER: [ObjectKind; 2] = [
-    ObjectKind::TextUtf16LittleEndian,
-    ObjectKind::TextUtf16BigEndian,
 ];
 pub(crate) const KINDS_OF_PLAIN_TEXT: [ObjectKind; 4] = [
     ObjectKind::Text,

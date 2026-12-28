@@ -2,9 +2,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use debar_formats::{
-    Accounts, BlocksHandedOn, BoundedMemory, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object,
-    ObjectWindow, PlacesOnceDecoded, ReadAs, Regenerable, ReleasedLater, TablesRead,
-    ToldByItsListing, ViewOf,
+    Accounts, BoundedMemory, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow,
+    PlacesOnceDecoded, ReadAs, Regenerable, ReleasedLater, TablesRead, ToldByItsListing, ViewOf,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
@@ -171,24 +170,10 @@ impl OwnBytesPass {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LayIn {
-    AnEncodedBlock,
-    AnEncodedBlockOfAMessage,
-    #[default]
-    AnythingElse,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BeingReadFor {
-    ItsEncodedBlocks,
-    AnythingElse,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct UuencodedDataShown {
-    pub(crate) first_at: Option<u64>,
-    pub(crate) in_a: ObjectKind,
+pub(crate) enum UuencodedData {
+    Shown,
+    NotShown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,10 +193,8 @@ pub(crate) struct Layer<'o> {
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) hooks_reached_as: Option<ObjectKind>,
     pub(crate) opened_at_a_mark_as: Vec<ObjectKind>,
-    pub(crate) uuencoded_data_shown: Option<UuencodedDataShown>,
-    pub(crate) blocks_handed_on: Option<Rc<BlocksHandedOn>>,
-    pub(crate) being_read_for: BeingReadFor,
-    pub(crate) lay_in: LayIn,
+    pub(crate) uuencoded_data: UuencodedData,
+    pub(crate) is_one_plain_uuencoded_block: Option<bool>,
     pub(crate) laid_out_as: Vec<ObjectKind>,
     pub(crate) tables_read: TablesRead,
     pub(crate) programs_waiting_at_its_hook_points: Vec<SignatureProgramId>,
@@ -280,8 +263,6 @@ pub(crate) struct Begins {
     pub(crate) tables_read: TablesRead,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
     pub(crate) text: Option<TextId>,
-    pub(crate) uuencoded_data_shown: Option<UuencodedDataShown>,
-    pub(crate) lay_in: LayIn,
 }
 
 impl Begins {
@@ -327,10 +308,8 @@ impl<'o> Layer<'o> {
             kind: None,
             hooks_reached_as: None,
             opened_at_a_mark_as: Vec::new(),
-            uuencoded_data_shown: None,
-            blocks_handed_on: None,
-            being_read_for: BeingReadFor::AnythingElse,
-            lay_in: LayIn::AnythingElse,
+            uuencoded_data: UuencodedData::NotShown,
+            is_one_plain_uuencoded_block: None,
             laid_out_as: Vec::new(),
             tables_read: TablesRead::default(),
             programs_waiting_at_its_hook_points: Vec::new(),

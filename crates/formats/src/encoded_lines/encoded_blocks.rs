@@ -1,4 +1,3 @@
-use crate::encoded_lines::base64_groups::Base64Groups;
 use crate::encoded_lines::base64_padding::Base64Padding;
 use crate::encoded_lines::line_decoding::{lacks_blanks_at_its_end, uudecoded_line};
 use crate::encoded_lines::lines::RawLine;
@@ -30,7 +29,6 @@ pub struct EncodedBlock {
     pub decoded: Decoded,
     pub has_another_reading: bool,
     pub goes_on_after_padding: bool,
-    pub goes_on_within_a_group: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +47,6 @@ pub struct BlockSearch {
     yenc: Option<YencBlock>,
     quoted: Option<Start>,
     after_a_binhex_notice: bool,
-    a_block_took_the_line: bool,
     ended: Vec<BlockEnded>,
 }
 
@@ -73,7 +70,6 @@ struct Base64Block {
     announced_at: u64,
     from: u64,
     padding: Base64Padding,
-    groups: Base64Groups,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -128,10 +124,9 @@ impl BlockSearch {
             self.ended.push(BlockEnded::QuotedTextNotDecoded);
         }
         let start = start_of_a_block(text);
-        let of_uuencoding = self.uuencoded.next(line, start, &mut self.ended);
-        let of_base64 = self.next_of_base64(line, start);
-        let of_yenc = self.next_of_yenc(line);
-        self.a_block_took_the_line = of_uuencoding || of_base64 || of_yenc;
+        self.uuencoded.next(line, start, &mut self.ended);
+        self.next_of_base64(line, start);
+        self.next_of_yenc(line);
         let Some(start) = start else {
             return;
         };
@@ -147,23 +142,14 @@ impl BlockSearch {
                 announced_at: line.start,
                 from: after,
                 padding: Base64Padding::default(),
-                groups: Base64Groups::default(),
             });
         } else if start.kind == Kind::Uuencoded && !only_once_decoded {
             self.uuencoded.starts(line.start, after);
         }
     }
 
-    pub const fn a_block_took_the_line(&self) -> bool {
-        self.a_block_took_the_line
-    }
-
     pub fn any_block_is_open(&self) -> bool {
         self.last_announced_of_those_open().is_some()
-    }
-
-    pub const fn a_uuencoded_block_is_open(&self) -> bool {
-        self.uuencoded.open.is_some()
     }
 
     pub fn last_announced_of_those_open(&self) -> Option<u64> {
@@ -187,7 +173,6 @@ impl BlockSearch {
         }
         if let Some(block) = &mut self.base64 {
             block.padding.note(&line.text);
-            block.groups.go_on_with_a_line_cut_anywhere();
         }
         if let Some(block) = &mut self.yenc {
             block.has_another_reading = true;
@@ -207,9 +192,9 @@ impl BlockSearch {
         std::mem::take(&mut self.ended)
     }
 
-    fn next_of_base64(&mut self, line: &RawLine, start: Option<Start>) -> bool {
+    fn next_of_base64(&mut self, line: &RawLine, start: Option<Start>) {
         let Some(block) = &mut self.base64 else {
-            return false;
+            return;
         };
         let text = line.text.as_slice();
         if text.starts_with(BASE64_END) {
@@ -218,10 +203,7 @@ impl BlockSearch {
             self.base64_ended(line.start, true);
         } else {
             block.padding.note(&line.text);
-            block.groups.note(&line.text);
-            return true;
         }
-        false
     }
 
     fn base64_ended(&mut self, to: u64, damaged: bool) {
@@ -234,16 +216,15 @@ impl BlockSearch {
                     decoded: Decoded::Base64,
                     has_another_reading: true,
                     goes_on_after_padding: block.padding.goes_on_after_it(),
-                    goes_on_within_a_group: block.groups.go_on_within_one(),
                 },
                 damaged,
             });
         }
     }
 
-    fn next_of_yenc(&mut self, line: &RawLine) -> bool {
+    fn next_of_yenc(&mut self, line: &RawLine) {
         let Some(block) = &mut self.yenc else {
-            return false;
+            return;
         };
         let text = line.text.as_slice();
         if text.starts_with(YENC_END) {
@@ -254,9 +235,7 @@ impl BlockSearch {
             block.from.get_or_insert(line.start);
             block.has_another_reading |=
                 may_be_read_another_way(line) || text.contains(&YENC_ESCAPE);
-            return true;
         }
-        false
     }
 
     fn yenc_ended(&mut self, to: u64, damaged: bool) {
@@ -272,7 +251,6 @@ impl BlockSearch {
                     decoded: Decoded::YEnc,
                     has_another_reading: block.has_another_reading,
                     goes_on_after_padding: false,
-                    goes_on_within_a_group: false,
                 },
                 damaged,
             });
@@ -296,20 +274,19 @@ impl UuencodedSearch {
         });
     }
 
-    fn next(&mut self, line: &RawLine, start: Option<Start>, ended: &mut Vec<BlockEnded>) -> bool {
+    fn next(&mut self, line: &RawLine, start: Option<Start>, ended: &mut Vec<BlockEnded>) {
         let text = line.text.as_slice();
         let Some(block) = &mut self.open else {
             if self.after_a_line_of_no_data && start.is_none() {
                 self.data_after_a_line_of_no_data(line, ended);
             }
-            return self.open.is_some();
+            return;
         };
         match uuencoded(text) {
             UuencodedLine::Decodes => {
                 block.decoded_a_line = true;
                 block.has_another_reading |=
                     may_be_read_another_way(line) || lacks_blanks_at_its_end(text);
-                return true;
             }
             UuencodedLine::EndsTheBlock => {
                 self.after_a_line_of_no_data = !text.eq_ignore_ascii_case(UUENCODE_END);
@@ -332,7 +309,6 @@ impl UuencodedSearch {
             }
             UuencodedLine::Damaged => block.damaged = true,
         }
-        false
     }
 
     fn data_after_a_line_of_no_data(&mut self, line: &RawLine, ended: &mut Vec<BlockEnded>) {
@@ -372,7 +348,6 @@ impl UuencodedSearch {
                     decoded: Decoded::Uuencoded,
                     has_another_reading: block.has_another_reading,
                     goes_on_after_padding: false,
-                    goes_on_within_a_group: false,
                 },
                 damaged: damaged || block.damaged,
             });
@@ -558,7 +533,6 @@ mod tests {
                 decoded,
                 has_another_reading: false,
                 goes_on_after_padding: false,
-                goes_on_within_a_group: false,
             },
             damaged,
         }

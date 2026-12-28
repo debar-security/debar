@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
@@ -27,7 +25,6 @@ pub enum ReadAlready {
 
 pub struct FirstBlock<'o> {
     pub handed_on: Option<ModuleOutput<'o>>,
-    pub decoded: Option<Rc<dyn ObjectBytes>>,
     pub read: ReadAlready,
 }
 
@@ -35,7 +32,6 @@ impl FirstBlock<'_> {
     const fn of_no_data(read: ReadAlready) -> Self {
         Self {
             handed_on: None,
-            decoded: None,
             read,
         }
     }
@@ -84,10 +80,9 @@ pub fn first_block<'o>(
         offset: from,
         length: lines.to.saturating_sub(from),
     });
-    let kept = production.finished();
     let part = Part {
         bytes: PartBytes::Decoded {
-            kept: Rc::clone(&kept),
+            kept: production.finished(),
             from: ReadFrom::TheObject(Box::new(where_read)),
             ended: DecodingEnd::WhereTheFormatEndsIt,
         },
@@ -98,7 +93,6 @@ pub fn first_block<'o>(
     };
     Ok(FirstBlock {
         handed_on: Some(owed.handed_on_as(part)),
-        decoded: Some(kept),
         read,
     })
 }

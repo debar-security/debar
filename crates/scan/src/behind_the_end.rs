@@ -104,11 +104,6 @@ enum Shown {
     ByMarksOfItsOwn,
 }
 
-pub(crate) struct BehindTheEnds {
-    pub(crate) known: Vec<ObjectWindow>,
-    pub(crate) not_known: Option<ObjectWindow>,
-}
-
 impl Recognised<'_, '_, '_, '_> {
     pub(crate) fn behind_the_ends_of(
         &self,
@@ -116,8 +111,7 @@ impl Recognised<'_, '_, '_, '_> {
         ends_of_the_first: EndsOfAnObject,
         object: &Object<'_>,
         opened: &OpenedInOrder,
-    ) -> Result<BehindTheEnds, ScanFailure> {
-        let mut not_known = None;
+    ) -> Result<Vec<ObjectWindow>, ScanFailure> {
         let mut ends = BTreeSet::from_iter(ends_of_the_first(object, self.memory)?);
         let mut asked = BTreeSet::new();
         let mut known = BTreeMap::new();
@@ -130,10 +124,8 @@ impl Recognised<'_, '_, '_, '_> {
                 break;
             };
             blanks_passed_up_to = blanks.first_other_byte_at;
-            let is_behind_the_first = asked.insert(kind);
-            let starts = starts_among_the_blanks(object, end, blanks)?;
-            let mut nothing_is_known_there = starts.is_empty();
-            for window in starts {
+            asked.insert(kind);
+            for window in starts_among_the_blanks(object, end, blanks)? {
                 match opened.end_of_the_one_opened_at(window.offset) {
                     Some(opened_until) => {
                         ends.append(&mut self.ends_of_one_opened(
@@ -163,7 +155,6 @@ impl Recognised<'_, '_, '_, '_> {
                 continue;
             }
             for (window, shown) in self.known_among(object, &places)? {
-                nothing_is_known_there = false;
                 match self.ends_of_one_opened_in_parts(shown, object, window, opened)? {
                     Some(mut told) => ends.append(&mut told),
                     None => {
@@ -171,14 +162,8 @@ impl Recognised<'_, '_, '_, '_> {
                     }
                 }
             }
-            if is_behind_the_first && nothing_is_known_there {
-                not_known = places.first().copied();
-            }
         }
-        Ok(BehindTheEnds {
-            known: known.into_values().collect(),
-            not_known,
-        })
+        Ok(known.into_values().collect())
     }
 
     pub(crate) fn a_program_holds_an_unopened_installer(

@@ -1825,13 +1825,6 @@ impl<'o> GenerousReader<'o> {
             },
         };
         self.note_what_was_left_out_is_read_in(&found, block.from);
-        let is_an_object_of_the_text = context
-            .blocks_handed_on()
-            .is_some_and(|blocks| blocks.hold(&found.encoded_lines()));
-        if is_an_object_of_the_text {
-            context.lines_were_scanned_in_a_part(found.lines_read());
-            return Ok(());
-        }
         let taken_out = AlreadyScanned::in_a_part_handed_on(&self.handed_on, &found, block.from);
         let left_in_the_object_around_it =
             taken_out.is_none() && matches!(self.at, At::ScannedAsAnObject { .. });

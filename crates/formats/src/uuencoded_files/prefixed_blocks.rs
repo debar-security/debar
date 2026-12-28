@@ -25,17 +25,6 @@ impl PrefixedBlocks {
         self.prefix.len()
     }
 
-    pub fn data_of<'l>(&self, line: &'l RawLine) -> Option<&'l [u8]> {
-        self.search
-            .a_uuencoded_block_is_open()
-            .then(|| line.text.strip_prefix(self.prefix.as_slice()))
-            .flatten()
-    }
-
-    pub const fn took_the_line(&self) -> bool {
-        self.search.a_block_took_the_line()
-    }
-
     pub fn next(&mut self, line: &RawLine) -> EndedBehindAPrefix {
         let Some(behind) = line.text.strip_prefix(self.prefix.as_slice()) else {
             return self.end(line.start);

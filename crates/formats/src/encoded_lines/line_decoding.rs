@@ -243,12 +243,6 @@ pub fn is_exactly_one_uuencoded_line(line: &[u8]) -> bool {
         && line.iter().all(|byte| (b' '..=b'`').contains(byte))
 }
 
-pub fn characters_past_a_uuencoded_line(line: &[u8]) -> usize {
-    line.trim_ascii_end()
-        .len()
-        .saturating_sub(whole_length_of_a_uuencoded_line(line))
-}
-
 pub fn lacks_blanks_at_its_end(uuencoded_line: &[u8]) -> bool {
     uuencoded_line.len() < whole_length_of_a_uuencoded_line(uuencoded_line)
 }
@@ -259,7 +253,7 @@ pub fn uudecoded_line_with_its_blanks(line: &[u8], out: &mut Vec<u8>) -> bool {
     uudecoded_line(&whole, out)
 }
 
-pub fn whole_length_of_a_uuencoded_line(line: &[u8]) -> usize {
+fn whole_length_of_a_uuencoded_line(line: &[u8]) -> usize {
     line.first().map_or(0, |count| {
         usize::from(count.wrapping_sub(b' '))
             .div_ceil(3)

@@ -31,6 +31,7 @@ pub(crate) struct EndingArchiveSearch {
     cut_short: RefCell<Option<Result<Limit, ScanFailure>>>,
     kinds_left_unopened: RefCell<Vec<ObjectKind>>,
     places_of_uuencoded_data: RefCell<Option<PlacesFound>>,
+    a_shell_archive_holds_uuencoded_data: Cell<bool>,
 }
 
 impl EndingArchiveSearch {
@@ -52,6 +53,10 @@ impl EndingArchiveSearch {
         Ok(cut_short)
     }
 
+    pub(crate) const fn a_shell_archive_holds_uuencoded_data(&self) -> bool {
+        self.a_shell_archive_holds_uuencoded_data.get()
+    }
+
     pub(crate) fn marks_left_unopened(&self) -> Vec<MarkLeftUnopened> {
         let of_a_kind = self.kinds_left_unopened.take().into_iter();
         let at_a_place = self
@@ -71,6 +76,13 @@ impl EndingArchiveSearch {
         match shown {
             Ok(true) => self.mark_left_unopened(kind, at),
             Ok(false) => {}
+            Err(error) => self.cut_short_by(extra_content_left_out_by(ScanFailure::Input(error))),
+        }
+    }
+
+    fn shown_in_a_shell_archive(&self, shown: Result<bool, InputError>) {
+        match shown {
+            Ok(shown) => self.a_shell_archive_holds_uuencoded_data.set(shown),
             Err(error) => self.cut_short_by(extra_content_left_out_by(ScanFailure::Input(error))),
         }
     }
@@ -201,14 +213,29 @@ pub(crate) fn holds_encoded_data(kind: ObjectKind) -> bool {
 pub(crate) struct MarksNamedIn<'o> {
     may_be_a_volume: bool,
     text: Option<EncodedDataInAText<'o>>,
+    shell_archive: Option<EncodedDataInAText<'o>>,
 }
 
 impl<'o> MarksNamedIn<'o> {
-    pub(crate) fn an_object(kind: ObjectKind, text: Option<EncodedDataInAText<'o>>) -> Self {
+    pub(crate) fn an_object(kind: ObjectKind, text: Option<Object<'o>>) -> Self {
         Self {
             may_be_a_volume: matches!(kind, ObjectKind::BinaryData | ObjectKind::MasterBootRecord),
-            text,
+            text: text.map(EncodedDataInAText::new),
+            shell_archive: None,
         }
+    }
+
+    pub(crate) fn that_may_be_a_shell_archive(self, text: Option<Object<'o>>) -> Self {
+        Self {
+            shell_archive: text.map(|text| EncodedDataInAText::new(text).in_a_shell_archive_too()),
+            ..self
+        }
+    }
+
+    fn shows_data_of_a_shell_archive(&mut self, at: u64) -> Result<bool, InputError> {
+        self.shell_archive
+            .as_mut()
+            .map_or(Ok(false), |text| text.starts_at(EncodedText::Uuencoded, at))
     }
 
     fn shows(&mut self, mark: MarkNaming, at: u64) -> Result<bool, InputError> {
@@ -233,6 +260,14 @@ pub(crate) fn admitting_only_kinds_acting_in<'a, 'm: 'a>(
         if let Some(mark) = MarkNaming::of(kind) {
             if !search.is_named(kind) {
                 search.shown_by_its_mark(kind, offset, named_in_the_object.shows(mark, offset));
+                if kind == ObjectKind::UuencodedDataInAText
+                    && !search.is_named(kind)
+                    && !search.a_shell_archive_holds_uuencoded_data()
+                {
+                    search.shown_in_a_shell_archive(
+                        named_in_the_object.shows_data_of_a_shell_archive(offset),
+                    );
+                }
             }
             return false;
         }

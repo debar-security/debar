@@ -1,28 +1,19 @@
-mod blocks_announced_otherwise;
-mod data_a_line_shows;
 mod end;
 mod every_block;
 mod first_block;
 mod one_byte_a_character;
-mod other_content_a_line_holds;
+mod one_plain_block;
 mod prefixed_blocks;
-mod start_of_a_block;
-mod what_was_left;
 
-pub use start_of_a_block::{HeldByABlock, LinesReadBy, what_a_block_holds};
-
-use std::rc::Rc;
+pub use one_plain_block::is_one_plain_uuencoded_block;
 
 use debar_image::ObjectKind;
-use debar_platform::input::ObjectBytes;
 
 use crate::accounts::AccountsForItself;
-use crate::context::ModuleContext;
+use crate::context::{ContentBeingScanned, ModuleContext};
 use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ModuleOutput, PartSource, Stage};
 use crate::object::Object;
-#[cfg(test)]
-pub(crate) use crate::uuencoded_files::blocks_announced_otherwise::announces_a_block_otherwise;
 use crate::uuencoded_files::every_block::EveryBlock;
 use crate::uuencoded_files::first_block::{ReadAlready, first_block};
 use crate::where_it_ends::WhereItEnds;
@@ -36,10 +27,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[ObjectKind::UuencodedDataInAText],
     opened_by: &[&UUENCODED_FILES],
-    ends: WhereItEnds::WhereItsStructureEndsWithinAText {
-        ends_of: end::end_of_the_blocks,
-        holds_more_than_text: other_content_a_line_holds::holds_other_content,
-    },
+    ends: WhereItEnds::WhereItsStructureEnds(end::end_of_the_blocks),
     marked_away_from_its_first_byte: None,
 };
 
@@ -63,11 +51,15 @@ impl FormatModule for UuencodedFiles {
         text: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        let was_read_with_its_message = context.is_read_by_the_message_around_it()
+            && context.content_being_scanned() == ContentBeingScanned::Extra;
         Ok(Box::new(Blocks {
-            next: if context.current_kind() == ObjectKind::Uuencoded {
+            next: if was_read_with_its_message {
+                Next::Nothing
+            } else if context.current_kind() == ObjectKind::Uuencoded {
                 Next::TheFirst(text)
             } else {
-                Next::Every(text, ReadAlready::Nothing, None)
+                Next::Every(text, ReadAlready::Nothing)
             },
         }))
     }
@@ -75,7 +67,7 @@ impl FormatModule for UuencodedFiles {
 
 enum Next<'o> {
     TheFirst(Object<'o>),
-    Every(Object<'o>, ReadAlready, Option<Rc<dyn ObjectBytes>>),
+    Every(Object<'o>, ReadAlready),
     OfEvery(Object<'o>, Box<EveryBlock<'o>>),
     OfEveryInCharactersOfTwoBytes(Box<EveryBlock<'o>>),
     Nothing,
@@ -96,16 +88,15 @@ impl<'o> PartSource<'o> for Blocks<'o> {
                 Next::TheFirst(text) => {
                     let first = first_block(&text, context)?;
                     if !context.is_read_by_the_message_around_it() {
-                        self.next = Next::Every(text, first.read, first.decoded);
+                        self.next = Next::Every(text, first.read);
                     }
                     if first.handed_on.is_some() {
                         return Ok(first.handed_on);
                     }
                 }
-                Next::Every(text, read, decoded) => {
+                Next::Every(text, read) => {
                     if let Some(blocks) = EveryBlock::of_one_byte_a_character(&text, read, context)?
                     {
-                        let blocks = blocks.after_one_decoded_to(decoded);
                         self.next = Next::OfEvery(text, Box::new(blocks));
                     }
                 }
@@ -115,10 +106,7 @@ impl<'o> PartSource<'o> for Blocks<'o> {
                         self.next = Next::OfEvery(text, blocks);
                         return Ok(found);
                     }
-                    let left = blocks.what_was_left();
-                    if let Some(blocks) =
-                        EveryBlock::of_two_bytes_a_character(&text, left, context)?
-                    {
+                    if let Some(blocks) = EveryBlock::of_two_bytes_a_character(&text, context)? {
                         self.next = Next::OfEveryInCharactersOfTwoBytes(Box::new(blocks));
                     }
                 }

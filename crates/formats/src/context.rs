@@ -14,7 +14,6 @@ use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::decoder_history::{
     DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged, RoomAsked, RoomLent,
 };
-use crate::encoded_lines::blocks_handed_on::BlocksHandedOn;
 use crate::executable_layout::ImportsWanted;
 use crate::held_bytes::{
     BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
@@ -75,7 +74,6 @@ pub struct ModuleContext<'s> {
     room_asked_for_a_script: RoomAsked,
     auxiliary_content_kept: Option<&'s AuxiliaryContentKept>,
     messages_opened: Option<&'s MessagesOpened>,
-    blocks_handed_on: Option<Rc<BlocksHandedOn>>,
     store: Option<&'s dyn ByteStore>,
     store_beyond_the_reference: Option<&'s dyn ByteStore>,
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
@@ -470,7 +468,6 @@ impl<'s> ModuleContext<'s> {
             room_asked_for_a_script: RoomAsked::default(),
             auxiliary_content_kept: None,
             messages_opened: None,
-            blocks_handed_on: None,
             store: None,
             store_beyond_the_reference: None,
             work_beyond_the_reference: None,
@@ -725,16 +722,6 @@ impl<'s> ModuleContext<'s> {
     pub const fn noting_messages_opened_in(mut self, messages_opened: &'s MessagesOpened) -> Self {
         self.messages_opened = Some(messages_opened);
         self
-    }
-
-    #[must_use]
-    pub fn sharing_the_blocks_handed_on(mut self, blocks: Option<Rc<BlocksHandedOn>>) -> Self {
-        self.blocks_handed_on = blocks;
-        self
-    }
-
-    pub(crate) fn blocks_handed_on(&self) -> Option<&BlocksHandedOn> {
-        self.blocks_handed_on.as_deref()
     }
 
     pub(crate) const fn messages_opened(&self) -> Option<&'s MessagesOpened> {
