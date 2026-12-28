@@ -237,7 +237,7 @@ impl Tag {
             .saturating_add(self.value.capacity())
     }
 
-    const fn bytes_a_place_holds(&self) -> usize {
+    fn bytes_a_place_holds(&self) -> usize {
         self.name
             .len()
             .saturating_add(self.arguments.bytes_a_place_holds())
@@ -421,7 +421,7 @@ impl PageNormaliser {
             .saturating_add(self.style.bytes_held())
     }
 
-    pub const fn bytes_a_place_holds(&self) -> usize {
+    pub fn bytes_a_place_holds(&self) -> usize {
         self.text_group
             .0
             .len()
