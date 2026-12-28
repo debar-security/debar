@@ -315,7 +315,6 @@ fn find(run: &mut Run<'_>, checked: CheckedBytes, length: u32, limit: i32) -> Re
         memory,
         piece,
         search_needle,
-        work,
         position,
         input_length,
         ..
@@ -327,7 +326,7 @@ fn find(run: &mut Run<'_>, checked: CheckedBytes, length: u32, limit: i32) -> Re
     let limit = u64::from(limit.cast_unsigned());
     let mut at = *position & u64::from(u32::MAX);
     let searched = limit.min(*input_length).saturating_sub(at);
-    let mut search = NeedleSearch::prepared_for(needle, searched, work)?;
+    let mut search = NeedleSearch::prepared_for(needle, searched, memory.work())?;
     loop {
         if at > limit {
             return Ok(FAILED);
@@ -337,10 +336,12 @@ fn find(run: &mut Run<'_>, checked: CheckedBytes, length: u32, limit: i32) -> Re
         if available < u64::from(length) {
             return Ok(FAILED);
         }
-        work.charge_bytes(ByteWork::ObjectSearch, available)?;
+        memory
+            .work()
+            .charge_bytes(ByteWork::ObjectSearch, available)?;
         let chunk = piece_of(piece, u32::try_from(available).map_err(|_| malformed())?)?;
         input.read_at(*object, &**content, at, chunk)?;
-        if let Some(found) = search.first_in(chunk, work)? {
+        if let Some(found) = search.first_in(chunk, memory.work())? {
             let found = at.saturating_add(u64::try_from(found).unwrap_or(u64::MAX));
             return Ok(u32::try_from(found & u64::from(u32::MAX)).unwrap_or(FAILED));
         }
@@ -479,7 +480,8 @@ fn find_in_held_regions(
     needle: &Range<usize>,
 ) -> Result<u32, RunStop> {
     run.charge_bytes(ByteWork::ObjectSearch, bytes_counted(haystack.len()))?;
-    let Run { memory, work, .. } = run;
+    let memory = &run.memory;
+    let work = memory.work();
     let held = |range: &Range<usize>| memory.held_bytes_in(range.clone()).ok_or_else(malformed);
     let haystack = held(haystack)?;
     let found = NeedleSearch::prepared_for(held(needle)?, bytes_counted(haystack.len()), work)?
@@ -517,7 +519,7 @@ impl MemorySearch {
         let prefix = piece_of(prefix, prefix_length)?;
         run.memory.read(self.needle, prefix)?;
         let mut search =
-            NeedleSearch::prepared_for(prefix, u64::from(self.haystack_length), &mut run.work)?;
+            NeedleSearch::prepared_for(prefix, u64::from(self.haystack_length), run.memory.work())?;
         let last_start = self.haystack_length.saturating_sub(self.needle_length);
         let readable_end = last_start.saturating_add(prefix_length);
         let carried_at_most =
@@ -547,7 +549,7 @@ impl MemorySearch {
             let mut from = 0usize;
             loop {
                 let searched = window.get(from..filled).ok_or_else(malformed)?;
-                let Some(found) = search.first_in(searched, &mut run.work)? else {
+                let Some(found) = search.first_in(searched, run.memory.work())? else {
                     break;
                 };
                 let candidate = from.saturating_add(found);

@@ -39,7 +39,7 @@ impl<'n> NeedleSearch<'n> {
     pub fn prepared_for(
         needle: &'n [u8],
         searched: u64,
-        work: &mut WorkOfARun<'_>,
+        work: &WorkOfARun<'_>,
     ) -> Result<Self, RunStop> {
         if searched < BYTES_SEARCHED_THAT_PAY_FOR_PREPARING {
             work.charge(SEARCH_PREPARED_WORK)?;
@@ -57,7 +57,7 @@ impl<'n> NeedleSearch<'n> {
     pub fn first_in(
         &mut self,
         haystack: &[u8],
-        work: &mut WorkOfARun<'_>,
+        work: &WorkOfARun<'_>,
     ) -> Result<Option<usize>, RunStop> {
         if self.needle.len() == 1 {
             return Ok(memchr(self.rarest, haystack));
@@ -83,7 +83,7 @@ impl<'n> NeedleSearch<'n> {
     fn first_in_a_piece(
         &mut self,
         piece: &[u8],
-        work: &mut WorkOfARun<'_>,
+        work: &WorkOfARun<'_>,
     ) -> Result<Option<usize>, RunStop> {
         let from = match self.looked_for_by_its_rarest_byte(piece, work)? {
             Looked::Found(at) => return Ok(Some(at)),
@@ -103,7 +103,7 @@ impl<'n> NeedleSearch<'n> {
     fn looked_for_by_its_rarest_byte(
         &self,
         piece: &[u8],
-        work: &mut WorkOfARun<'_>,
+        work: &WorkOfARun<'_>,
     ) -> Result<Looked, RunStop> {
         let mut misses_paid_for = paid_for_by(piece, BYTES_THAT_PAY_FOR_A_MISS_OF_A_BYTE);
         let mut from = 0usize;
@@ -132,7 +132,7 @@ impl<'n> NeedleSearch<'n> {
         &mut self,
         piece: &[u8],
         mut from: usize,
-        work: &mut WorkOfARun<'_>,
+        work: &WorkOfARun<'_>,
     ) -> Result<Looked, RunStop> {
         if self.by_pair.is_none() {
             work.charge(PAIR_PREPARED_WORK)?;
@@ -169,7 +169,7 @@ impl<'n> NeedleSearch<'n> {
     fn found_reading_through(
         &mut self,
         rest: &[u8],
-        work: &mut WorkOfARun<'_>,
+        work: &WorkOfARun<'_>,
     ) -> Result<Option<usize>, RunStop> {
         work.charge_bytes(ByteWork::ReadingThrough, bytes_counted(rest.len()))?;
         if self.read_through.is_none() {
@@ -193,7 +193,7 @@ impl<'n> NeedleSearch<'n> {
         &self,
         candidate: usize,
         piece: &[u8],
-        work: &mut WorkOfARun<'_>,
+        work: &WorkOfARun<'_>,
     ) -> Result<bool, RunStop> {
         work.charge(self.comparing_work())?;
         let end = candidate.saturating_add(self.needle.len());

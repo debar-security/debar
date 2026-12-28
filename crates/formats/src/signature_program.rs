@@ -243,13 +243,16 @@ pub fn run_program_charged(
         origin,
         settings,
         content,
-        memory: Memory::unheld(rules.pointers, buffers),
+        memory: Memory::unheld(
+            rules.pointers,
+            buffers,
+            WorkOfARun::bounded_by(bounds.work, charge),
+        ),
         piece: Vec::new(),
         search_needle: Vec::new(),
         position: 0,
         detection: None,
         result: 0,
-        work: WorkOfARun::bounded_by(bounds.work, charge),
         most_state_held: 0,
         most_functions_visited_per_lookup: 0,
         state_bytes: bounds.state_bytes,
@@ -270,12 +273,12 @@ pub fn run_program_charged(
         },
         Err(stop) => Err(stop),
     };
-    let lookups_settled = run.settle_lookup_work();
-    let ended = ended.and_then(|end| lookups_settled.map(|()| end));
+    let owed_settled = run.memory.work().settle_what_is_owed();
+    let ended = ended.and_then(|end| owed_settled.map(|()| end));
     if let Some(first) = run.memory.first_buffer() {
         buffers.free_from(first);
     }
-    let settled = run.work.charge_what_is_left();
+    let settled = run.memory.work().charge_what_is_left();
     let end = match (ended, settled) {
         (Err(RunStop::Input(error)), _) => return Err(RunFailure::Input(*error)),
         (Err(RunStop::Store(fault)), _) => return Err(RunFailure::Store(*fault)),
@@ -286,7 +289,7 @@ pub fn run_program_charged(
     Ok(ProgramRun {
         end,
         named_before_its_fault,
-        work: run.work.done(),
+        work: run.memory.work().done(),
         most_state_held: run.most_state_held,
         most_frames_visited_per_lookup: run.memory.most_frames_visited_per_lookup(),
         most_functions_visited_per_lookup: run.most_functions_visited_per_lookup,
@@ -340,7 +343,6 @@ struct Run<'r> {
     position: u64,
     detection: Option<Pointer>,
     result: u32,
-    work: WorkOfARun<'r>,
     most_state_held: u64,
     most_functions_visited_per_lookup: u32,
     state_bytes: u64,
@@ -356,13 +358,8 @@ impl<'r> Run<'r> {
         self.charge_work(self.fact_setup_work())?;
         self.charge_bytes(ByteWork::Fill, fixed_state)?;
         self.charge_bytes(ByteWork::Copy, self.starting_global_bytes()?)?;
-        self.memory = Memory::new(
-            self.rules.pointers,
-            self.code.globals,
-            &self.rules.facts,
-            self.state_bytes,
-            self.memory.store(),
-        )?;
+        self.memory
+            .hold_fixed_state(self.code.globals, &self.rules.facts, self.state_bytes)?;
         self.fill_fact_regions(facts);
         self.most_state_held = self.memory.held_bytes();
         let entry = self.function(ENTRY_FUNCTION)?;
@@ -684,20 +681,16 @@ impl<'r> Run<'r> {
     }
 
     #[inline]
-    fn count_instruction(&mut self) -> Result<(), RunStop> {
+    fn count_instruction(&self) -> Result<(), RunStop> {
         self.charge_work(1)
     }
 
     #[inline]
-    fn charge_work(&mut self, units: u64) -> Result<(), RunStop> {
-        if self.work.charged_within_the_segment(units) {
-            Ok(())
-        } else {
-            self.next_segment(units)
-        }
+    fn charge_work(&self, units: u64) -> Result<(), RunStop> {
+        self.memory.work().charge(units)
     }
 
-    fn charge_reaching_a_buffer(&mut self, pointer: Pointer, length: u32) -> Result<(), RunStop> {
+    fn charge_reaching_a_buffer(&self, pointer: Pointer, length: u32) -> Result<(), RunStop> {
         if self.memory.is_a_buffer(pointer) {
             self.charge_work(BUFFER_REACHED_WORK)?;
             self.charge_bytes(ByteWork::BufferReached, u64::from(length))?;
@@ -705,19 +698,8 @@ impl<'r> Run<'r> {
         Ok(())
     }
 
-    #[cold]
-    #[inline(never)]
-    fn next_segment(&mut self, units: u64) -> Result<(), RunStop> {
-        let owed = self.memory.take_lookup_work_owed();
-        self.work.begin_another_segment(units.saturating_add(owed))
-    }
-
-    fn settle_lookup_work(&mut self) -> Result<(), RunStop> {
-        self.work.charge(self.memory.take_lookup_work_owed())
-    }
-
-    fn charge_bytes(&mut self, kind: ByteWork, bytes: u64) -> Result<(), RunStop> {
-        self.work.charge_bytes(kind, bytes)
+    fn charge_bytes(&self, kind: ByteWork, bytes: u64) -> Result<(), RunStop> {
+        self.memory.work().charge_bytes(kind, bytes)
     }
 
     fn admitted_fixed_state(&self) -> Result<u64, RunStop> {

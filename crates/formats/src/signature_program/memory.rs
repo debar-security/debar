@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use debar_image::{FactRegion, GlobalsView, PointerNumbering, Width};
 
+use super::work_of_a_run::WorkOfARun;
 use super::{ProgramFault, ProgramLimit, RunStop, malformed, stopped_by_the_store};
 use crate::program_buffers::{ProgramBuffer, ProgramBuffers};
 
@@ -190,11 +191,11 @@ pub fn room_in(bytes: &mut Vec<u8>, length: usize) -> Result<&mut [u8], RunStop>
 
 pub struct Memory<'b> {
     store: &'b dyn ProgramBuffers,
+    work: WorkOfARun<'b>,
     moved: Vec<u8>,
     compared: Vec<u8>,
     buffers: Vec<HeldBuffer>,
     most_visited_per_lookup: Cell<u32>,
-    lookup_work_owed: Cell<u64>,
     numbering: PointerNumbering,
     held_regions: Vec<u8>,
     globals: Span,
@@ -215,14 +216,18 @@ fn outside() -> RunStop {
 }
 
 impl<'b> Memory<'b> {
-    pub fn unheld(numbering: PointerNumbering, store: &'b dyn ProgramBuffers) -> Self {
+    pub fn unheld(
+        numbering: PointerNumbering,
+        store: &'b dyn ProgramBuffers,
+        work: WorkOfARun<'b>,
+    ) -> Self {
         Self {
             store,
+            work,
             moved: Vec::new(),
             compared: Vec::new(),
             buffers: Vec::new(),
             most_visited_per_lookup: Cell::new(0),
-            lookup_work_owed: Cell::new(0),
             numbering,
             held_regions: Vec::new(),
             globals: Span::default(),
@@ -235,13 +240,17 @@ impl<'b> Memory<'b> {
         }
     }
 
-    pub fn new(
-        numbering: PointerNumbering,
+    #[inline]
+    pub fn work(&self) -> &WorkOfARun<'b> {
+        &self.work
+    }
+
+    pub fn hold_fixed_state(
+        &mut self,
         globals: GlobalsView<'_>,
         facts: &[FactRegion],
         state_budget: u64,
-        store: &'b dyn ProgramBuffers,
-    ) -> Result<Self, RunStop> {
+    ) -> Result<(), RunStop> {
         let held = facts
             .iter()
             .fold(u64::from(globals.length), |held, region| {
@@ -250,18 +259,14 @@ impl<'b> Memory<'b> {
         if held > state_budget {
             return Err(RunStop::Limit(ProgramLimit::State));
         }
-        let mut memory = Self {
-            held,
-            state_budget,
-            ..Self::unheld(numbering, store)
-        };
-        memory.globals = memory.zeroed_span(globals.length)?;
+        self.held = held;
+        self.state_budget = state_budget;
+        self.globals = self.zeroed_span(globals.length)?;
         for region in facts {
-            let span = memory.zeroed_span(region.bytes)?;
-            memory.facts.push((region.number, span));
+            let span = self.zeroed_span(region.bytes)?;
+            self.facts.push((region.number, span));
         }
-        memory.write_starting_globals(globals)?;
-        Ok(memory)
+        self.write_starting_globals(globals)
     }
 
     fn regions_end(&self) -> usize {
@@ -321,10 +326,6 @@ impl<'b> Memory<'b> {
 
     pub fn most_frames_visited_per_lookup(&self) -> u32 {
         self.most_visited_per_lookup.get()
-    }
-
-    pub fn take_lookup_work_owed(&self) -> u64 {
-        self.lookup_work_owed.take()
     }
 
     fn frame_number(&self, issue: u64) -> Option<i32> {
@@ -448,11 +449,7 @@ impl<'b> Memory<'b> {
             self.most_visited_per_lookup.set(visited);
         }
         if visited >= FRAMES_VISITED_PER_UNIT {
-            self.lookup_work_owed.set(
-                self.lookup_work_owed
-                    .get()
-                    .saturating_add(u64::from(visited / FRAMES_VISITED_PER_UNIT)),
-            );
+            self.work.owe(u64::from(visited / FRAMES_VISITED_PER_UNIT));
         }
     }
 
@@ -486,10 +483,6 @@ impl<'b> Memory<'b> {
         let buffer = self.store.allocate(length).map_err(stopped_by_the_store)?;
         self.buffers.push(HeldBuffer { buffer, length });
         Ok(Pointer::composed(number, 0))
-    }
-
-    pub fn store(&self) -> &'b dyn ProgramBuffers {
-        self.store
     }
 
     pub fn is_a_buffer(&self, pointer: Pointer) -> bool {
