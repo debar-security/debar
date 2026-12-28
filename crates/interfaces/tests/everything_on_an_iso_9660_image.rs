@@ -711,6 +711,8 @@ fn what_a_volume_descriptor_holds_in_no_field_debar_uses_is_scanned_by_itself() 
         vec![put_in(primary(), 190), terminator()],
         vec![put_in(primary(), 371), terminator()],
         vec![primary(), put_in(terminator(), 883)],
+        vec![primary(), put_in(terminator(), 1_400)],
+        vec![put_in(primary(), 1_536), terminator()],
         vec![
             primary(),
             put_in(a_boot_record_of_nothing(), 883),
@@ -725,6 +727,17 @@ fn what_a_volume_descriptor_holds_in_no_field_debar_uses_is_scanned_by_itself() 
                 .any(|bytes| bytes == content)
         }));
     }
+}
+
+#[test]
+fn a_few_bytes_a_writer_left_behind_a_descriptors_fields_are_no_content() {
+    let mut last = terminator();
+    last[1_500..1_560].copy_from_slice(&text_of("kept", 60));
+
+    let disc = with_only_the_first_file()
+        .described_at(DESCRIPTORS, &[descriptor(PRIMARY, b"", ROOT), last]);
+
+    names_nothing(&disc);
 }
 
 #[test]

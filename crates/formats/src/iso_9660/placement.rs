@@ -24,7 +24,6 @@ const NAME_OF_THE_BOOT_SYSTEM: Range<usize> = 7..39;
 const PLACE_OF_THE_BOOT_CATALOG: Range<usize> = 71..75;
 const NUMBERS_AND_THE_ROOT: Range<usize> = 80..190;
 const LEFT_TO_APPLICATIONS: Range<usize> = 883..1395;
-const FIELDS_END_AT: usize = 1395;
 const LETTERS_OF_THE_IDENTIFIER_THAT_SUFFICE: usize = 4;
 const VOLUME_BLOCKS_AT: usize = 80;
 const SHORT_FIELDS_STORED_TWICE_AT: [usize; 3] = [120, 124, 128];
@@ -121,10 +120,10 @@ impl Descriptor {
     }
 
     pub fn structure_read(&self) -> StructureRead<'_> {
-        let stored = |bytes: usize| StructureRead::of(self.0.get(..bytes).unwrap_or_default());
+        let stored = StructureRead::of(&self.0);
         let names_a_boot_catalog = BootCatalog::block_named_by(self).is_some();
         if names_a_boot_catalog || self.kind() == BOOT_RECORD {
-            let mut structure = stored(FIELDS_END_AT).using(0..WHAT_IT_IS_BYTES);
+            let mut structure = stored.using(0..WHAT_IT_IS_BYTES);
             if names_a_boot_catalog {
                 structure.used(NAME_OF_THE_BOOT_SYSTEM);
                 structure.used(PLACE_OF_THE_BOOT_CATALOG);
@@ -132,9 +131,9 @@ impl Descriptor {
             return structure;
         }
         if self.kind() == TERMINATOR && !self.leads_to_a_tree() {
-            return stored(FIELDS_END_AT).using(0..WHAT_IT_IS_BYTES);
+            return stored.using(0..WHAT_IT_IS_BYTES);
         }
-        stored(FIELDS_END_AT)
+        stored
             .using(0..WHAT_IT_IS_BYTES)
             .using(NUMBERS_AND_THE_ROOT)
             .holding_a_field(LEFT_TO_APPLICATIONS)
