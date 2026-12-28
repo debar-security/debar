@@ -1,0 +1,9 @@
+[[bound]]
+path = "crates/formats/src/file_infectors/polipos.rs"
+name = "LARGEST_SEARCHED_SECTION"
+observed = "knowledge/heuristics-in-code.md"
+
+[[bound]]
+path = "crates/formats/src/file_infectors/polipos.rs"
+name = "MOST_TARGETS"
+observed = "knowledge/heuristics-in-code.md"

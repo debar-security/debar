@@ -82,7 +82,8 @@ What becomes of the databases a user loads: every line accounted for, and the im
 ## A Signature The Signature Format Loads But Never Reports Does Not Fail The Compile
 
 - A signature whose name is not UTF-8 text, one for an unknown target and one with an unknown attribute never detect, and the others in the file are compiled.
-- The account counts each.
+- So does a container signature for mail that no part of a message can match: one that asks for an encrypted part, for a position other than 0, or for two sizes that are never the same.
+- The account counts each, and lists the line of each that never reports.
 
 ## A Number In A Database Line Is Read As The Signature Format Reads It
 
@@ -220,7 +221,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 - 80 of the 82 compiled programs are runnable, the eight attached to Windows executables and `6327695.cbc` (`Eicar-Signature`) among them.
 - The two PDF hook programs, `3986206.cbc` and `3986212.cbc`, are inert.
-- The image carries the code of exactly the runnable programs.
+- The image carries the code of the runnable programs, and of those two, which run only where a name left at their hook waits for a run that ends.
 - None of them waits for anything.
 - A program of any other database that waits is counted in `not_yet_runnable`, and the image does not carry its code. Its entry in `programs` gives `state` `not yet runnable`, `container` the database file, `identifier` the program, and in `awaits` each thing it waits for as a `kind` (`call`, `place`, `operation`, `layout`, `trigger`, `format` or `engine-value`) and a `name`: that of a call Debar knows, and for a call or value beyond those it knows the highest number the program declares and the highest Debar knows.
 - None of the pinned databases' signatures is listed in `signatures_left_out`.
