@@ -19,7 +19,8 @@ use acceptance::authenticode_signing::{
     CODE_SIGNING, Countersigning, DIGITAL_SIGNATURE, INTERMEDIATE_KEY, KEY_CERTIFICATE_SIGNING,
     LEAF_KEY, ROOT_KEY, SHA512, STAMPING_KEY, SignerDigest, Signing, TIME_STAMPING,
     TIMESTAMP_TOKEN_ATTRIBUTE, TestKey, attribute, basic_constraints, extended_key_usage,
-    indirect_data_contents, indirect_data_with_digest_field, key_usage, signed_certificate,
+    extension, indirect_data_contents, indirect_data_with_digest_field, key_usage,
+    signed_certificate,
 };
 use acceptance::database_container::unsigned_container;
 use acceptance::ole2_document::{Node, ole2_document};
@@ -1062,6 +1063,8 @@ const STAMPER_VALID_UNTIL: (u8, &str) = (UTC_TIME, "320101000000Z");
 const STAMPER_EXPIRED_BEFORE_SIGNING: (u8, &str) = (UTC_TIME, "240101000000Z");
 const STAMPER_VALID_ONLY_AFTER_SIGNING: (u8, &str) = (UTC_TIME, "250601000000Z");
 const LATER_THAN_THE_LEAF: &str = "1609459200";
+const AUTHORITY_KEY_IDENTIFIER_OF_1996: &[u8] = &[0x55, 0x1d, 0x01];
+const ANOTHER_SERIAL: [u8; 2] = [0x7a, 0x11];
 const PE_IMAGE_DATA_OID: &[u8] = &[
     0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x0f,
 ];
@@ -1530,6 +1533,11 @@ fn issued_only_by_an_authority(requirement: &str, directory: &Path, image: &Path
         ),
         (vec![], false, "are absent"),
         (
+            vec![extension(AUTHORITY_KEY_IDENTIFIER_OF_1996, &[])],
+            false,
+            "are absent beside another extension",
+        ),
+        (
             vec![basic_constraints(false)],
             false,
             "say it is not an authority",
@@ -1560,6 +1568,137 @@ fn issued_only_by_an_authority(requirement: &str, directory: &Path, image: &Path
             ),
             trusts,
             "{requirement}: a signer issued by a certificate whose constraints {case}"
+        );
+    }
+    a_root_the_rule_names_need_not_name_itself_an_authority(requirement, directory, image, chain);
+    a_root_signs_only_as_the_rule_that_names_it_allows(requirement, chain);
+}
+
+fn root_as_embedded(extensions: Vec<Vec<u8>>, key: TestKey) -> Certificate {
+    signed_certificate(
+        "Debar Test Root CA",
+        "Debar Test Root CA",
+        key,
+        ROOT_KEY,
+        extensions,
+    )
+}
+
+fn of_unstated_authority() -> Vec<Vec<u8>> {
+    vec![extension(AUTHORITY_KEY_IDENTIFIER_OF_1996, &[])]
+}
+
+fn trusted_with_its_root_embedded(
+    directory: &Path,
+    image: &Path,
+    chain: &Chain,
+    root: &Certificate,
+) -> bool {
+    trusted(
+        directory,
+        image,
+        &signed_with(
+            &[&chain.leaf, &chain.intermediate, root],
+            &by_the_leaf(chain),
+        ),
+    )
+}
+
+fn a_root_the_rule_names_need_not_name_itself_an_authority(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    chain: &Chain,
+) {
+    let named = |extensions| root_as_embedded(extensions, ROOT_KEY);
+    for (root, trusts, case) in [
+        (
+            named(of_unstated_authority()),
+            true,
+            "says nothing of what it may sign",
+        ),
+        (
+            named(vec![key_usage(KEY_CERTIFICATE_SIGNING)]),
+            true,
+            "may sign certificates and has no basic constraints",
+        ),
+        (named(vec![]), false, "has no extension at all"),
+        (
+            named(vec![basic_constraints(false)]),
+            false,
+            "says it is not an authority",
+        ),
+        (
+            named(vec![key_usage(DIGITAL_SIGNATURE)]),
+            false,
+            "has a key usage that does not sign certificates",
+        ),
+        (
+            root_as_embedded(of_unstated_authority(), STAMPING_KEY),
+            false,
+            "carries another key than the rule's",
+        ),
+        (
+            Certificate {
+                serial: ANOTHER_SERIAL.to_vec(),
+                ..named(of_unstated_authority())
+            },
+            false,
+            "has another serial",
+        ),
+        (
+            Certificate {
+                not_before: (UTC_TIME, "100101000000Z"),
+                not_after: (UTC_TIME, "191231000000Z"),
+                ..named(of_unstated_authority())
+            },
+            false,
+            "ended before the certificate it signs starts",
+        ),
+    ] {
+        assert_eq!(
+            trusted_with_its_root_embedded(directory, image, chain, &root),
+            trusts,
+            "{requirement}: a chain that embeds a root of the rule's subject that {case}"
+        );
+    }
+}
+
+fn a_root_signs_only_as_the_rule_that_names_it_allows(requirement: &str, chain: &Chain) {
+    let of_another_serial = Certificate {
+        serial: ANOTHER_SERIAL.to_vec(),
+        ..root_as_embedded(of_unstated_authority(), ROOT_KEY)
+    };
+    let comparing_no_serial = format!(
+        "Test.Trust.Root;1;{};;{};010001;1;1;1;;\n",
+        subject_identifier(&chain.root),
+        chain.root.modulus_hex()
+    );
+    for (name, line, root, trusts, case) in [
+        (
+            "any-serial",
+            comparing_no_serial,
+            of_another_serial,
+            true,
+            "a rule that compares no serial names a root of any serial",
+        ),
+        (
+            "signing-no-certificates",
+            trusting_line("Test.Trust.Root", &chain.root, "1;1;0"),
+            root_as_embedded(of_unstated_authority(), ROOT_KEY),
+            false,
+            "a rule that may not sign certificates lets no embedded copy of its root sign one",
+        ),
+    ] {
+        let (directory, compiled) = trust_databases(
+            &format!("executable-signatures-trust-root-as-named-{name}"),
+            &line,
+            Some(BUILT_WHILE_VALID),
+        );
+        assert_eq!(
+            trusted_with_its_root_embedded(&directory, &compiled.image, chain, &root),
+            trusts,
+            "{requirement}: {case}"
         );
     }
 }
