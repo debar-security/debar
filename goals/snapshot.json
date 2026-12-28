@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T23:55:26Z",
+ "generatedAt": "2026-12-28T00:08:54Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -418,7 +418,7 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 9,
+    "open": 10,
     "closed14d": 21,
     "active": 3,
     "waiting": 0
@@ -542,6 +542,16 @@
      "number": 1247,
      "title": "The last bytes of a sound ZIP member can be left out, and its hash signature is missed",
      "url": "https://github.com/debar-security/debar/issues/1247",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1252,
+     "title": "The same content several times in one file uses up the objects limit, and a detection the reference makes is lost",
+     "url": "https://github.com/debar-security/debar/issues/1252",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
