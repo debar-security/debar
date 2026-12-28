@@ -1215,4 +1215,32 @@ mod tests {
             assert_eq!(funded.0, 0);
         }
     }
+
+    #[test]
+    fn states_moved_to_a_smaller_block_are_charged_for() {
+        const STATES_DROPPED: u32 = 100;
+        const UNITS_MOVED: u32 = 78;
+        let dropped_with = |funds: u32| {
+            let (mut model, mut heap) = started_model();
+            let Ok(root) = Context::read(&heap, model.min_context) else {
+                panic!("the first context is in the model's memory");
+            };
+            let Ok(index) = model.units.index_for(UNITS_MOVED) else {
+                panic!("a block holds the states left");
+            };
+            let Ok(Some(block)) = model
+                .units
+                .allocated(&mut heap, index, &mut Funded(u32::MAX))
+            else {
+                panic!("the model's memory has a block for the states left");
+            };
+            assert_eq!(model.units.inserted(&mut heap, block, index), Ok(()));
+            let mut funded = Funded(funds);
+            let dropped =
+                model.zeros_dropped(&mut heap, root, (STATES_DROPPED, 156, 356), &mut funded);
+            (dropped, funded.0, model.found_state == block)
+        };
+        assert_eq!(dropped_with(UNITS_MOVED), (Ok(()), 0, true));
+        assert_eq!(dropped_with(UNITS_MOVED - 1).0, Err(Stop::Refused));
+    }
 }
