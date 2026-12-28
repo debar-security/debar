@@ -529,6 +529,10 @@ fn what_a_message_in_a_block_leaves_is_named(
         .replace('&', "&amp;")
         .replace('<', "&lt;");
     let encrypted = b"words\n-----BEGIN PGP MESSAGE-----\n\nhQEMA\n-----END PGP MESSAGE-----\n";
+    let in_binhex = format!(
+        "words\n(This file must be converted with BinHex 4.0)\n\n:{}\n:\n",
+        "$f*TEQKPH#jdCA0d,R0TG!\"6594".repeat(3)
+    );
     for (held, named) in [
         ([header, &block[..]].concat(), vec![]),
         (
@@ -540,6 +544,7 @@ fn what_a_message_in_a_block_leaves_is_named(
             vec!["uuencoded-file"],
         ),
         (encrypted.to_vec(), vec!["encrypted-mail-part"]),
+        (in_binhex.as_bytes().to_vec(), vec!["binhex-file"]),
     ] {
         let record = scanned(made, &a_message_known_by_its_header(&held), &[]);
         assert_eq!(named_in(&record), named, "{requirement}: {record}");
@@ -558,6 +563,28 @@ fn data_cut_short_in_what_a_block_holds_is_named(
         ["damaged-structure"],
         "{requirement}: {record}"
     );
+}
+
+fn each_reading_of_base64_in_a_message_is_scanned(
+    made: &(ScratchDirectory, CompiledImage),
+    requirement: &str,
+) {
+    let whole = String::from_utf8(in_base64("a", &words(40))).unwrap();
+    let (first_two_lines, others) = whole.split_at(whole.match_indices('\n').nth(1).unwrap().0 + 1);
+    let goes_on = format!("words\n{first_two_lines}QQ==\n{others}");
+    for text in [
+        a_message_known_by_its_header(goes_on.as_bytes()),
+        [&b"words\n"[..], &in_base64("a", goes_on.as_bytes())].concat(),
+    ] {
+        let found = objects(&made.0, &made.1.image, &text, &[UNPROVED]);
+        let readings = found.iter().filter(|object| object["depth"] == 2).count();
+        let is_a_message = text.starts_with(b"X-Id");
+        assert_eq!(
+            readings,
+            if is_a_message { 2 } else { 1 },
+            "{requirement}: {found:#?}"
+        );
+    }
 }
 
 #[test]
@@ -626,8 +653,23 @@ fn a_block_in_a_mail_messages_text_is_scanned_once() {
             "{REQUIREMENT}: {found:#?}"
         );
     }
+    each_reading_of_base64_in_a_message_is_scanned(&made, REQUIREMENT);
     let block = uuencoded("a", &innermost);
+    for held in [
+        [&b"<html><body>\n"[..], &block, b"</body></html>\n"].concat(),
+        [&b"\0\x01\x02\x80\xff\n".repeat(3)[..], &block].concat(),
+    ] {
+        let text = [&b"words\n"[..], &uuencoded("a", &held)].concat();
+        let found = objects(&made.0, &made.1.image, &text, &[UNPROVED]);
+        assert!(
+            found
+                .iter()
+                .any(|object| object["sha256"] == sha256(&innermost)),
+            "{REQUIREMENT}: {found:#?}"
+        );
+    }
     for attached in [
+        [&b"MZ\0\x01\n"[..], &block].concat(),
         each_line_after("X", &block),
         [b"\x01\x02\n", &block[..]].concat(),
         [&b"BEGIN"[..], &block[5..]].concat(),

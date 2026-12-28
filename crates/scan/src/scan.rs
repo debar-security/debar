@@ -6458,10 +6458,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             content: EncryptedContent::MailPart,
             decryptable: false,
         };
-        let binhex_is_opened = self
-            .current()
-            .opened_at_a_mark_as
-            .contains(&ObjectKind::BinHex);
+        let binhex_is_opened = self.current_kind() == ObjectKind::BinHex;
         for (is_held, fact) in [
             (held.encrypted_text, encrypted),
             (
