@@ -45,8 +45,8 @@ use debar_platform::filesystem::{publish_read_only_file, read_file, write_file_a
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
     DeepestLevel, FinishedObject, Limit, Limits, Matching, ObjectObserver, ObjectSteps,
-    SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK, ScanReport, ScanSettings, ScanTime, SignaturePrograms,
-    Unobserved, UnsignedPrograms, Verdict, scan,
+    SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK, ScanReport, ScanSettings, ScanTime, Sight, Sighting,
+    SignaturePrograms, SpillSpace, Unobserved, UnsignedPrograms, Verdict, scan,
 };
 use fsg_packed::Fsg20;
 use mew_packed::Mew;
@@ -6303,7 +6303,13 @@ fn what_the_scripts_a_program_normalises_show_is_matched_as_a_pages_scripts_are(
     a_run_may_write_content_beside_its_scripts(requirement);
     a_scan_that_stops_at_the_first_detection_tells_one(requirement);
     scripts_count_against_the_limits_of_a_scan(requirement);
+    content_too_large_for_a_script_to_read_is_not_read(requirement);
+    text_past_the_scan_size_is_not_matched_whatever_was_finished_before(requirement);
+    text_that_is_refused_as_a_page_is_not_offered_as_a_text(requirement);
+    text_the_store_has_no_room_for_is_not_matched_and_named(requirement);
+    a_script_that_unpacks_past_the_decoded_script_size_is_named(requirement);
     a_script_a_run_holds_past_its_memory_is_left_out_and_named(requirement);
+    scripts_of_runs_inside_one_another_share_the_memory_for_decoders(requirement);
     a_program_whose_scripts_start_it_again_stops_at_the_depth_and_the_objects(requirement);
 }
 
@@ -6326,8 +6332,10 @@ fn a_run_may_write_content_beside_its_scripts(requirement: &str) {
         function.instructions.insert(0, write);
         if handed_back {
             function.instructions.insert(3, hand_back);
-            let last = function.instructions.len() - 1;
-            function.instructions.splice(last..last, [write, hand_back]);
+            let returns = function.instructions.len() - 2;
+            function
+                .instructions
+                .splice(returns..returns, [write, hand_back]);
         }
         let image = image_passing_scripts_on_beside(program, SCRIPTED_MARK, |builder| {
             builder
@@ -6433,6 +6441,175 @@ fn scripts_count_against_the_limits_of_a_scan(requirement: &str) {
         let report = report_under(&image, &file, &settings);
         assert_eq!(limits_of(&report), [limit], "{requirement}");
         assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{requirement}");
+    }
+}
+
+fn assert_nothing_is_matched_for(
+    limit: Limit,
+    requirement: &str,
+    scripts: u32,
+    script: &[u8],
+    limits: impl FnOnce(u64) -> Limits,
+) {
+    let image = image_passing_scripts_on(
+        passing_scripts_on(SCRIPTED_MARK.len(), scripts, scripts, ThenIt::Ends),
+        SCRIPTED_MARK,
+    );
+    let image = Image::open(&image).unwrap();
+    let file = file_passing_on(script);
+    let within = report_under(&image, &file, &every_match());
+    assert_eq!(limits_of(&within), [], "{requirement}: {limit:?}");
+    assert!(!within.reported.is_empty(), "{requirement}: {limit:?}");
+    let settings = ScanSettings {
+        limits: limits(u64::try_from(file.len()).unwrap()),
+        ..every_match()
+    };
+    let past = report_under(&image, &file, &settings);
+    assert_eq!(limits_of(&past), [limit], "{requirement}");
+    assert!(past.reported.is_empty(), "{requirement}: {limit:?}");
+    assert_eq!(past.verdict, Verdict::NotWhollyScanned, "{requirement}");
+}
+
+fn content_too_large_for_a_script_to_read_is_not_read(requirement: &str) {
+    let mostly_a_comment = [b"/*", &[b'.'; 1_000][..], b"*/", SCRIPT_TEXT].concat();
+    assert_nothing_is_matched_for(
+        Limit::LargestScan,
+        requirement,
+        1,
+        &mostly_a_comment,
+        |length| Limits {
+            largest_scan: Some(length + 500),
+            ..Limits::default()
+        },
+    );
+}
+
+fn text_past_the_scan_size_is_not_matched_whatever_was_finished_before(requirement: &str) {
+    let long = [b"x='", &[b'.'; 8_000][..], b"';", SCRIPT_TEXT].concat();
+    assert_nothing_is_matched_for(Limit::LargestScan, requirement, 20, &long, |length| {
+        Limits {
+            largest_scan: Some(length + 40_000),
+            largest_decoder_history: 120 << 10,
+            ..Limits::default()
+        }
+    });
+}
+
+fn text_the_store_has_no_room_for_is_not_matched_and_named(requirement: &str) {
+    let no_text = [&[0; 16], SCRIPTED_MARK].concat();
+    let file = [&no_text, SCRIPT_TEXT].concat();
+    let limits = Limits {
+        most_produced_bytes_held: Some(0),
+        spill_space: SpillSpace::Bounded(1),
+        ..Limits::default()
+    };
+    let settings = ScanSettings {
+        limits,
+        ..every_match()
+    };
+    for (finished, reached) in [(0, &[][..]), (1, &[Limit::SpillSpace])] {
+        let image = image_passing_scripts_on(
+            passing_scripts_on(no_text.len(), 1, finished, ThenIt::Ends),
+            SCRIPTED_MARK,
+        );
+        let image = Image::open(&image).unwrap();
+        let report = report_under(&image, &file, &settings);
+        assert_eq!(limits_of(&report), reached, "{requirement}: {finished}");
+        assert!(report.reported.is_empty(), "{requirement}: {finished}");
+    }
+}
+
+#[derive(Default)]
+struct LimitsSeen(Vec<Limit>);
+
+impl ObjectObserver for LimitsSeen {
+    fn object_finished(&mut self, _object: &FinishedObject<'_>) {}
+
+    fn records_sightings(&self) -> bool {
+        true
+    }
+
+    fn sighted(&mut self, sighting: Sighting) {
+        if let Sight::Limit(limit) = sighting.sight {
+            self.0.push(limit);
+        }
+    }
+}
+
+fn text_that_is_refused_as_a_page_is_not_offered_as_a_text(requirement: &str) {
+    let limits = Limits {
+        deepest_level: DeepestLevel::new(0).unwrap(),
+        ..Limits::default()
+    };
+    let refused = |finished: u32| {
+        let image = image_passing_scripts_on(
+            passing_scripts_on(SCRIPTED_MARK.len(), 1, finished, ThenIt::Ends),
+            SCRIPTED_MARK,
+        );
+        let mut seen = LimitsSeen::default();
+        scan(
+            &Image::open(&image).unwrap(),
+            &file_passing_on(SCRIPT_TEXT).as_slice(),
+            &with_limits(&limits),
+            &mut seen,
+        );
+        seen.0
+    };
+    let [without_a_script, with_one] = [refused(0), refused(1)];
+    assert_eq!(with_one.len(), without_a_script.len() + 1, "{requirement}");
+}
+
+fn a_script_that_unpacks_past_the_decoded_script_size_is_named(requirement: &str) {
+    let image = image_passing_scripts_on(
+        passing_scripts_on(SCRIPTED_MARK.len(), 1, 1, ThenIt::Ends),
+        SCRIPTED_MARK,
+    );
+    let image = Image::open(&image).unwrap();
+    let file = file_passing_on(b"eval('first=1;second=2;');");
+    for (most, reached) in [(1_000, &[][..]), (4, &[Limit::MostDecodedScriptBytes])] {
+        let limits = Limits {
+            most_decoded_script_bytes: Some(most),
+            ..Limits::default()
+        };
+        let report = report_under(&image, &file, &with_limits(&limits));
+        assert_eq!(limits_of(&report), reached, "{requirement}");
+    }
+}
+
+fn scripts_of_runs_inside_one_another_share_the_memory_for_decoders(requirement: &str) {
+    let mut program = passing_scripts_on(0, 1, 0, ThenIt::Ends);
+    let returns = program.functions[0].instructions.len() - 2;
+    program.functions[0].instructions.splice(
+        returns..returns,
+        [
+            I::Host {
+                call: HostCall::WriteContent,
+                width: Width::Word,
+                destination: 8,
+                arguments: ArgumentRange { first: 0, count: 2 },
+            },
+            I::Host {
+                call: HostCall::HandBackContent,
+                width: Width::Word,
+                destination: 8,
+                arguments: ArgumentRange { first: 1, count: 1 },
+            },
+        ],
+    );
+    let image = image_passing_scripts_on(program, SCRIPTED_NAME.as_bytes());
+    let image = Image::open(&image).unwrap();
+    for (deepest, past_their_memory) in [(0, false), (16, true)] {
+        let limits = Limits {
+            deepest_level: DeepestLevel::new(deepest).unwrap(),
+            largest_decoder_history: 16 << 10,
+            ..Limits::default()
+        };
+        let report = report_under(&image, SCRIPTED_NAME.as_bytes(), &with_limits(&limits));
+        assert_eq!(
+            limits_of(&report).contains(&Limit::LargestDecoderHistory),
+            past_their_memory,
+            "{requirement}: {deepest}"
+        );
     }
 }
 
