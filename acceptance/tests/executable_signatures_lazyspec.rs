@@ -1574,6 +1574,7 @@ fn issued_only_by_an_authority(requirement: &str, directory: &Path, image: &Path
     a_root_the_rule_names_need_not_name_itself_an_authority(requirement, directory, image, chain);
     a_root_signs_only_as_the_rule_that_names_it_allows(requirement, chain);
     signed_as_the_programs_of_2007_are(requirement, chain);
+    a_certificate_of_version_one_issues_only_where_a_rule_names_it(requirement, chain);
 }
 
 fn root_as_embedded(extensions: Vec<Vec<u8>>, key: TestKey) -> Certificate {
@@ -1763,6 +1764,73 @@ fn signed_as_the_programs_of_2007_are(requirement: &str, chain: &Chain) {
             trusted(&directory, &compiled.image, &signed_beside(&root)),
             trusts,
             "{requirement}: a program signed and countersigned in 2007, its certificates since expired, that embeds {case} twice"
+        );
+    }
+}
+
+fn a_certificate_of_version_one_issues_only_where_a_rule_names_it(
+    requirement: &str,
+    chain: &Chain,
+) {
+    let of_version_one = |certificate| Certificate {
+        version: None,
+        ..certificate
+    };
+    let root = root_as_embedded(vec![], ROOT_KEY);
+    let authority_no_rule_names = of_version_one(signed_certificate(
+        "Debar Test Stamping Authority",
+        "Debar Test Root CA",
+        INTERMEDIATE_KEY,
+        ROOT_KEY,
+        vec![],
+    ));
+    let stamper_of_that_authority = signed_certificate(
+        "Debar Test Stamper",
+        "Debar Test Stamping Authority",
+        STAMPING_KEY,
+        INTERMEDIATE_KEY,
+        vec![extended_key_usage(&[TIME_STAMPING])],
+    );
+    let (directory, compiled) = trust_databases(
+        "executable-signatures-trust-version-one",
+        &[
+            trusting_line("Test.Trust.Root", &chain.root, "1;1;1"),
+            trusting_line("Test.Trust.Intermediate", &chain.intermediate, "1;1;1"),
+        ]
+        .concat(),
+        Some(BUILT_WHILE_VALID),
+    );
+    for (issuers, stamper, trusts, case) in [
+        (
+            vec![&chain.intermediate, &of_version_one(root)],
+            &chain.stamper,
+            true,
+            "a root of version 1 that a rule names",
+        ),
+        (
+            vec![&chain.intermediate, &chain.root, &authority_no_rule_names],
+            &stamper_of_that_authority,
+            false,
+            "a certificate of version 1 that no rule names",
+        ),
+    ] {
+        let signing = Signing {
+            countersigning: Some(Countersigning::by(
+                stamper,
+                STAMPING_KEY,
+                SIGNED_WHILE_VALID,
+            )),
+            ..by_the_leaf(chain)
+        };
+        let certificates = [vec![&chain.leaf, stamper], issuers].concat();
+        assert_eq!(
+            trusted(
+                &directory,
+                &compiled.image,
+                &signed_with(&certificates, &signing)
+            ),
+            trusts,
+            "{requirement}: countersigned by a certificate issued by {case}"
         );
     }
 }
