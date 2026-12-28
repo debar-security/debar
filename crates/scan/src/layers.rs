@@ -60,6 +60,28 @@ pub(crate) enum Arrival {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FoundThrough {
+    PatternsAlone,
+    ALogicalSignature,
+    AnythingElse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LayerOfAFind {
+    TheCurrent,
+    TheOneAround,
+}
+
+impl LayerOfAFind {
+    pub(crate) const fn levels_up(self) -> usize {
+        match self {
+            Self::TheCurrent => 0,
+            Self::TheOneAround => 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FoundByItsBeginning {
     AsNothingElse,
     PerhapsAsAnotherKind,
@@ -101,7 +123,9 @@ impl Arrival {
     const fn is_held_by_the_layer_it_was_taken_from(self) -> bool {
         !matches!(
             self,
-            Self::View(ViewOf::TheObject) | Self::NormalisedPart | Self::ReadAgain
+            Self::View(ViewOf::TheObject | ViewOf::TheObjectMatchedInIt)
+                | Self::NormalisedPart
+                | Self::ReadAgain
         )
     }
 
@@ -123,6 +147,17 @@ impl Arrival {
 
     pub(crate) const fn is_an_object_of_its_own(self) -> bool {
         !matches!(self, Self::RawDataOfItsParent)
+    }
+
+    const fn layer_a_find_is_made_in(self, found: FoundThrough) -> LayerOfAFind {
+        match (self, found) {
+            (
+                Self::View(ViewOf::TheObjectMatchedInIt),
+                FoundThrough::PatternsAlone | FoundThrough::ALogicalSignature,
+            )
+            | (Self::MatchedAlone, FoundThrough::PatternsAlone) => LayerOfAFind::TheOneAround,
+            _ => LayerOfAFind::TheCurrent,
+        }
     }
 
     pub(crate) const fn has_its_hashes_looked_up(self) -> bool {
@@ -575,6 +610,21 @@ impl<'o> Layers<'o> {
             kinds_above: chain.kinds_holding_each_other_up().collect(),
             reading_of_other_parts: current.reading_of_other_parts,
             within: current.within.of_a_part(),
+        }
+    }
+
+    pub(crate) fn layer_a_find_is_made_in(&self, found: FoundThrough) -> LayerOfAFind {
+        self.current().arrival.layer_a_find_is_made_in(found)
+    }
+
+    pub(crate) fn layer_of_a_find(&mut self, made_in: LayerOfAFind) -> &mut Layer<'o> {
+        let position = self
+            .nested
+            .len()
+            .checked_sub(made_in.levels_up().saturating_add(1));
+        match position.and_then(|position| self.nested.get_mut(position)) {
+            Some(layer) => layer,
+            None => &mut self.top_level,
         }
     }
 

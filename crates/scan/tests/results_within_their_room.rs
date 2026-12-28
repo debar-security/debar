@@ -116,6 +116,7 @@ fn add_rescans(builder: &mut ImageBuilder) {
                     count: None,
                 },
                 subsignatures: &[Subsignature::Content(ContentSubsignature {
+                    in_either_case: false,
                     placement: Placement::Anywhere,
                     patterns: vec![exactly(RESCANNED)],
                 })],

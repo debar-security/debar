@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use debar_formats::{FormatModule, HTML_PAGES, PLAIN_TEXT};
-use debar_image::{Image, MagicTable, ObjectKind, TextNormalisation};
+use debar_image::{Image, MagicTable, NormalisedTextTrusted, ObjectKind, TextNormalisation};
 use debar_scan::{
     ExtraContentLimits, FormatModules, Limit, Limits, Matching, ScanReport, ScanSettings,
     Unobserved, scan_with_modules,
@@ -33,6 +33,7 @@ fn scanned_within(content: &str, most_extra_bytes_held: u64, limits: &Limits) ->
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: 128 * 1024,
         of_texts_found_to_be_pages: false,
+        trusted: NormalisedTextTrusted::ByItsOwnHashToo,
     });
     builder.add_type_magic(MagicTable::Files, 0, b"<html>", ObjectKind::Html);
     describe(&mut builder, ObjectKind::Html, None);

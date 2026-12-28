@@ -14,6 +14,10 @@ What a scan reports for a file holding the bytes an extended signature describes
 - A body with offset `n` is detected only when it starts at byte `n`; with `n,m`, when it starts anywhere from `n` to `n+m`.
 - A body with offset `EOF-n` is detected only when it starts `n` bytes before the end of the file.
 - Wildcards, gaps and alternatives in the body match as the signature format defines them.
+- One of the alternatives may hold no bytes, as in `616263(64|)65`: where they stand behind the fixed bytes their part is found by, the body is detected with the bytes of another and without any, inside other alternatives too. Before those fixed bytes, as in `6162(63|)646566`, they ask for the bytes of another.
+- Alternatives none of which holds a byte, as in `616263(|)65`, are met by nothing.
+- The fixed bytes a part is found by are the first three that stand together in it or, where no three do, the longest run of them, the last of those equally long.
+- Bytes that begin with two zero bytes are passed over for later ones, but for a part that begins with them and a third that is not zero. Where such a run is the longest, the first run of two other bytes before it is taken, if there is one. With the modifier `i` of a logical signature, zero bytes are as any others.
 - The verdict is a strong indicator.
 
 ## A Boundary Class At The Edge Of A Part Of A Body Is Tested Beside That Part

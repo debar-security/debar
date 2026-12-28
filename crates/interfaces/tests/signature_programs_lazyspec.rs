@@ -43,12 +43,13 @@ use debar_image::{
     FoundAtAnOffset, FoundBy, GlobalSpan, HandBackAnswers, HashPurpose, HashSignature, HashedSize,
     HeldStarts, HookRules, HostAnswers, HostCall, Hosts, Image, ImageBuilder, Indicator,
     KindCondition, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
-    MagicTable, MaskedByte, NameClasses, ObjectKind, OffsetsRecorded, Operand, OriginAnswers,
-    OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction as I, ProgramKind, ProgramRules, RecognitionRank, SectionRecord,
-    SettingBits, SettingInForce, SettingsAnswer, SignatureGroup, SignatureProgram, Subsignature,
-    TextNormalisation, TypeFinding, TypingRules, Width, X86Operation, build_program_section,
+    MagicTable, MaskedByte, NameClasses, NormalisedTextTrusted, ObjectKind, OffsetsRecorded,
+    Operand, OriginAnswers, OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, PointerNumbering, PrefixClass, ProgramBody, ProgramFunction,
+    ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules, RecognitionRank,
+    SectionRecord, SettingBits, SettingInForce, SettingsAnswer, SignatureGroup, SignatureProgram,
+    Subsignature, TextNormalisation, TypeFinding, TypingRules, Width, X86Operation,
+    build_program_section,
 };
 use debar_matching::{UnwantedCategories, WorkMeter};
 use debar_platform::filesystem::{publish_read_only_file, read_file, write_file_atomically};
@@ -172,6 +173,7 @@ fn exact(text: &[u8]) -> Pattern {
 
 fn content(text: &[u8]) -> Subsignature {
     Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![exact(text)],
     })
@@ -275,6 +277,7 @@ fn builder_with_kinds() -> ImageBuilder {
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: TEXT_PIECE_LENGTH,
         of_texts_found_to_be_pages: false,
+        trusted: NormalisedTextTrusted::ByItsOwnHashToo,
     });
     for (magic, kind) in [
         (PDF_MAGIC, ObjectKind::Pdf),
