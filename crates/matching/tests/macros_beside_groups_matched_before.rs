@@ -77,6 +77,7 @@ fn image() -> Vec<u8> {
             },
             subsignatures: &[
                 Subsignature::Content(ContentSubsignature {
+                    in_either_case: false,
                     placement: Placement::Anywhere,
                     patterns: vec![in_parts(&[b"m="])],
                 }),

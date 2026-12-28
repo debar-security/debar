@@ -2,7 +2,9 @@ use std::fmt;
 
 use debar_image::{Category, ExecutableAnchor, Indicator, MacroGroup, Pattern, Placement};
 
-use crate::body_pattern::{ByteWidth, MalformedBody, ReadBody, read_body, read_subsignature_body};
+use crate::body_pattern::{
+    ByteWidth, LettersMatch, MalformedBody, ReadBody, read_body, read_subsignature_body,
+};
 use crate::ignore_list::IgnoreList;
 use crate::macro_subsignatures::macro_group;
 use crate::name_classes::indicator_named;
@@ -90,6 +92,8 @@ pub enum ReadExtendedLine<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoadedBody {
     pub target: u32,
+    pub category: Category,
+    pub placement: Placement,
     pub longest_part: u32,
 }
 
@@ -200,7 +204,12 @@ fn signature_of<'a>(
     let name = std::str::from_utf8(name_field).ok();
     let offset = read_offset(offset_field, target)?;
     let body = match offset {
-        Offset::SeenByMacros(_) => read_subsignature_body(body_field, ByteWidth::Narrow, target),
+        Offset::SeenByMacros(_) => read_subsignature_body(
+            body_field,
+            ByteWidth::Narrow,
+            target,
+            LettersMatch::AsWritten,
+        ),
         Offset::Placed(_) => read_body(body_field, target),
     }
     .map_err(MalformedExtendedLine::Body)?;
@@ -224,6 +233,8 @@ fn signature_of<'a>(
     let Some(name) = name else {
         return Ok(ReadExtendedLine::NeverReports(LoadedBody {
             target,
+            category,
+            placement: offset,
             longest_part,
         }));
     };

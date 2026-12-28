@@ -1,9 +1,9 @@
 use debar_formats::FormatModule;
 use debar_image::{
-    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts, Image,
-    ImageBuilder, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes,
-    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
-    SignatureGroup, TypeFinding, TypingRules,
+    ByteSet, Category, EmbeddedObject, EngineFeature, FoundAtAnOffset, FoundBy, HeldStarts, Hosts,
+    Image, ImageBuilder, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded,
+    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_scan::{
     Completion, FinishedObject, FormatModules, NotScannedRecords, ObjectObserver, ScanReport,
@@ -74,6 +74,13 @@ const MAGICS: [(u32, &[u8], ObjectKind); 31] = [
     (0, b"PK\x03\x04", ObjectKind::Zip),
 ];
 
+const MAGICS_OF_COMPRESSED_STREAMS: [(u32, &[u8], ObjectKind); 4] = [
+    (0, b"\x1f\x8b\x08", ObjectKind::Gzip),
+    (0, b"BZh", ObjectKind::Bzip2),
+    (0, b"%PDF-", ObjectKind::Pdf),
+    (0, b"CWS", ObjectKind::Flash),
+];
+
 const KINDS_OF_THE_IMAGE: [ObjectKind; 36] = [
     ObjectKind::BinHex,
     ObjectKind::SymbianInstaller,
@@ -113,7 +120,13 @@ const KINDS_OF_THE_IMAGE: [ObjectKind; 36] = [
     ObjectKind::BinaryData,
 ];
 
-fn image_knowing_each_format() -> Vec<u8> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Knowing {
+    ArchivesAndDocuments,
+    CompressedStreamsToo,
+}
+
+fn image_knowing_each_format(knowing: Knowing) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
@@ -133,10 +146,18 @@ fn image_knowing_each_format() -> Vec<u8> {
         },
         hosts: Hosts::Any,
     };
-    for (offset, magic, kind) in MAGICS {
+    let compressed_streams: &[(u32, &[u8], ObjectKind)] = match knowing {
+        Knowing::ArchivesAndDocuments => &[],
+        Knowing::CompressedStreamsToo => &MAGICS_OF_COMPRESSED_STREAMS,
+    };
+    if knowing == Knowing::CompressedStreamsToo {
+        builder.set_engine_features(&EngineFeature::ALL);
+    }
+    for (offset, magic, kind) in MAGICS.iter().chain(compressed_streams).copied() {
         builder.add_type_magic(MagicTable::Files, offset, magic, kind);
     }
-    for kind in KINDS_OF_THE_IMAGE {
+    let kinds = compressed_streams.iter().map(|(_, _, kind)| *kind);
+    for kind in KINDS_OF_THE_IMAGE.into_iter().chain(kinds) {
         let only_debar_finds_it = kind == ObjectKind::InstallShieldCabinet;
         builder.describe_object_kind(
             kind,
@@ -221,17 +242,57 @@ pub fn scanned_before(
     document: &[u8],
     longest_scan: Option<ScanTime>,
 ) -> ScanReport {
-    let image = image_knowing_each_format();
-    let image = Image::open(&image).unwrap();
+    let settings = settings(not_scanned, longest_scan);
+    scanned_with(
+        observer,
+        Knowing::ArchivesAndDocuments,
+        &settings,
+        module,
+        document,
+    )
+}
+
+pub fn objects_found_in_compressed_streams_by(
+    module: &dyn FormatModule,
+    document: &[u8],
+) -> Vec<Vec<u8>> {
+    let mut objects = EveryObject::default();
+    let settings = settings(NotScannedRecords::Kept, None);
+    scanned_with(
+        &mut objects,
+        Knowing::CompressedStreamsToo,
+        &settings,
+        module,
+        document,
+    );
+    objects.0
+}
+
+fn settings(
+    not_scanned: NotScannedRecords,
+    longest_scan: Option<ScanTime>,
+) -> ScanSettings<'static> {
     let mut settings = ScanSettings {
         not_scanned,
         ..ScanSettings::default()
     };
     settings.limits.longest_scan = longest_scan;
+    settings
+}
+
+fn scanned_with(
+    observer: &mut dyn ObjectObserver,
+    knowing: Knowing,
+    settings: &ScanSettings<'_>,
+    module: &dyn FormatModule,
+    document: &[u8],
+) -> ScanReport {
+    let image = image_knowing_each_format(knowing);
+    let image = Image::open(&image).unwrap();
     let report = scan_with_modules(
         &image,
         &document,
-        &settings,
+        settings,
         FormatModules::new(&[module]),
         observer,
     );
