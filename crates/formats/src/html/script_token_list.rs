@@ -296,7 +296,7 @@ impl TokenList {
     }
 
     pub fn get(&self, index: usize) -> Option<Token> {
-        self.work.take(PageStep::ScriptTokenVisited, 1);
+        self.work.take(PageStep::ScriptTokenLookedUp, 1);
         if self.work.ran_out() {
             return None;
         }

@@ -18,6 +18,8 @@ pub const REFERENCE_NANOSECONDS_PER_UNIT: f64 = 2.31;
 const LARGEST_SHORTFALL_DIVISOR: u64 = 50;
 const COUNTED_FROM: u64 = 400_000;
 const COUNTED_TO: u64 = 4_000_000;
+const SHORTLY_COUNTED_FROM: u64 = 200_000;
+const SHORTLY_COUNTED_TO: u64 = 1_200_000;
 const TIMED_FROM: u64 = 40_000_000;
 const TIMED_TO: u64 = 400_000_000;
 const TIMED_ROUNDS: usize = 3;
@@ -64,6 +66,14 @@ pub fn measured_program_cost() -> Outcome<Vec<ProgramCost>> {
             })
         })
         .collect()
+}
+
+pub fn instructions_per_unit_of(kind: &str) -> Outcome<f64> {
+    let program_cost = release_example("program_cost")?;
+    let to = counted(&program_cost, kind, SHORTLY_COUNTED_TO)?;
+    let from = counted(&program_cost, kind, SHORTLY_COUNTED_FROM)?;
+    Ok(as_float(to.instructions.saturating_sub(from.instructions))
+        / as_float(to.units.saturating_sub(from.units)))
 }
 
 struct CountedRun {

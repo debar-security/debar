@@ -14,8 +14,10 @@ const INSTRUCTIONS_FOR_A_PACKED_WORD_BYTE_SEARCHED: u64 = 2;
 const INSTRUCTIONS_FOR_A_PACKED_WORD_PASSED: u64 = 12;
 const INSTRUCTIONS_FOR_A_PACKED_WORD_LOOKED_UP: u64 = 300;
 const INSTRUCTIONS_FOR_A_SCRIPT_TOKEN_VISITED: u64 = 45;
+const INSTRUCTIONS_FOR_A_SCRIPT_TOKEN_LOOKED_UP: u64 = 90;
 const INSTRUCTIONS_FOR_A_SCRIPT_BLOCK_PASSED: u64 = 60;
 const INSTRUCTIONS_FOR_A_SCRIPT_TEXT_BYTE_STORED: u64 = 4;
+const INSTRUCTIONS_FOR_A_MEMBER_NAME_READ: u64 = 250;
 const INSTRUCTIONS_FOR_A_NAME_COMPARED: u64 = 250;
 const INSTRUCTIONS_FOR_A_NAME_BYTE_COMPARED: u64 = 1;
 const INSTRUCTIONS_FOR_A_SCOPE_PLACED: u64 = 60;
@@ -45,8 +47,10 @@ pub enum PageStep {
     PackedWordPassed,
     PackedWordLookedUp,
     ScriptTokenVisited,
+    ScriptTokenLookedUp,
     ScriptBlockPassed,
     ScriptTextByteStored,
+    MemberNameRead,
     NameCompared,
     NameByteCompared,
     ScopePlaced,
@@ -80,8 +84,10 @@ impl PageStep {
             Self::PackedWordPassed => INSTRUCTIONS_FOR_A_PACKED_WORD_PASSED,
             Self::PackedWordLookedUp => INSTRUCTIONS_FOR_A_PACKED_WORD_LOOKED_UP,
             Self::ScriptTokenVisited => INSTRUCTIONS_FOR_A_SCRIPT_TOKEN_VISITED,
+            Self::ScriptTokenLookedUp => INSTRUCTIONS_FOR_A_SCRIPT_TOKEN_LOOKED_UP,
             Self::ScriptBlockPassed => INSTRUCTIONS_FOR_A_SCRIPT_BLOCK_PASSED,
             Self::ScriptTextByteStored => INSTRUCTIONS_FOR_A_SCRIPT_TEXT_BYTE_STORED,
+            Self::MemberNameRead => INSTRUCTIONS_FOR_A_MEMBER_NAME_READ,
             Self::NameCompared => INSTRUCTIONS_FOR_A_NAME_COMPARED,
             Self::NameByteCompared => INSTRUCTIONS_FOR_A_NAME_BYTE_COMPARED,
             Self::ScopePlaced => INSTRUCTIONS_FOR_A_SCOPE_PLACED,

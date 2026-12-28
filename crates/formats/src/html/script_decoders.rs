@@ -46,11 +46,9 @@ impl Script {
         let mut tokens = self.taken_tokens();
         let mut at = 0usize;
         let mut most_decoded = self.most_decoded(&tokens);
-        while at < tokens.len() && !self.work.ran_out() {
-            if matches!(
-                tokens.get(at),
-                Some(Token::Function(_) | Token::FunctionEnd)
-            ) {
+        while let Some(token) = tokens.get(at) {
+            let read_at = at;
+            if matches!(token, Token::Function(_) | Token::FunctionEnd) {
                 tokens.open_around(at);
             }
             let reading = Reading {
@@ -59,8 +57,8 @@ impl Script {
                 most_decoded,
                 work: &self.work,
             };
-            let replacement = match tokens.get(at) {
-                Some(Token::Function(_) | Token::FunctionEnd)
+            let replacement = match token {
+                Token::Function(_) | Token::FunctionEnd
                     if at.saturating_add(TOKENS_AFTER_A_PACKED_FUNCTION) < tokens.len() =>
                 {
                     at = at.saturating_add(1);
@@ -73,7 +71,7 @@ impl Script {
                     };
                     reading.packed_function_at(at, name)
                 }
-                Some(Token::Name(name)) => match self.text.name_text(name) {
+                Token::Name(name) => match self.text.name_text(name) {
                     SHIFTED_CALL => reading.shifted_call_at(at),
                     EVAL => reading.evaluated_call_at(at),
                     _ => None,
@@ -83,6 +81,7 @@ impl Script {
             if self.work.ran_out() {
                 break;
             }
+            let still_there = replacement.is_none() && at == read_at;
             if let Some(replacement) = replacement {
                 self.apply(&mut tokens, replacement);
                 if self.left_out_for_its_memory {
@@ -94,7 +93,12 @@ impl Script {
                 tokens.open_around(at);
                 most_decoded = self.most_decoded(&tokens);
             }
-            match tokens.get(at) {
+            let passed = if still_there {
+                Some(token)
+            } else {
+                tokens.get(at)
+            };
+            match passed {
                 Some(Token::Function(scope)) => self.current = scope,
                 Some(Token::FunctionEnd) => {
                     if let Some(parent) = self.scopes.parent(self.current) {

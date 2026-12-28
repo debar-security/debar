@@ -81,7 +81,7 @@ const SHAPES: &[Shape] = &[
             let code = "a(b);c=d;".repeat(120);
             scripted(&format!("{code}eval('e=1;f()');dF('%61%620');").repeat(12))
         },
-        units: 749_159,
+        units: 716_291,
     },
     Shape {
         name: "a packed function called many times",
@@ -91,7 +91,7 @@ const SHAPES: &[Shape] = &[
                 "x('0 1',9,1,'a|b',0,0);".repeat(500)
             ))
         },
-        units: 467_376,
+        units: 489_218,
     },
     Shape {
         name: "packed functions without a call",
@@ -100,7 +100,7 @@ const SHAPES: &[Shape] = &[
                 format!("function x{at}(p,a,c,k,e,d){{}}")
             }))
         },
-        units: 362_424,
+        units: 352_408,
     },
     Shape {
         name: "a packed function called far away",
@@ -110,7 +110,7 @@ const SHAPES: &[Shape] = &[
                 "a+b;".repeat(3_000)
             ))
         },
-        units: 884_778,
+        units: 853_954,
     },
     Shape {
         name: "words packed among many separators",
@@ -121,7 +121,7 @@ const SHAPES: &[Shape] = &[
                 "47 ".repeat(1_000)
             ))
         },
-        units: 375_497,
+        units: 372_964,
     },
     Shape {
         name: "packed code decoded into many tokens",
@@ -130,7 +130,7 @@ const SHAPES: &[Shape] = &[
             let packed = format!("eval({PACKED}('{}',9,1,'{word}',0,0));", "0 ".repeat(40));
             scripted(&format!("{}{packed}", "a=b;".repeat(500)).repeat(3))
         },
-        units: 376_648,
+        units: 371_578,
     },
 ];
 

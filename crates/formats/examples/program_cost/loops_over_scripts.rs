@@ -41,7 +41,18 @@ pub fn named(kind: &str) -> Option<LoopOverPipes> {
         "scripts-of-strings" => read_whole(br#"a="some longer text in a string"+"and\x20more";"#),
         "scripts-of-comments" => read_whole(b"/* nothing that is kept */"),
         "scripts-of-one-name" => read_whole(b"a"),
+        "scripts-of-short-names" => read_whole(b"a;"),
+        "scripts-of-member-names" => read_whole(b"a."),
+        "scripts-of-member-names-beside-a-call-to-decode" => {
+            read_whole(&[&b"eval;"[..], &b"a.".repeat(BYTES_A_PIPE_OFFERS)].concat())
+        }
+        "scripts-of-backslashes" => read_whole(b"\\"),
         "scripts-of-punctuation" => read_whole(b"(;)"),
+        "scripts-of-punctuation-beside-a-call-to-decode" => {
+            read_whole(&[&b"eval;"[..], &[b'('; BYTES_A_PIPE_OFFERS]].concat())
+        }
+        "scripts-of-calls-to-decode-left-open" => read_whole(b"eval("),
+        "scripts-of-calls-to-decode-nothing" => read_whole(b"dF('');"),
         "scripts-of-escapes" => read_whole(br#"unescape("%61%u0062");"#),
         "scripts-that-unpack" => read_whole(b"eval('a=1;b(2);');dF('%61%620');"),
         "scripts-of-nothing" => of_no_text(

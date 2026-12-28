@@ -347,6 +347,7 @@ impl Recording<'_> {
             return Token::Name(self.text.name(name));
         };
         if scope.after_a_dot {
+            self.work.take(PageStep::MemberNameRead, 1);
             return Token::MemberName(self.text.store(name));
         }
         let declaring = scope.declaring;

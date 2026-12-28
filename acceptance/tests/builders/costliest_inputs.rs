@@ -60,6 +60,7 @@ pub const FILE_TYPES: &str = "\
 0:0:425a68:BZip:CL_TYPE_ANY:CL_TYPE_BZ
 0:0:fd377a585a00:XZ:CL_TYPE_ANY:CL_TYPE_XZ
 0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
+0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
 0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE
 0:0:5a5753:SWF (LZMA compressed):CL_TYPE_ANY:CL_TYPE_SWF:81
 1:EOF-512:6b6f6c79:DMG container:CL_TYPE_ANY:CL_TYPE_DMG:73
@@ -95,6 +96,26 @@ const LZMA2_CHUNK_RESETTING_EVERYTHING: u8 = 0xe0;
 const END_OF_LZMA2: u8 = 0x00;
 
 pub const COSTLIEST_INPUTS: &[CostlyInput] = &[
+    CostlyInput {
+        format: "Web page",
+        input: "a script of member names",
+        build: || page_with_a_script_repeating("a."),
+    },
+    CostlyInput {
+        format: "Web page",
+        input: "a script of member names beside a call to decode",
+        build: || page_with_a_script_repeating(&format!("eval;{}", "a.".repeat(BODY_BYTES))),
+    },
+    CostlyInput {
+        format: "Web page",
+        input: "a script of calls to decode left open",
+        build: || page_with_a_script_repeating("eval("),
+    },
+    CostlyInput {
+        format: "Web page",
+        input: "a script of calls to decode nothing",
+        build: || page_with_a_script_repeating("dF('');"),
+    },
     CostlyInput {
         format: "Flash",
         input: "15-bit literal codes",
@@ -1111,6 +1132,16 @@ fn one_byte_lzma2_chunks(chunks: usize) -> Vec<u8> {
     let mut stream = chunk.repeat(chunks);
     stream.push(END_OF_LZMA2);
     stream
+}
+
+fn page_with_a_script_repeating(repeated: &str) -> Vec<u8> {
+    let script = repeated.bytes().cycle().take(BODY_BYTES);
+    b"<html><script>"
+        .iter()
+        .copied()
+        .chain(script)
+        .chain(*b"</script></html>")
+        .collect()
 }
 
 fn seven_zip_of_one_byte_folders(method: Method) -> Vec<u8> {

@@ -97,6 +97,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 - The instructions spent scanning a file, beyond a small clean file, are at most twice the work units it is charged to `limits.scan-work` beyond that file, at the 35 instructions a unit stands for.
 - This holds for the inputs listed here, most of them built to repeat what costs a decoder most as often as their bytes allow.
+- Web pages with a script of member names, also beside a call to decode, of calls to decode left open, or of calls that decode nothing.
 - Flash files compressed with zlib: of 15-bit literal codes, of 1-bit literal codes, of text at best compression, of one stored stream, of one-byte stored blocks, of empty fixed blocks, of fixed blocks of one literal, and of empty dynamic blocks whose headers use the longest code-length codes, the shortest, or runs.
 - ZIPs: of many empty Deflate members, many empty stored members or many one-byte stored members, of a Deflate member of empty dynamic blocks, and of Deflate64 members of empty fixed or empty dynamic blocks.
 - gzip files of many empty members, or of a member of empty dynamic blocks.
