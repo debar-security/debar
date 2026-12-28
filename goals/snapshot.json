@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-28T05:22:47Z",
+ "generatedAt": "2026-12-28T05:27:00Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -470,7 +470,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -800,7 +800,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -973,7 +973,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -1366,7 +1366,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -3380,7 +3380,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 213,
+    "open": 214,
     "closed14d": 4,
     "active": 13,
     "waiting": 0
@@ -5620,6 +5620,16 @@
      "number": 1267,
      "title": "A signed mail's earlier text can find no room after the style images of a later one",
      "url": "https://github.com/debar-security/debar/issues/1267",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1272,
+     "title": "A document whose streams share sectors can name an object a stream holds whole",
+     "url": "https://github.com/debar-security/debar/issues/1272",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
