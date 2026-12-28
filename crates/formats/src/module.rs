@@ -14,6 +14,7 @@ use crate::executable_layout::ImportsDigested;
 use crate::facts::{Fact, LeftByASwitch};
 use crate::held_bytes::BoundedMemory;
 use crate::held_bytes::HeldBytes;
+use crate::html::LinksInAText;
 use crate::object::{Object, Regenerable};
 use crate::object_windows::ObjectWindows;
 use crate::signature_program::{ExecutableFacts, ObjectOrigin};
@@ -269,7 +270,8 @@ pub enum ModuleOutput<'o> {
         kind: ProgramKind,
         executable: Rc<ExecutableFacts>,
     },
-    TextWithLinks(Vec<u8>),
+    TextReadAsAPage(Vec<u8>),
+    Links(LinksInAText),
 }
 
 impl ModuleOutput<'_> {
@@ -417,6 +419,7 @@ pub enum PartRole {
         kind: Option<ObjectKind>,
         found_by: FoundBy,
     },
+    RawDataOfTheObject,
     OwnBytesOnlyBeyondTheReference,
     ChildAnotherPartOpensAs {
         format: ObjectKind,
@@ -440,6 +443,7 @@ pub enum PartRole {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewOf {
     TheObject,
+    TheObjectMatchedInIt,
     ContentTheObjectHolds,
 }
 

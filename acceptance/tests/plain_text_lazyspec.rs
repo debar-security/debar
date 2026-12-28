@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_scan,
     native_scan_within_memory, scratch_directory, write_file,
 };
 use serde_json::{Value, json};
@@ -56,6 +56,18 @@ fn top_level(directory: &Path, image: &Path, contents: &[u8]) -> Value {
 fn sorted_detections(object: &Value) -> Vec<String> {
     let mut names = detections(object);
     names.sort();
+    names
+}
+
+fn names_found(record: &Value) -> Vec<String> {
+    let mut names: Vec<String> = record["detections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|detection| detection["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names.dedup();
     names
 }
 
@@ -239,4 +251,109 @@ fn text_found_to_be_a_web_page_is_not_matched_through_normalised_text() {
         ["Test.AnyAsWritten.UNOFFICIAL"],
         "{REQUIREMENT}"
     );
+}
+
+#[test]
+fn a_database_that_trusts_the_normalised_text_drops_what_is_found_there_only_where_it_is_hashed() {
+    const REQUIREMENT: &str = "A Database That Trusts The Normalised Text Drops What Is Found There Only Where It Is Hashed";
+    const TEXT: &[u8] = b"Trusted   WORDS in\ta text\n";
+    const NORMALISED: &[u8] = b"trusted words in a text ";
+    const NOT_PLACED_FROM_THE_END: &str = "\
+Test.Lowercased:7:*:776f726473
+Test.LowercasedInAnyKind:0:*:776f726473
+Test.AsWritten:0:*:574f524453
+Test.EndOfAnyKind:0:EOF-4:6e6f7468657265
+";
+    const LOGICAL: &str = "\
+Test.Logical;Engine:51-255,Target:7;0;776f726473
+Test.Expression;Engine:51-255,Target:7;0&1;776f726473;EOF-20,20:0/w[o]rds/
+";
+    const EVERY: &[&str] = &[
+        "Test.AsWritten",
+        "Test.Expression",
+        "Test.Logical",
+        "Test.Lowercased",
+        "Test.LowercasedInAnyKind",
+    ];
+    const IN_THE_TEXT: &[&str] = &["Test.AsWritten"];
+    const END_OF_TEXT: &str = "Test.EndOfText:7:EOF-4:6e6f7468657265\n";
+    const LOGICAL_END_OF_TEXT: &str =
+        "Test.LogicalEnd;Engine:51-255,Target:7;0;EOF-4:6e6f7468657265\n";
+    let sfp = |trusted: &[u8]| {
+        format!(
+            "{}:{}:Test.Listed:73\n",
+            lowercase_hex(&Sha256::digest(trusted)),
+            trusted.len()
+        )
+    };
+    let unwanted: &[&str] = &["--matching.potentially-unwanted=true"];
+
+    for (trusted, added, settings, reported) in [
+        (NORMALISED, None, &[][..], EVERY),
+        (
+            NORMALISED,
+            Some(("own.ndb", END_OF_TEXT)),
+            &[][..],
+            IN_THE_TEXT,
+        ),
+        (
+            NORMALISED,
+            Some(("own.ldb", LOGICAL_END_OF_TEXT)),
+            &[],
+            IN_THE_TEXT,
+        ),
+        (NORMALISED, Some(("own.ndu", END_OF_TEXT)), &[], EVERY),
+        (
+            NORMALISED,
+            Some(("own.ndu", END_OF_TEXT)),
+            unwanted,
+            IN_THE_TEXT,
+        ),
+        (
+            NORMALISED,
+            Some(("own.ldu", LOGICAL_END_OF_TEXT)),
+            unwanted,
+            IN_THE_TEXT,
+        ),
+        (TEXT, None, &[], &[]),
+        (TEXT, Some(("own.ndb", END_OF_TEXT)), &[], &[]),
+        (b"another text", None, &[], EVERY),
+        (b"another text", Some(("own.ndb", END_OF_TEXT)), &[], EVERY),
+    ] {
+        let directory = scratch_directory("plain-text-trusted-form").unwrap();
+        let databases = directory.join("databases");
+        std::fs::create_dir(&databases).unwrap();
+        let listed = sfp(trusted);
+        for (name, contents) in [
+            ("types.ftm", FILE_TYPES),
+            ("local.ndb", NOT_PLACED_FROM_THE_END),
+            ("local.ldb", LOGICAL),
+            ("local.sfp", &listed),
+        ]
+        .into_iter()
+        .chain(added)
+        {
+            write_file(&databases.join(name), contents.as_bytes()).unwrap();
+        }
+        let compiled = compile(&databases, &directory, "loose").unwrap();
+        let input = directory.join("input");
+        write_file(&input, TEXT).unwrap();
+        let every_match = [settings, &["--matching.every-match=true"]].concat();
+        let context = format!(
+            "{REQUIREMENT}: {} trusted, {added:?}, {settings:?}",
+            String::from_utf8_lossy(trusted)
+        );
+
+        let scanned = native_scan(&compiled.image, &every_match, &input).unwrap();
+        let first = native_scan(&compiled.image, settings, &input).unwrap();
+
+        assert_eq!(names_found(&scanned), unofficial(reported), "{context}");
+        let verdict = if reported.is_empty() {
+            "clean"
+        } else {
+            "detected"
+        };
+        assert_eq!(scanned["verdict"], verdict, "{context}");
+        assert_eq!(first["verdict"], verdict, "{context}");
+    }
 }
