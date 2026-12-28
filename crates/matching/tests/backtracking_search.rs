@@ -1105,6 +1105,73 @@ fn any_or_a_line_break() -> ExpressionTree {
     ExpressionTree::LineBreakOr(ByteSet::of(0..=u8::MAX))
 }
 
+fn neither_bracket() -> ExpressionTree {
+    ExpressionTree::Byte(ByteSet::of(
+        (0..=u8::MAX).filter(|byte| !matches!(byte, b'(' | b')')),
+    ))
+}
+
+fn brackets_that_match(item: ExpressionTree) -> ExpressionTree {
+    concat(vec![
+        capture(1, concat(vec![bytes(b"("), item, bytes(b")")])),
+        bytes(b"x"),
+    ])
+}
+
+#[test]
+fn a_possessive_group_keeps_no_way_through_its_finished_turns() {
+    let within = alternation(vec![
+        repeat(neither_bracket(), 1, None, Greed::Possessive),
+        call(1),
+    ]);
+    let subject = [b"(".as_slice(), &b"(ab)c".repeat(5_000), b")x"].concat();
+    for min in [0, 1] {
+        let balanced = brackets_that_match(repeat(within.clone(), min, None, Greed::Possessive));
+        assert_eq!(found(&balanced, &subject), Some((0, 25_003)), "{min}");
+        assert_eq!(found(&balanced, &subject[..25_002]), None, "{min}");
+    }
+    let turns = alternation(vec![bytes(b"ab"), capture(1, bytes(b"c"))]);
+    let loops = concat(vec![
+        repeat(turns, 0, None, Greed::Possessive),
+        reference(1),
+        bytes(b"x"),
+    ]);
+    let subject = [b"abc".repeat(1_500).as_slice(), b"cx"].concat();
+    assert_eq!(found(&loops, &subject), None);
+    let subject = [b"abc".repeat(1_500).as_slice(), b"abx"].concat();
+    assert_eq!(found(&loops, &subject), None);
+}
+
+#[test]
+fn a_possessive_group_ends_with_a_turn_that_matches_nothing_and_gives_nothing_back() {
+    let turn = || alternation(vec![bytes(b"a"), ExpressionTree::Empty]);
+    for min in [0, 1, 2, 5] {
+        let loops = concat(vec![
+            repeat(capture(1, turn()), min, None, Greed::Possessive),
+            reference(1),
+            bytes(b"b"),
+        ]);
+        assert_eq!(found(&loops, b"aaab"), Some((0, 4)), "{min}");
+        let nothing_left = concat(vec![
+            repeat(capture(1, bytes(b"a")), min, None, Greed::Possessive),
+            bytes(b"a"),
+        ]);
+        assert_eq!(found(&nothing_left, b"aaaaaaa"), None, "{min}");
+    }
+    let captured_last = concat(vec![
+        repeat(
+            alternation(vec![capture(1, bytes(b"a")), bytes(b"b")]),
+            1,
+            None,
+            Greed::Possessive,
+        ),
+        reference(1),
+    ]);
+    assert_eq!(found(&captured_last, b"abbcab"), None);
+    let twice = alternation(vec![captured_last, bytes(b"ab-")]);
+    assert_eq!(found(&twice, b"abab-"), Some((2, 5)));
+}
+
 #[test]
 fn a_run_of_line_breaks_gives_back_a_carriage_return_and_its_newline_together() {
     let run = |item: ExpressionTree, min, max, greed, next: &[u8]| {

@@ -43,9 +43,14 @@ const OP_JUMP_UNLESS_IN_A_CALL: u8 = 21;
 const OP_CONDITION: u8 = 22;
 const OP_JUMP_IF_CAPTURED_EMPTY: u8 = 23;
 const OP_LINE_BREAK_OR: u8 = 24;
+const OP_TURN: u8 = 25;
 const OP_REPEAT_LINE_BREAK: u8 = 26;
 
 const LOOK_NEGATED: u8 = 1;
+const BRANCH_COUNTED_BY_ITSELF: u8 = 0;
+const BRANCH_COUNTED_WITH_THE_CALL: u8 = 1;
+const TURN_THAT_MUST_MATCH: u8 = 1;
+const TURN_COUNTED_BY_ITS_BRANCHES: u8 = 2;
 const FOLDS_ASCII_LETTERS: u8 = 1;
 const FOLDS_LATIN_ONE_LETTERS: u8 = 2;
 const GREED_GREEDY: u8 = 1;
@@ -110,35 +115,94 @@ pub struct RepeatedByte {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instruction {
     Match,
-    Byte { set: u32 },
-    LineBreakOr { set: u32 },
-    Split { first: u32, second: u32 },
-    Jump { to: u32 },
-    Save { slot: u32 },
+    Byte {
+        set: u32,
+    },
+    LineBreakOr {
+        set: u32,
+    },
+    Split {
+        first: u32,
+        second: u32,
+        counted_with_the_call: bool,
+    },
+    Jump {
+        to: u32,
+    },
+    Save {
+        slot: u32,
+    },
     Assert(Assertion),
-    Backreference { group: u32, folding: CaseFolding },
+    Backreference {
+        group: u32,
+        folding: CaseFolding,
+    },
     RepeatByte(RepeatedByte),
     RepeatLineBreak(RepeatedByte),
-    Mark { register: u32 },
-    CheckProgress { register: u32, loop_head: u32 },
-    StepBack { shortest: u32, longest: u32 },
-    CaptureFrom { group: u32, register: u32 },
-    JumpUnlessCaptured { group: u32, to: u32 },
-    JumpIfCapturedEmpty { group: u32, to: u32 },
+    Mark {
+        register: u32,
+    },
+    CheckProgress {
+        register: u32,
+        loop_head: u32,
+    },
+    StepBack {
+        shortest: u32,
+        longest: u32,
+    },
+    CaptureFrom {
+        group: u32,
+        register: u32,
+    },
+    JumpUnlessCaptured {
+        group: u32,
+        to: u32,
+    },
+    JumpIfCapturedEmpty {
+        group: u32,
+        to: u32,
+    },
     Frame(FrameInstruction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameInstruction {
-    Look { negated: bool, continuation: u32 },
+    Look {
+        negated: bool,
+        continuation: u32,
+    },
     EndsWhereItLooksFrom,
-    Atomic { continuation: u32 },
-    Call { body: u32, group: u32 },
-    Keep { first_slot: u32, count: u32 },
-    EndOfTheCalled { group: u32 },
-    JumpUnlessCalled { group: u32, to: u32 },
-    JumpUnlessInACall { to: u32 },
-    Condition { matched: u32, failed: u32 },
+    Atomic {
+        continuation: u32,
+    },
+    Call {
+        body: u32,
+        group: u32,
+    },
+    Keep {
+        first_slot: u32,
+        count: u32,
+    },
+    EndOfTheCalled {
+        group: u32,
+    },
+    JumpUnlessCalled {
+        group: u32,
+        to: u32,
+    },
+    JumpUnlessInACall {
+        to: u32,
+    },
+    Condition {
+        matched: u32,
+        failed: u32,
+    },
+    Turn {
+        must_match: bool,
+        counted_by_its_branches: bool,
+        another: u32,
+        past_the_last: u32,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -422,7 +486,11 @@ impl<'t> Compiler<'t> {
         }
     }
 
-    fn before(&mut self, item: &'t ExpressionTree, behind: Behind) -> Behind {
+    fn before(
+        &mut self,
+        item: &'t ExpressionTree,
+        behind: Behind,
+    ) -> Behind {
         Behind {
             what_follows: behind.what_follows.behind(item),
             written: self.written.before(item, behind.written),
@@ -463,7 +531,16 @@ impl<'t> Compiler<'t> {
                 what_follows: WhatFollows::anything(),
                 written,
             };
-            self.tree(item, follows)?;
+            match item {
+                ExpressionTree::Alternation(branches) => {
+                    self.alternatives(
+                        branches,
+                        BRANCH_COUNTED_WITH_THE_CALL,
+                        |compiler, branch| compiler.tree(branch, follows),
+                    )?;
+                }
+                item => self.tree(item, follows)?,
+            }
             self.emit(OP_END_OF_THE_CALLED, 0, group, 0)?;
             self.called_groups.insert(
                 group,
@@ -746,7 +823,7 @@ impl<'t> Compiler<'t> {
         let all_fixed = lengths
             .iter()
             .all(|lengths| lengths.longest == Some(lengths.shortest));
-        self.alternatives(branches, |compiler, branch| {
+        self.alternatives(branches, BRANCH_COUNTED_BY_ITSELF, |compiler, branch| {
             let longest = compiler
                 .survey
                 .lengths(branch)
@@ -783,12 +860,15 @@ impl<'t> Compiler<'t> {
         branches: &'t [ExpressionTree],
         follows: Behind,
     ) -> Result<(), BacktrackingNotCompiled> {
-        self.alternatives(branches, |compiler, branch| compiler.tree(branch, follows))
+        self.alternatives(branches, BRANCH_COUNTED_BY_ITSELF, |compiler, branch| {
+            compiler.tree(branch, follows)
+        })
     }
 
     fn alternatives(
         &mut self,
         branches: &'t [ExpressionTree],
+        flag: u8,
         mut compile: impl FnMut(&mut Self, &'t ExpressionTree) -> Result<(), BacktrackingNotCompiled>,
     ) -> Result<(), BacktrackingNotCompiled> {
         let Some((last, rest)) = branches.split_last() else {
@@ -796,7 +876,7 @@ impl<'t> Compiler<'t> {
         };
         let mut jumps_to_end = Vec::new();
         for branch in rest {
-            let split = self.emit(OP_SPLIT, 0, 0, 0)?;
+            let split = self.emit(OP_SPLIT, flag, 0, 0)?;
             let first = self.here()?;
             compile(self, branch)?;
             jumps_to_end.push(self.emit(OP_JUMP, 0, 0, 0)?);
@@ -872,10 +952,88 @@ impl<'t> Compiler<'t> {
         if greed != Greed::Possessive {
             return self.copies(repetition, greed == Greed::Greedy, follows);
         }
+        if repetition.max.is_none() && repetition.min <= 1 {
+            let ends = self
+                .written
+                .around_copies(repetition, follows.written)
+                .behind_one_that_must_match(0);
+            return self.turns(&repetition.item, repetition.min > 0, ends);
+        }
+        if repetition.max.is_none() && matches!(repetition.item, ExpressionTree::Call { .. }) {
+            for _ in 0..repetition.min {
+                self.tree(&repetition.item, Behind::unknown())?;
+            }
+            return self.turns(
+                &repetition.item,
+                false,
+                WrittenBehind::NOTHING_TO_COMPARE_WITH,
+            );
+        }
         let atomic = self.emit(OP_ATOMIC, 0, 0, 0)?;
-        self.copies(repetition, true, Behind::end_of_an_atomic_group())?;
+        let within = Behind::end_of_an_atomic_group();
+        if repetition.max.is_none() {
+            let ends = self.written.around_copies(repetition, within.written);
+            let matched = within
+                .what_follows
+                .around_copies(&repetition.item, true)
+                .an_earlier_copy_that_must_match;
+            for still_to_match in (1..repetition.min).rev() {
+                self.tree(
+                    &repetition.item,
+                    Behind {
+                        what_follows: matched,
+                        written: ends.behind_one_that_must_match(still_to_match),
+                    },
+                )?;
+            }
+            self.turns(&repetition.item, true, ends.behind_one_that_must_match(0))?;
+        } else {
+            self.copies(repetition, true, within)?;
+        }
         self.emit(OP_MATCH, 0, 0, 0)?;
         self.end_at_here(&[atomic])
+    }
+
+    fn turns(
+        &mut self,
+        item: &'t ExpressionTree,
+        one_must_match: bool,
+        written: WrittenBehind,
+    ) -> Result<(), BacktrackingNotCompiled> {
+        let within = match item.as_written_within() {
+            ExpressionTree::Capture { item, .. } => item,
+            item => item,
+        };
+        let counted = if matches!(within, ExpressionTree::Alternation(_)) {
+            TURN_COUNTED_BY_ITS_BRANCHES
+        } else {
+            0
+        };
+        let first = if one_must_match {
+            let first = self.emit(OP_TURN, TURN_THAT_MUST_MATCH | counted, 0, 0)?;
+            let past_the_next = self.emit(OP_JUMP, 0, 0, 0)?;
+            Some((first, past_the_next))
+        } else {
+            None
+        };
+        let another = self.emit(OP_TURN, counted, 0, 0)?;
+        if let Some((_, past_the_next)) = first {
+            self.end_at_here(&[past_the_next])?;
+        }
+        self.tree(
+            item,
+            Behind {
+                what_follows: WhatFollows::SureToMatch,
+                written,
+            },
+        )?;
+        self.emit(OP_MATCH, 0, 0, 0)?;
+        let past_the_last = self.here()?;
+        self.patch(another, Some(another), Some(past_the_last));
+        if let Some((first, _)) = first {
+            self.patch(first, Some(another), Some(past_the_last));
+        }
+        Ok(())
     }
 
     fn copies(
@@ -1181,6 +1339,7 @@ impl<'m> BacktrackingProgram<'m> {
             OP_SPLIT => Instruction::Split {
                 first: a,
                 second: b,
+                counted_with_the_call: entry.flag & BRANCH_COUNTED_WITH_THE_CALL != 0,
             },
             OP_JUMP => Instruction::Jump { to: a },
             OP_SAVE => Instruction::Save { slot: a },
@@ -1256,6 +1415,12 @@ const fn frame_instruction_of(entry: &InstructionEntry) -> Option<FrameInstructi
         OP_CONDITION => FrameInstruction::Condition {
             matched: a,
             failed: b,
+        },
+        OP_TURN => FrameInstruction::Turn {
+            must_match: entry.flag & TURN_THAT_MUST_MATCH != 0,
+            counted_by_its_branches: entry.flag & TURN_COUNTED_BY_ITS_BRANCHES != 0,
+            another: a,
+            past_the_last: b,
         },
         OP_ATOMIC => FrameInstruction::Atomic { continuation: a },
         _ => return None,

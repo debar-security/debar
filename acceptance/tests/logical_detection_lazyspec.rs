@@ -667,6 +667,7 @@ const CALLS_OF_GROUPS: &[Form] = &[
     (r"q(\((?:[^()]|(?1))*\))z", "", b"q(a(b)())z", b"q(a(b)z"),
     (r"q(?:(?R)|a)z", "", b"qqazz", b"qqz"),
     (r"q((a)|b)(?1)\2z", "", b"qabaz", b"qbaaz"),
+    (r"q(?1){2,}+y(|b)", "", b"qby", b"qbb"),
     (
         r"a(?R)?b+",
         "",

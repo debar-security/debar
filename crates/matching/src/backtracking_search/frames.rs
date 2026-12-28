@@ -1,8 +1,8 @@
 use debar_image::{BacktrackingProgramMalformed, FrameInstruction};
 
 use super::{
-    BacktrackingBound, Entry, Flow, Halt, Machine, SLOTS_IN_AN_ENTRY, START_SLOT, SubjectBytes,
-    UNSET, reached,
+    BacktrackingBound, ENTRIES_BEFORE_REPEATED_RESTORES_ARE_DROPPED, Entry, Flow, Halt, Machine,
+    SLOTS_IN_AN_ENTRY, START_SLOT, SubjectBytes, UNSET, reached,
 };
 use crate::work_meter::{PARTS_OF_A_UNIT, WorkMeter};
 
@@ -20,6 +20,8 @@ pub(super) enum FrameKind {
     NegatedLook,
     Condition,
     Call,
+    Turn,
+    TurnThatMustMatch,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -80,6 +82,23 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             FrameInstruction::JumpUnlessInACall { to } => {
                 let in_a_call = self.group_called()? != NO_GROUP;
                 Flow::Next(if in_a_call { next } else { to }, at)
+            }
+            FrameInstruction::Turn {
+                must_match,
+                counted_by_its_branches,
+                another,
+                past_the_last,
+            } => {
+                if !counted_by_its_branches {
+                    self.step(work)?;
+                }
+                let kind = if must_match {
+                    FrameKind::TurnThatMustMatch
+                } else {
+                    FrameKind::Turn
+                };
+                self.enter(work, kind, (another, past_the_last), at)?;
+                Flow::Next(next, at)
             }
             FrameInstruction::Condition { matched, failed } => {
                 self.enter(work, FrameKind::Condition, (matched, failed), at)?;
@@ -235,6 +254,19 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                 self.keep_what_it_captured(work, kind, place)?;
                 Flow::Next(frame.continuation, frame.entered_at)
             }
+            FrameKind::Turn | FrameKind::TurnThatMustMatch => {
+                self.keep_what_it_captured(work, kind, place)?;
+                self.drop_repeated_restores(work)?;
+                let matched_nothing = at == frame.entered_at;
+                Flow::Next(
+                    if matched_nothing {
+                        frame.otherwise
+                    } else {
+                        frame.continuation
+                    },
+                    at,
+                )
+            }
             FrameKind::NegatedLook => {
                 self.undo_what_it_captured(work, place)?;
                 Flow::Fail
@@ -289,6 +321,46 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         }
         self.stack.truncate(kept);
         Ok(())
+    }
+
+    fn drop_repeated_restores(&mut self, work: &WorkMeter) -> Result<(), Halt> {
+        if self.stack.len() < self.drop_repeated_restores_at {
+            return Ok(());
+        }
+        let restores = self
+            .stack
+            .iter()
+            .rev()
+            .take_while(|entry| matches!(entry, Entry::Restore { .. }))
+            .count();
+        Self::charge_entries(work, restores, PARTS_FOR_AN_ENTRY_LOOKED_AT)?;
+        self.make_room_to_note_the_slots_restored(work)?;
+        self.cuts = self.cuts.saturating_add(1);
+        let first = self.stack.len().saturating_sub(restores);
+        let mut kept = first;
+        for place in first..self.stack.len() {
+            if let Some(entry @ Entry::Restore { slot, .. }) = self.stack.get(place).copied()
+                && let Some(kept_for) = self.restores_kept_for.get_mut(slot)
+                && *kept_for != self.cuts
+            {
+                *kept_for = self.cuts;
+                if let Some(room) = self.stack.get_mut(kept) {
+                    *room = entry;
+                }
+                kept = kept.saturating_add(1);
+            }
+        }
+        self.stack.truncate(kept);
+        self.wait_to_drop_repeated_restores(kept);
+        Ok(())
+    }
+
+    pub(super) fn wait_to_drop_repeated_restores(&mut self, held: usize) {
+        self.drop_repeated_restores_at = held
+            .saturating_mul(2)
+            .max(ENTRIES_BEFORE_REPEATED_RESTORES_ARE_DROPPED)
+            .min(self.most_stack_entries.div_euclid(2))
+            .max(held.saturating_add(held.div_euclid(2)));
     }
 
     fn make_room_to_note_the_slots_restored(&mut self, work: &WorkMeter) -> Result<(), Halt> {

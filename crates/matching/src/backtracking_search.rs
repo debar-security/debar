@@ -64,6 +64,7 @@ const UNITS_PAST_THE_BOUNDS_FOR_A_BYTE: u64 = 32;
 const UNITS_PAST_THE_BOUNDS_FOR_AN_OBJECT: u64 = 16_384;
 const NEWLINE: u8 = b'\n';
 const CARRIAGE_RETURN: u8 = b'\r';
+const ENTRIES_BEFORE_REPEATED_RESTORES_ARE_DROPPED: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BacktrackingSearch {
@@ -169,6 +170,10 @@ enum Entry {
         pc: u32,
         at: usize,
     },
+    AnotherBranch {
+        pc: u32,
+        at: usize,
+    },
     Greedy {
         pc: u32,
         lowest: usize,
@@ -256,6 +261,7 @@ pub(crate) struct Machine<'p, 'm, 's, S> {
     frame: u32,
     restores_kept_for: Vec<u64>,
     cuts: u64,
+    drop_repeated_restores_at: usize,
 }
 
 enum Backtrack {
@@ -319,6 +325,7 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
             frame: NO_FRAME,
             restores_kept_for: Vec::new(),
             cuts: 0,
+            drop_repeated_restores_at: 0,
         })
     }
 
@@ -434,6 +441,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         self.steps_spared = 0;
         self.choices_spared = 0;
         self.fuel = 0;
+        self.wait_to_drop_repeated_restores(0);
         Ok(())
     }
 
@@ -607,6 +615,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                 self.choices = self.choices.saturating_sub(1);
             }
             Entry::Entered(..)
+            | Entry::AnotherBranch { .. }
             | Entry::Kept { .. }
             | Entry::Left { .. }
             | Entry::Restore { .. } => {}
@@ -965,8 +974,16 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     None => Flow::Fail,
                 }
             }
-            BacktrackingInstruction::Split { first, second } => {
-                self.push_choice(work, Entry::Resume { pc: second, at })?;
+            BacktrackingInstruction::Split {
+                first,
+                second,
+                counted_with_the_call,
+            } => {
+                if counted_with_the_call {
+                    self.push_within_the_stack_bound(Entry::AnotherBranch { pc: second, at })?;
+                } else {
+                    self.push_choice(work, Entry::Resume { pc: second, at })?;
+                }
                 Flow::Next(first, at)
             }
             BacktrackingInstruction::Jump { to } => Flow::Next(to, at),
@@ -1171,9 +1188,9 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                 Entry::Entered(kind, frame) => {
                     self.frame = frame.outer;
                     match kind {
-                        FrameKind::Atomic | FrameKind::Look => {}
+                        FrameKind::Atomic | FrameKind::Look | FrameKind::TurnThatMustMatch => {}
                         FrameKind::Call => self.choices = self.choices.saturating_sub(1),
-                        FrameKind::NegatedLook | FrameKind::Condition => {
+                        FrameKind::Turn | FrameKind::NegatedLook | FrameKind::Condition => {
                             return Ok(Backtrack::Resume(frame.otherwise, frame.entered_at));
                         }
                     }
@@ -1185,6 +1202,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     self.steps_spared = self.steps_spared.saturating_add(steps);
                     self.give_up_if_written_so(work)?;
                 }
+                Entry::AnotherBranch { pc, at } => return Ok(Backtrack::Resume(pc, at)),
                 Entry::Resume { pc, at } => {
                     self.choices = self.choices.saturating_sub(1);
                     return Ok(Backtrack::Resume(pc, at));

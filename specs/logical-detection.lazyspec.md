@@ -92,7 +92,7 @@ What a scan reports for a file whose content a logical signature describes.
 
 - `(?1)`, `(?+1)`, `(?-1)`, `(?&name)`, `(?P>name)`, `\g<1>`, `\g'1'` and `\g<name>` match whatever the group could match there, not the text it captured as a backreference does. `(?R)` and `(?0)` match the whole expression again.
 - A call may stand inside the group it calls. Another way through what a call matched is tried when what follows it fails.
-- A greedy repeat of one byte at the very end of the expression gives nothing back, in a call of the whole expression too, so `a(?R)?b+` matches 18 `a` with 18 `b` behind them.
+- A greedy repeat of one byte at the very end of the expression gives nothing back, in a call of the whole expression too, so `a(?R)?b+` matches 18 `a` with 18 `b` behind them. A possessive repeat of a group keeps none of the other ways through its finished turns.
 - What groups capture during a call is forgotten when it ends.
 - A group that calls itself before it has matched a byte ends the search as one that holds too many choices open does: the signature does not match, and `regular-expression-choices` is named among the limits reached.
 
