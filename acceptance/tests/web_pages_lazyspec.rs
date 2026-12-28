@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 
+use acceptance::encoded_script::encoded_script;
 use acceptance::hostile_pages::{HOSTILE_PAGES, ordinary_code_among_packed_functions};
 use acceptance::seven_zip_archive::{Archive, Entry, Folder, Method, seven_zip_archive};
 use acceptance::zip_archive::{Member, zip_archive};
@@ -948,6 +949,71 @@ function Add(Value) { Total = Total + Value; }\n\
     let mut found = sorted_detections(&scanned);
     found.dedup();
     assert_eq!(found, unofficial(&["Test.Scripts"]), "{REQUIREMENT}");
+}
+
+#[test]
+fn a_pages_encoded_scripts_are_decoded_in_its_views() {
+    const REQUIREMENT: &str = "A Page's Encoded Scripts Are Decoded In Its Views";
+    let first = b"shell.run(\"first\");".as_slice();
+    let second = b"shell.run(\"second\");".as_slice();
+    let long = [b"x=1;".repeat(3_000).as_slice(), first].concat();
+    let (directory, compiled) = pattern_databases(
+        "web-pages-encoded-scripts",
+        TYPED_FROM_FIRST_BYTES,
+        &[
+            signature("Test.First", 3, "*", first),
+            signature("Test.Second", 3, "*", second),
+            signature("Test.FirstAsText", 7, "*", first),
+        ],
+    );
+    let found_in = |page: &[u8]| {
+        let mut found =
+            sorted_detections(&top_level(&directory, &compiled.image, EVERY_MATCH, page));
+        found.dedup();
+        found
+    };
+    let page = |tag: &[u8], script: &[u8]| [b"<html>", tag, script, b"</script></html>"].concat();
+    let [one, two] = [first, second].map(encoded_script);
+
+    for (tag, decoded) in [
+        (b"<script language=JScript.Encode>".as_slice(), true),
+        (b"<script language=\"vbscript.encode\">", true),
+        (b"<script language=jscript>", false),
+        (b"<script>", false),
+    ] {
+        for script in [&one, &encoded_script(&long)] {
+            let expected: &[&str] = if decoded {
+                &["Test.First", "Test.FirstAsText"]
+            } else {
+                &[]
+            };
+            assert_eq!(
+                found_in(&page(tag, script)),
+                unofficial(expected),
+                "{REQUIREMENT}: {}",
+                String::from_utf8_lossy(tag)
+            );
+        }
+    }
+
+    let filler = b"some words ".repeat(1_000);
+    let active_server_page = [
+        b"<html><%@ language=jscript.encode %><% ".as_slice(),
+        &one,
+        b" %>",
+        &filler,
+        b"<% ",
+        &two,
+        b" %></html>",
+    ]
+    .concat();
+    let found = found_in(&active_server_page);
+    for name in ["Test.First", "Test.Second"] {
+        assert!(
+            found.contains(&format!("{name}.UNOFFICIAL")),
+            "{REQUIREMENT}: {found:?}"
+        );
+    }
 }
 
 #[test]

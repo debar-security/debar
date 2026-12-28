@@ -234,6 +234,7 @@ pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};
 pub use egg::{EGG_ARCHIVES, EggArchives};
+pub use encoded_scripts::{ENCODED_SCRIPTS, EncodedScripts, first_encoded_script_in};
 pub use flash::{FLASH_FILES, FlashFiles};
 pub use formats::{
     BUILT_IN_MODULES, FORMATS, Format, KindShownByItsMarks, formats_marked_away_from_the_first_byte,

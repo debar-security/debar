@@ -1,6 +1,7 @@
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
 
 pub const LANGUAGE: &[u8] = b"language";
+pub const PAGE_DIRECTIVE: &[u8] = b"%@";
 const ENCODED_SCRIPT_LANGUAGES: [(&[u8], &[u8]); 2] = [
     (b"jscript.encode", b"javascript"),
     (b"vbscript.encode", b"vbscript"),
@@ -159,10 +160,21 @@ impl TagArguments {
         self.room.give_back();
     }
 
-    pub fn keep(&mut self, tag: &[u8], argument: Argument) {
-        if tag == b"script" {
-            self.keep_one_of_a_script(argument);
-        } else if ARGUMENTS_READ_AGAIN.contains(&argument.name.as_slice())
+    pub fn keep_for(&mut self, tag: &[u8], argument: Argument) {
+        match tag {
+            b"script" => self.keep_one_of_a_script(argument),
+            PAGE_DIRECTIVE => self.read_the_language_in(&argument),
+            _ => self.keep_one_read_again(argument),
+        }
+    }
+
+    pub fn keep_for_any_tag(&mut self, argument: Argument) {
+        self.keep_one_read_again(argument.clone());
+        self.keep_one_of_a_script(argument);
+    }
+
+    fn keep_one_read_again(&mut self, argument: Argument) {
+        if ARGUMENTS_READ_AGAIN.contains(&argument.name.as_slice())
             && self.read_again(&argument.name).is_none()
         {
             self.read_again_bytes = self.read_again_bytes.saturating_add(argument.bytes_held());
@@ -170,11 +182,15 @@ impl TagArguments {
         }
     }
 
-    fn keep_one_of_a_script(&mut self, mut argument: Argument) {
+    fn read_the_language_in(&mut self, argument: &Argument) {
         if self.language == LanguageOfAScript::NotRead && argument.name == LANGUAGE {
             self.language = decoded_language(&argument.value)
                 .map_or(LanguageOfAScript::Plain, LanguageOfAScript::Encoded);
         }
+    }
+
+    fn keep_one_of_a_script(&mut self, mut argument: Argument) {
+        self.read_the_language_in(&argument);
         if self.language == LanguageOfAScript::Plain {
             self.forget_those_of_a_script();
             return;
@@ -195,6 +211,10 @@ impl TagArguments {
 
     pub fn of_a_script(&self) -> &[Argument] {
         &self.of_a_script
+    }
+
+    pub const fn are_of_an_encoded_script(&self) -> bool {
+        matches!(self.language, LanguageOfAScript::Encoded(_))
     }
 
     pub fn language_an_encoded_script_is_in(&mut self) -> Option<&'static [u8]> {

@@ -15,6 +15,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 
 use acceptance::active_mime_file::active_mime_file;
+use acceptance::encoded_script::{Piece, encoded_script_of};
 use acceptance::native_scan::{NativeScan, native_scan};
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::zip_archive::{Member, zip_archive};
@@ -38,7 +39,8 @@ const QUIET: Marks = [
     b"FIFTHMARK",
 ];
 const FILE_TYPES: &str = "daily.ftm";
-const FORMATS_THAT_TELL_THEIR_END: [&str; 11] = [
+const FORMATS_THAT_TELL_THEIR_END: [&str; 12] = [
+    "encoded_scripts",
     "zip",
     "rar",
     "seven_zip",
@@ -51,9 +53,10 @@ const FORMATS_THAT_TELL_THEIR_END: [&str; 11] = [
     "ole2",
     "hangul",
 ];
-const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 19] = [
+const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 20] = [
     "autoit-ea06",
     "binhex",
+    "encoded_scripts",
     "hangul",
     "hangul-3",
     "help-file",
@@ -152,10 +155,25 @@ fn files_that_tell_their_end() -> Vec<(String, Vec<u8>)> {
         .filter(|format| FORMATS_THAT_TELL_THEIR_END.contains(&format.name))
         .flat_map(|format| (format.samples)(&QUIET))
         .map(|planted| (planted.name, planted.file));
-    let written = [("pdf", PDF.to_vec()), ("rtf", RTF.to_vec())]
-        .into_iter()
-        .chain(flash_files())
-        .map(|(name, file)| (name.to_owned(), file));
+    let of_two_byte_characters = encoded_script_of(&[
+        Piece::Encoded(b"MsgBox \""),
+        Piece::Kept {
+            bytes: b"\x93\xfa\x96\x7b",
+            counted: 2,
+        },
+        Piece::Encoded(b"\""),
+    ]);
+    let written = [
+        ("pdf", PDF.to_vec()),
+        ("rtf", RTF.to_vec()),
+        (
+            "encoded_scripts of two-byte characters",
+            of_two_byte_characters,
+        ),
+    ]
+    .into_iter()
+    .chain(flash_files())
+    .map(|(name, file)| (name.to_owned(), file));
     planted.chain(written).collect()
 }
 
@@ -304,6 +322,11 @@ fn an_installer_in_a_program_behind_an_end_is_named(bench: &Bench, requirement: 
         .collect();
     assert!(!installers.is_empty(), "{requirement}: installers");
     for (name, first) in files_that_tell_their_end() {
+        let where_the_search_starts_it: &[&str] = if name.starts_with("encoded_scripts") {
+            &["damaged-structure"]
+        } else {
+            &[]
+        };
         for between in [&b""[..], &[0; 700]] {
             let plain = bench.scan(&[&first[..], between, &program].concat(), &[]);
             let alone = samples::named_in_a_sample_alone(&name);
@@ -326,6 +349,7 @@ fn an_installer_in_a_program_behind_an_end_is_named(bench: &Bench, requirement: 
                         .iter()
                         .copied()
                         .chain(["nsis-installer"])
+                        .chain(where_the_search_starts_it.iter().copied())
                         .collect::<BTreeSet<_>>(),
                     "{requirement}: {} in a program behind {name}",
                     installer.name

@@ -2005,7 +2005,6 @@ const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_APM", "apple-partition-map"),
     ("CL_TYPE_MBR", "mbr-partition-table"),
     ("CL_TYPE_UUENCODED", "uuencoded-file"),
-    ("CL_TYPE_SCRENC", "encoded-script"),
     ("CL_TYPE_CRYPTFF", "cryptff-file"),
 ];
 
@@ -3464,7 +3463,6 @@ const LINES_LIKE_UUENCODING: &str =
 const SHORT_UUENCODED_EXAMPLE: &str = "begin 644 words.txt\n%=V]R9',`\n`\nend\n";
 const BASE64_LINES: &str = "begin-base64 644 words.txt\nZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3Jkcywg\n====\n";
 const BINHEX_LINES: &str = "(This file must be converted with BinHex 4.0)\n\n:#de39dPNEf`ZFfPd!&0*9#&6593K!*!%#aJ!N!3jU90*9#%!!`!!#aKb6'&e!I)\n";
-const ENCODED_SCRIPT: &str = "'**Start Encode**#@~^DgAAAA==\\ko$K6,JCJPAAA==^#~@\n";
 const WORKBOOK_ELEMENT: &str =
     "<ss:Workbook xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\"/>";
 
@@ -3505,11 +3503,6 @@ fn a_kind_is_named_in_each_form_programs_write_it(requirement: &str) -> Checked<
             "binhex-after-text",
             after_a_line(BINHEX_LINES),
             "binhex-file",
-        ),
-        (
-            "script-after-a-comment",
-            ENCODED_SCRIPT.into(),
-            "encoded-script",
         ),
         (
             "excel-any-prefix",
@@ -3590,11 +3583,6 @@ fn encoded_data_is_named_wherever_in_a_text_it_starts(requirement: &str) -> Chec
             "binhex-file",
         ),
         (
-            "script-far-into-a-text",
-            far_into_a_text(ENCODED_SCRIPT),
-            "encoded-script",
-        ),
-        (
             "uu-after-a-byte-order-mark",
             [b"\xef\xbb\xbf", UUENCODED_LINES.as_bytes()].concat(),
             "uuencoded-file",
@@ -3613,20 +3601,6 @@ fn encoded_data_is_named_wherever_in_a_text_it_starts(requirement: &str) -> Chec
             "uu-quoted",
             format!("You wrote:\n> {}", UUENCODED_LINES.replace('\n', "\n> ")).into_bytes(),
             "uuencoded-file",
-        ),
-        (
-            "script-in-a-text-like-utf-16",
-            [
-                b"' caf\xe9 \xa9 2014\n".as_slice(),
-                ENCODED_SCRIPT.as_bytes(),
-            ]
-            .concat(),
-            "encoded-script",
-        ),
-        (
-            "script-in-utf-16",
-            in_utf_16(ENCODED_SCRIPT),
-            "encoded-script",
         ),
         (
             "uu-far-into-an-sql-script",

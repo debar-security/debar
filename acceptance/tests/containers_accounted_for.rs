@@ -34,6 +34,7 @@ use samples::egg::{
     EGG_MAGIC_BYTES, a_plain_egg_of, a_solid_egg_of, planted_egg_archive,
     planted_solid_egg_archive, small_egg_archives,
 };
+use samples::encoded_scripts::planted_encoded_script;
 use samples::hangul::planted_hangul_document;
 use samples::hangul3_documents::planted_hangul_3_document;
 use samples::help_file::planted_help_file;
@@ -93,6 +94,7 @@ const FILE_TYPES: &str = "\
 0:0:303730373032:CPIO-CRC:CL_TYPE_ANY:CL_TYPE_CPIO_CRC
 1:EOF-512:6b6f6c79:DMG:CL_TYPE_ANY:CL_TYPE_DMG
 0:0:789f3e22:TNEF:CL_TYPE_ANY:CL_TYPE_TNEF
+0:0:23407e5e:SCRENC:CL_TYPE_ANY:CL_TYPE_SCRENC
 0:0:48575020446f63756d656e742046696c652056332e3030201a0102030405:HWP3:CL_TYPE_ANY:CL_TYPE_HWP3
 4:1024:482b0004:HFS+:CL_TYPE_PART_ANY:CL_TYPE_PART_HFSPLUS
 0:512:4546492050415254:GPT:CL_TYPE_ANY:CL_TYPE_GPT
@@ -387,6 +389,7 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
         planted_7z_archive(&MARKERS),
         planted_arj_archive(&MARKERS),
         planted_tnef_file(&MARKERS),
+        planted_encoded_script(&MARKERS),
         planted_iso_9660_image(&MARKERS),
         planted_udf_image(&MARKERS),
         planted_szdd_file(&MARKERS, "szdd", NO_LETTER),

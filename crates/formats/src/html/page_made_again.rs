@@ -260,7 +260,7 @@ mod tests {
     use crate::html::tag_arguments::ScriptTagMemory;
     use crate::html::view_work::UnpackingBound;
 
-    const PIECES_OF_PAGES: [&str; 41] = [
+    const PIECES_OF_PAGES: [&str; 46] = [
         "<html>",
         "<P class='C1' ID=\"two\" checked>",
         "</p>",
@@ -298,6 +298,11 @@ mod tests {
         "}",
         "<br/>",
         "<%@ page %>",
+        "<%@ LANGUAGE=\"VBScript.Encode\" %><%",
+        "<script language=vbscript.encode>\r\n",
+        "#@~^FAAAAA==\\ko$K6,JCbJ@#@&@!(@*WAQAAA==^#~@",
+        "#@~^",
+        "#@~^AAEAAA==",
         "\u{a1}C",
         " a=b",
         "&#",

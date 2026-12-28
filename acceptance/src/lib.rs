@@ -22,6 +22,7 @@ pub mod bzip2_files;
 pub mod cabinet;
 pub mod coded_streams;
 pub mod database_container;
+pub mod encoded_script;
 pub mod excel_workbook;
 pub mod hangul3_document;
 pub mod hangul_document;

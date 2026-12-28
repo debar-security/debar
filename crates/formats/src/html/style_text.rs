@@ -22,6 +22,10 @@ impl StyleText {
         }
     }
 
+    pub fn go_on_in_the_chunk(&mut self) {
+        self.spans.clear();
+    }
+
     pub const fn begin_at(&mut self, at: usize) {
         self.from = Some(at);
     }
@@ -46,10 +50,15 @@ impl StyleText {
         }
     }
 
-    pub fn end_a_chunk(&mut self, length: usize) {
-        if let Some(from) = self.from {
-            self.spans.push(from..length);
+    pub fn end_a_chunk(&mut self, length: usize) -> StyleEnd {
+        let Some(from) = self.from else {
+            return StyleEnd::Collected;
+        };
+        if length < from {
+            return StyleEnd::BeforeItsStart;
         }
+        self.spans.push(from..length);
+        StyleEnd::Collected
     }
 
     pub fn give_back_its_buffer(&mut self) {

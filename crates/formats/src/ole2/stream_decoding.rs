@@ -673,7 +673,8 @@ fn as_extra_content(Part { bytes, role }: Part<'_>) -> Part<'_> {
                 | PartRole::AnotherForm { read_as: kind } => Some(kind),
                 PartRole::NormalisedChild
                 | PartRole::OwnBytesOnlyBeyondTheReference
-                | PartRole::ChildAnotherPartOpensAs { .. } => None,
+                | PartRole::ChildAnotherPartOpensAs { .. }
+                | PartRole::PageOfAScriptHandedOnBesideIt => None,
             },
             found_by: FoundBy::DebarAlone,
         },

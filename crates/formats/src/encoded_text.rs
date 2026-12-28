@@ -1,6 +1,7 @@
 use debar_matching::SetupWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::encoded_scripts::mark::MARK as SCRIPT_START;
 use crate::object::Object;
 use crate::utf_16::{NOT_ASCII, ascii_of_one};
 
@@ -20,7 +21,6 @@ const BINHEX_NOTICE: &[u8] = b"(This file must be converted with BinHex";
 const BINHEX_ALPHABET: &[u8] = b"!\"#$%&'()*+,-012345689@ABCDEFGHIJKLMNPQRSTUVXYZ[`abcdefhijklmpqr";
 const BINHEX_CHARACTERS_SHOWN: usize = 48;
 const UUENCODED_LINE_START: &[u8] = b"begin";
-const SCRIPT_START: &[u8] = b"#@~^";
 const SCRIPT_LENGTH_CHARACTERS: usize = 6;
 const SCRIPT_LENGTH_ENDS: &[u8] = b"==";
 const DIGITS_OF_A_FILE_MODE: std::ops::RangeInclusive<u64> = 3..=7;
@@ -40,14 +40,14 @@ pub enum EncodedText {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Characters {
+pub enum Characters {
     OneByte,
     Utf16LittleEndian,
     Utf16BigEndian,
 }
 
 impl Characters {
-    const fn bytes_each(self) -> u64 {
+    pub const fn bytes_each(self) -> u64 {
         match self {
             Self::OneByte => 1,
             Self::Utf16LittleEndian | Self::Utf16BigEndian => BYTES_OF_A_UTF_16_UNIT,
@@ -92,12 +92,36 @@ impl<'o> EncodedDataInAText<'o> {
         Ok(shown)
     }
 
+    #[must_use]
+    pub const fn text(&self) -> &Object<'o> {
+        &self.text
+    }
+
     #[inline]
-    fn byte(&mut self, at: u64) -> Result<Option<u8>, InputError> {
+    pub fn byte(&mut self, at: u64) -> Result<Option<u8>, InputError> {
         match self.held_byte(at) {
             Some(byte) => Ok(Some(byte)),
             None => self.byte_read_from_the_text(at),
         }
+    }
+
+    pub fn next_of(&mut self, wanted: u8, from: u64) -> Result<Option<u64>, InputError> {
+        let mut at = from;
+        while self.byte(at)?.is_some() {
+            let within = usize::try_from(at.saturating_sub(self.held_from)).unwrap_or(usize::MAX);
+            let held = self.held.get(within..).unwrap_or_default();
+            if let Some(place) = memchr::memchr(wanted, held) {
+                return Ok(Some(at.saturating_add(as_offset(place))));
+            }
+            at = at.saturating_add(as_offset(held.len()));
+        }
+        Ok(None)
+    }
+
+    pub fn charge_reading(&self, characters: u64) -> Result<(), InputError> {
+        self.text
+            .work()
+            .charge_setup_within_the_budget(SetupWork::EncodedTextRead { characters })
     }
 
     #[inline]
@@ -151,6 +175,10 @@ impl<'o> EncodedDataInAText<'o> {
     }
 }
 
+fn as_offset(length: usize) -> u64 {
+    u64::try_from(length).unwrap_or(u64::MAX)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Encoding {
     Uuencoding,
@@ -202,10 +230,7 @@ impl Reading<'_, '_> {
     #[cold]
     fn charge(&mut self) -> Result<(), InputError> {
         let characters = std::mem::take(&mut self.uncharged);
-        self.text
-            .text
-            .work()
-            .charge_setup_within_the_budget(SetupWork::EncodedTextRead { characters })
+        self.text.charge_reading(characters)
     }
 
     #[inline]

@@ -93,7 +93,7 @@ pub fn ordinary_code_among_packed_functions(bytes: usize, functions: usize) -> S
     format!("<html>{}", script(&(code + &calls)))
 }
 
-pub const HOSTILE_PAGES: [HostilePage; 48] = [
+pub const HOSTILE_PAGES: [HostilePage; 50] = [
     HostilePage {
         name: "plain words",
         bytes: PAGE,
@@ -158,6 +158,29 @@ pub const HOSTILE_PAGES: [HostilePage; 48] = [
         name: "encoded script tags written again",
         bytes: PAGE,
         content: |bytes| filled(bytes, "<script language=jscript.encode a=b c=d e></script>"),
+    },
+    HostilePage {
+        name: "encoded scripts one after another",
+        bytes: PAGE,
+        content: |bytes| {
+            format!(
+                "<%@ language=jscript.encode %>{}",
+                filled(bytes, "#@~^BAAAAA==lx8pVAAAAA==^#~@ ")
+            )
+        },
+    },
+    HostilePage {
+        name: "arguments an encoded script cuts off",
+        bytes: PAGE,
+        content: |bytes| {
+            format!(
+                "<%@ language=jscript.encode %>{}",
+                filled(
+                    bytes,
+                    &format!("<x{} #@~^AAAAAA==AAAAAA==^#~@\n", " a=1".repeat(900))
+                )
+            )
+        },
     },
     HostilePage {
         name: "data URIs that hold no data",

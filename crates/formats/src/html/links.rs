@@ -88,7 +88,7 @@ pub fn links_in(
     while chunks.normalise_a_chunk(Reread::Yes)? {
         let events = chunks.link_events();
         let chunk = chunks.text_of_the_chunk();
-        collected.read(events, chunk);
+        collected.read(events, chunk, chunks.text_read_from());
         for view in View::ALL {
             chunks.output(view).let_go_of(Ready::Every);
         }
@@ -147,11 +147,11 @@ impl LinkCollector {
         }
     }
 
-    fn read(&mut self, events: Vec<LinkEvent>, chunk: &[u8]) {
+    fn read(&mut self, events: Vec<LinkEvent>, chunk: &[u8], from: usize) {
         if let Some(anchor) = &mut self.anchor
             && anchor.text_from.is_some()
         {
-            anchor.text_from = Some(0);
+            anchor.text_from = Some(from);
         }
         for event in events {
             match event {
@@ -386,6 +386,14 @@ mod tests {
         ] {
             assert_links(page, &[("x:a", shows)]);
         }
+    }
+
+    #[test]
+    fn an_anchor_left_open_before_an_encoded_script_is_read_shows_the_text_from_the_script_on() {
+        assert_links(
+            b"<html><%@ language=jscript.encode %>before #@~^EgAAAA==.!xcrb@!4@*r#p@#@&WQMAAA==^#~@ behind <a href=x:a>b",
+            &[("x:a", "bEgAAAA= run(\"A\");\r  behind "), ("x:a", "b")],
+        );
     }
 
     #[test]

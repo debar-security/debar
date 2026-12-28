@@ -17,9 +17,9 @@ use debar_formats::{
     TextsFoundToBePages, TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat,
     Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAVolumeIsSought,
     WhyNoFingerprint, bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
-    fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
-    links_in, office_document_in_xml, program_executable_facts, recognised_picture,
-    released_unfinished, run_program_charged, stands_unopened, unopened_format,
+    fingerprint_picture, first_encoded_script_in, formats_marked_away_from_the_first_byte,
+    holds_an_mbr_partition_table, links_in, office_document_in_xml, program_executable_facts,
+    recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -55,7 +55,7 @@ use crate::account_of_an_object::{
 };
 use crate::archives_ending_the_object::{
     EndingArchiveSearch, MarkLeftUnopened, MarksNamedIn, admitting_only_archives_ending,
-    admitting_only_kinds_acting_in, holds_encoded_data,
+    admitting_only_kinds_acting_in, holds_encoded_scripts,
 };
 use crate::behind_the_end::Recognised;
 use crate::byte_store::{KeptBytes, KeptBytesMeteredBy, KeptBytesSettings, WhenMemoryIsFull};
@@ -242,6 +242,7 @@ fn arrival_beyond_the_reference(role: PartRole) -> Option<(Arrival, Option<Objec
             ..
         }
         | PartRole::ChildAnotherPartOpensAs { .. }
+        | PartRole::PageOfAScriptHandedOnBesideIt
         | PartRole::ReadingOfOtherParts { .. }
         | PartRole::NormalisedChild
         | PartRole::View { .. }
@@ -1583,7 +1584,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.last_part_scanned = popped.and_then(|popped| {
             let search = (matches!(
                 popped.arrival,
-                Arrival::Part | Arrival::PartAnotherOpensAs(_)
+                Arrival::Part | Arrival::PartAnotherOpensAs(_) | Arrival::PageOfAScriptBesideIt
             ) && popped.own_bytes_pass == OwnBytesPass::Finished)
                 .then_some(popped.own_bytes_search)
                 .flatten()?;
@@ -2379,10 +2380,46 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.run_those_for(kind, modules.for_kind(kind, Stage::AfterOwnBytes))? == Flow::Abort {
             return Ok(Flow::Abort);
         }
+        if self.encoded_scripts_of_the_text_handed_on()? == Flow::Abort {
+            return Ok(Flow::Abort);
+        }
         match self.content {
             Content::Required => self.run_the_modules_its_marks_alone_ask_for(),
             Content::Extra => Ok(Flow::Continue),
         }
+    }
+
+    fn encoded_scripts_of_the_text_handed_on(&mut self) -> Result<Flow, ScanFailure> {
+        if self.layers.current_is_a_page_of_a_script_beside_it() {
+            return Ok(Flow::Continue);
+        }
+        let kind = ObjectKind::EncodedScriptInAText;
+        let marks_were_not_sought = self.current().own_bytes_pass
+            == OwnBytesPass::NotRunForThisKind
+            && holds_encoded_scripts(self.current_kind())
+            && self.modules.claim(kind);
+        let first_at = match self.current_mut().encoded_script_at.take() {
+            Some(at) => at,
+            None if marks_were_not_sought => match first_encoded_script_in(&self.current().bytes) {
+                Ok(Some(at)) => at,
+                Ok(None) => return Ok(Flow::Continue),
+                Err(InputError::WorkSpent) => return self.limit_reached(Limit::ScanTime),
+                Err(error) => return Err(error.into()),
+            },
+            None => return Ok(Flow::Continue),
+        };
+        if self.switch_leaving_unopened(kind)?.is_some() {
+            self.note_an_unopened_kind(kind)?;
+            return Ok(Flow::Continue);
+        }
+        self.current_mut()
+            .bytes
+            .note_the_mark_it_was_recognised_by(Some(first_at));
+        let flow = self.run_those_for(kind, self.modules.for_kind(kind, Stage::BeforeOwnBytes));
+        self.current_mut()
+            .bytes
+            .note_the_mark_it_was_recognised_by(None);
+        flow
     }
 
     fn raw_only_pass(&mut self) -> Result<Flow, ScanFailure> {
@@ -2708,6 +2745,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             PartRole::Child { .. }
                 | PartRole::OwnBytesOnlyBeyondTheReference
                 | PartRole::ChildAnotherPartOpensAs { .. }
+                | PartRole::PageOfAScriptHandedOnBesideIt
                 | PartRole::ReadingOfOtherParts { .. }
                 | PartRole::NormalisedChild
                 | PartRole::MatchedAlone { .. }
@@ -3123,6 +3161,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 PartRole::Child { .. }
                     | PartRole::OwnBytesOnlyBeyondTheReference
                     | PartRole::ChildAnotherPartOpensAs { .. }
+                    | PartRole::PageOfAScriptHandedOnBesideIt
                     | PartRole::ReadingOfOtherParts { .. }
                     | PartRole::NormalisedChild
                     | PartRole::MatchedAlone { .. }
@@ -3478,6 +3517,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let carried = match part.role {
             PartRole::Child { .. }
             | PartRole::ChildAnotherPartOpensAs { .. }
+            | PartRole::PageOfAScriptHandedOnBesideIt
             | PartRole::ReadingOfOtherParts { .. } => its_own_windows.as_slice(),
             PartRole::OwnBytesOnlyBeyondTheReference
             | PartRole::NormalisedChild
@@ -3547,7 +3587,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             _ => its_own_windows,
         };
         match part.role {
-            PartRole::Child { .. } | PartRole::ChildAnotherPartOpensAs { .. } => {
+            PartRole::Child { .. }
+            | PartRole::ChildAnotherPartOpensAs { .. }
+            | PartRole::PageOfAScriptHandedOnBesideIt => {
                 places.read_from = PlaceInAContainer::read_from(container, windows);
             }
             PartRole::ReadingOfOtherParts { .. } => {
@@ -3779,24 +3821,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         match part.role {
             PartRole::Child { kind, found_by } => self.found_child(
                 found_by,
-                FoundChild {
-                    arrival: Arrival::Part,
-                    kind,
-                    bytes,
-                    held,
-                    begins: places.begins,
-                },
+                FoundChild::of_a_part(Arrival::Part, kind, bytes, held, places.begins),
             ),
             PartRole::ReadingOfOtherParts { kind } => self.found_child(
                 FoundBy::TheReference,
-                FoundChild {
-                    arrival: Arrival::Part,
-                    kind,
-                    bytes,
-                    held,
-                    begins: places.begins,
-                },
+                FoundChild::of_a_part(Arrival::Part, kind, bytes, held, places.begins),
             ),
+            PartRole::PageOfAScriptHandedOnBesideIt => {
+                let arrival = Arrival::PageOfAScriptBesideIt;
+                self.found_child(
+                    FoundBy::TheReference,
+                    FoundChild::of_a_part(arrival, None, bytes, held, places.begins),
+                )
+            }
             PartRole::OwnBytesOnlyBeyondTheReference => self.found_child(
                 FoundBy::DebarAlone,
                 FoundChild {
@@ -3851,6 +3888,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             PartRole::Child { .. }
             | PartRole::OwnBytesOnlyBeyondTheReference
             | PartRole::ChildAnotherPartOpensAs { .. }
+            | PartRole::PageOfAScriptHandedOnBesideIt
             | PartRole::ReadingOfOtherParts { .. }
             | PartRole::NormalisedChild => {
                 if self.nested_in_a_certificate_table() {
@@ -6186,7 +6224,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             GroupSelection::ForKindRecognisingTypes(host_kind) => {
                 let kind = self.current_kind();
-                let text = holds_encoded_data(kind).then(|| {
+                let text = holds_encoded_scripts(kind).then(|| {
                     bytes
                         .clone()
                         .read_again_and_metered_by(self.work_beyond_the_reference())
@@ -6210,6 +6248,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         search: EndingArchiveSearch,
     ) -> Result<(), ScanFailure> {
         for MarkLeftUnopened { kind, at } in search.marks_left_unopened() {
+            if kind == ObjectKind::EncodedScriptInAText
+                && self.settings.object_steps != ObjectSteps::RawOnly
+                && self.modules.claim(kind)
+                && self.switch_leaving_unopened(kind)?.is_none()
+            {
+                self.current_mut().encoded_script_at = at;
+                continue;
+            }
             if let Some(unopened) = kind_left_unopened(kind) {
                 let cause = self.why_unopened(kind)?;
                 let left = unopened.left_unscanned(cause);

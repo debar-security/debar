@@ -59,6 +59,7 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use serde_json::{Value, json};
 
+use acceptance::encoded_script::encoded_script;
 use acceptance::onenote_file::{section_on_disk, section_saved_online};
 use acceptance::rtf_document::{embedding, hex, ole1_object, package};
 use acceptance::zip_archive::{Member, zip_archive};
@@ -275,6 +276,12 @@ fn documents() -> Vec<Switched> {
             line: "DOCUMENT:0x7bf",
             left: json!("compressed-flash-file"),
             files: vec![("swf", compressed_flash_file(&text()))],
+        },
+        Switched {
+            switch: "other-script-encoder",
+            line: "OTHER:0x7fbd",
+            left: json!("encoded-script"),
+            files: vec![("encoded script", encoded_script(&text()))],
         },
         Switched {
             switch: "mach-o-parsing",

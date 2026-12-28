@@ -51,6 +51,13 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - A `data:` URI starts after its scheme however the scheme is written, by references too.
 - A page's scripts hold each script up to the first byte after its end tag that is not whitespace.
 
+## A Page's Encoded Scripts Are Decoded In Its Views
+
+- In a `<script>` whose `language` is `jscript.encode` or `vbscript.encode`, in any case, the first encoded block is written decoded in the page without comments and in the scripts, as if its text stood there; its start, the length it states, its checksum and its end are left out.
+- A page with such a language in a `<%@ %>` tag has the first encoded block after that tag, and the first in each piece of 8,191 bytes from there on, written as it stands, with `//` for its `#@`, and then decoded, each with what follows it in its piece.
+- A block that goes on past the end of a piece is decoded on in the next.
+- A page in any other language is written as it stands.
+
 ## A Hash Of A Page's View Detects The Page
 
 - A hash signature listing the hash and size of the page without comments, or of the page without tags, is reported on the page.

@@ -6,6 +6,7 @@ pub mod binhex;
 pub mod cabinet;
 pub mod cpio;
 pub mod egg;
+pub mod encoded_scripts;
 pub mod hangul;
 pub mod hangul3_documents;
 pub mod help_file;
@@ -42,6 +43,7 @@ pub const FORMATS: &[&Format] = &[
     &cabinet::FORMAT,
     &cpio::FORMAT,
     &egg::FORMAT,
+    &encoded_scripts::FORMAT,
     &hangul::FORMAT,
     &hangul3_documents::FORMAT,
     &help_file::FORMAT,

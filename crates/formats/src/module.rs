@@ -417,6 +417,7 @@ pub enum PartRole {
     ChildAnotherPartOpensAs {
         format: ObjectKind,
     },
+    PageOfAScriptHandedOnBesideIt,
     ReadingOfOtherParts {
         kind: Option<ObjectKind>,
     },
