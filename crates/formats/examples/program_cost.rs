@@ -167,6 +167,11 @@ fn program_repeating(kind: &str) -> Result<SignatureProgram, String> {
             HostCall::Compute(Computation::CompareVersions),
             vec![b'7'; 60_000],
         ),
+        "version-short-numbers" => over_text(
+            memory,
+            HostCall::Compute(Computation::CompareVersions),
+            b"7.".repeat(30_000),
+        ),
         "number-text" => over_text(
             memory,
             HostCall::Compute(Computation::NumberATextStartsWith),

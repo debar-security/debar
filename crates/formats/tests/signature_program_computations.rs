@@ -838,6 +838,21 @@ fn a_computation_is_charged_the_same_whatever_its_numbers_and_a_walk_for_the_byt
 }
 
 #[test]
+fn comparing_versions_is_charged_four_units_for_every_two_numbers_beside_the_bytes_walked() {
+    let work_over = |text: &[u8]| {
+        let length = u32::try_from(text.len()).unwrap();
+        let each = [Given::Global(0), Given::Number(length)];
+        let versions = HostCall::Compute(Computation::CompareVersions);
+        work_of(text, &asked(versions, &[each, each].concat()))
+    };
+    let numbers = 3_000;
+    assert_eq!(
+        work_over(&b"7.".repeat(numbers)),
+        work_over(&b"..".repeat(numbers)) + 4 * u64::try_from(numbers).unwrap()
+    );
+}
+
+#[test]
 fn a_walk_over_bytes_stops_at_the_work_a_run_may_do() {
     let bytes = vec![b' '; 60_000];
     for call in [
