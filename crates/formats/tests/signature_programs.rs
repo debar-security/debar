@@ -895,6 +895,14 @@ const DEPTH: u64 = 9_000;
 const LOADS: u64 = 100_000;
 
 fn loading_beneath_thousands_of_live_frames_from(address: u64) -> ProgramRun {
+    let answering = I::Return {
+        width: Width::Word,
+        value: Operand::Frame(24),
+    };
+    loading_beneath_thousands_of_live_frames_then(answering, address)
+}
+
+fn loading_beneath_thousands_of_live_frames_then(ending: I, address: u64) -> ProgramRun {
     let (counter, condition, loop_index, scratch) = (0, 8, 16, 24);
     let (to_counter, one, depth, to_loaded, loads) = (32, 40, 48, 56, 64);
     let recursing = ProgramFunction {
@@ -940,10 +948,7 @@ fn loading_beneath_thousands_of_live_frames_from(address: u64) -> ProgramRun {
                 if_set: 7,
                 if_clear: 11,
             },
-            I::Return {
-                width: Width::Word,
-                value: Operand::Frame(scratch),
-            },
+            ending,
         ],
         arguments: Vec::new(),
     };
@@ -968,6 +973,20 @@ fn a_load_from_a_frame_beneath_thousands_of_live_ones_pays_for_the_search_that_f
         64 - live_frames.leading_zeros()
     );
     assert!(run.work >= LOADS * 7, "{} units", run.work);
+}
+
+#[test]
+fn a_run_that_ends_beneath_its_frames_pays_for_its_last_searches_among_them_too() {
+    let outermost_frame = rules().pointers.first_frame;
+    let ended_below = |region| {
+        let run = loading_beneath_thousands_of_live_frames_then(I::Abort, composed(region, 0));
+        assert_eq!(run.end, RunEnd::Fault(ProgramFault::Abort));
+        run
+    };
+    let of_a_frame = ended_below(outermost_frame);
+    let for_a_search = u64::from(of_a_frame.most_frames_visited_per_lookup / 4);
+    assert_eq!(for_a_search, 3);
+    assert_eq!(of_a_frame.work - ended_below(5).work, LOADS * for_a_search);
 }
 
 #[test]
