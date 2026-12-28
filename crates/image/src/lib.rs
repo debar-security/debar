@@ -82,7 +82,7 @@ pub use layout::SectionKind;
 pub use logical_expression::{DEEPEST_EXPRESSION, ExpressionNotCompiled, MOST_SUBSIGNATURES};
 pub use logical_group::{
     ConditionsRecord, LogicalGroup, LogicalGroupMalformed, LogicalSignatureId,
-    LogicalSignatureRecord, MatchingPass, SubsignatureRecord,
+    LogicalSignatureRecord, MatchingPass, SubsignatureRecord, words_of_places_told_apart,
 };
 pub use macro_subsignatures::{
     Chain, ChainId, MacroBodyId, MacroObserver, MacroSubsignatures, MacrosMalformed, MeetingRun,

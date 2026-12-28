@@ -63,7 +63,7 @@ The most bytes from a Windows executable found inside another file to that file'
 
 ## `limits.scan-size`
 
-The most bytes one scan covers, the file and every object extracted from it together; an object that does not fit what is left is skipped.
+The most bytes one scan covers, the file and every object extracted from it together; an object that does not fit what is left is skipped. Extra content (see `memory.extra-content`) counts against as much again of its own, never against this.
 
 | | |
 | --- | --- |

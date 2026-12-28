@@ -104,6 +104,8 @@ crate::listed_enum! {
 }
 
 impl ObjectKind {
+    pub const NAMED_BY_DATABASES: usize = Self::ALL.len() - [Self::WithoutAName].len();
+
     #[must_use]
     pub fn code(self) -> u16 {
         let position = Self::ALL.binary_search(&self).unwrap_or(0);

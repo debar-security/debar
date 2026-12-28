@@ -8,8 +8,9 @@ use debar_platform::filesystem::{
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::mapped_file::{ExpectedAccess, MappedFile, MappingError, MappingRules};
 use debar_scan::{
-    Completion, FinishedObject, LayerId, Limit, ObjectBytes, ObjectObserver, ScanFailure,
-    ScanReport, ScanSettings, UnprovedExtraContent, Verdict, scan_for_a_comparison_report,
+    Completion, FinishedObject, LayerId, Limit, ObjectBytes, ObjectObserver, OmittedContent,
+    ScanFailure, ScanReport, ScanSettings, UnprovedExtraContent, Verdict,
+    scan_for_a_comparison_report,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -215,6 +216,9 @@ impl ObjectObserver for ObjectRecords<'_> {
     }
 
     fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        if object.only_examined_before_trust {
+            return;
+        }
         let sha256 = match self.objects_directory {
             Some(directory) if is_reached(object) => {
                 write_object_named_by_sha256(object.bytes, directory)
@@ -335,7 +339,10 @@ fn report_lines(
 
 fn limits_reached(scanned: &ScanReport) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = Vec::new();
-    for reached in &scanned.limits {
+    let of_the_reference = scanned.limits.iter().filter(|reached| {
+        reached.limit != Limit::LargestScan || reached.omitted == OmittedContent::Required
+    });
+    for reached in of_the_reference {
         let name = limit_name(reached.limit);
         if !names.contains(&name) {
             names.push(name);
