@@ -11,6 +11,7 @@ const SIZE_OF_NO_OBJECT: u32 = 0;
 const BYTES_BEFORE_THE_NEXT_OBJECT_LEFT_OUT: u32 = 4;
 const EXTRACTED_OBJECT: u32 = 0;
 const OBJECT_LOOK_UP_WORK: u64 = 1;
+const SEARCH_BY_ID_WORK: u64 = 4;
 const OBJECT_AND_THE_NEXT_LOOK_UP_WORK: u64 = 2;
 const BUFFER_COPIED_INTO_WORK: u64 = 12;
 
@@ -65,9 +66,13 @@ fn set_flags(run: &Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
 
 fn find_object(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
     let id = integer(run, arguments, 0)?;
-    run.charge_work(OBJECT_LOOK_UP_WORK)?;
-    let found = hook_point(run)?.document.first_object_with_id(id);
-    Ok(found.unwrap_or(FAILED))
+    let document = hook_point(run)?.document;
+    run.charge_work(SEARCH_BY_ID_WORK.saturating_add(halvings_of(document.object_count())))?;
+    Ok(document.first_object_with_id(id).unwrap_or(FAILED))
+}
+
+fn halvings_of(objects: u32) -> u64 {
+    u64::from(u32::BITS.saturating_sub(objects.leading_zeros()))
 }
 
 fn object_id(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {

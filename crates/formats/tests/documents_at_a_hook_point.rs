@@ -665,31 +665,6 @@ fn a_program_asking_for_ever_is_stopped_by_the_bound_on_its_work() {
 }
 
 #[test]
-fn an_object_the_size_of_the_document_is_charged_as_the_bytes_it_holds() {
-    let least_for = |amount: u32| {
-        let mut pdf = Pdf::holding([(1, 0, 0)]);
-        pdf.bytes = vec![b'x'; 1 << 20];
-        pdf.document.length_from_its_header = 1 << 20;
-        let (run, _) = run_within(
-            &answering_the_last(&[(
-                HostCall::OnTheDocument(DocumentCall::ObjectBytes),
-                &[Number(0), Number(amount)],
-            )]),
-            &pdf.bytes,
-            Some(pdf.point(FOUND)),
-            &Bounds {
-                work: WORK,
-                buffers: &ProgramBuffersInMemory::bounded_by(None),
-            },
-        );
-        assert!(matches!(run.end, RunEnd::Finished { .. }));
-        run.work
-    };
-    let megabyte = 1u64 << 20;
-    assert!(least_for(1 << 20) - least_for(1) > megabyte / 123);
-}
-
-#[test]
 fn a_program_reading_what_it_wrote_finds_the_bytes_of_an_object_there() {
     let pdf = Pdf::of_four_objects();
     let calls: [(HostCall, &[Given]); 5] = [
@@ -742,17 +717,14 @@ fn a_run_at_a_point_of_a_document_is_charged_for_its_set_up() {
 }
 
 #[test]
-fn an_object_of_one_byte_is_charged_for_the_whole_page_it_fills() {
-    let work_for = |calls: usize| {
-        let mut pdf = Pdf::holding([(1, 0, 0)]);
-        pdf.document.length_from_its_header = 1;
-        pdf.bytes = vec![b'x'];
-        let call: (HostCall, &[Given]) = (
-            HostCall::OnTheDocument(DocumentCall::ObjectBytes),
-            &[Number(0), Number(1)],
-        );
+fn each_call_about_the_document_is_charged_for_what_it_reads_changes_and_copies() {
+    const INSTRUCTION: u64 = 1;
+    let work_for = |objects: u32, calls: &[(HostCall, &[Given])]| {
+        let mut pdf = Pdf::holding((0..objects).map(|number| (number, 0, 0)));
+        pdf.bytes = vec![b'x'; 1 << 20];
+        pdf.document.length_from_its_header = 1 << 20;
         let (run, _) = run_within(
-            &answering_the_last(&vec![call; calls]),
+            &answering_the_last(calls),
             &pdf.bytes,
             Some(pdf.point(FOUND)),
             &Bounds {
@@ -763,7 +735,48 @@ fn an_object_of_one_byte_is_charged_for_the_whole_page_it_fills() {
         assert!(matches!(run.end, RunEnd::Finished { .. }));
         run.work
     };
-    let page = 4_096u64;
-    let most_instructions_in_a_unit = 70;
-    assert!(work_for(2) - work_for(1) > page / most_instructions_in_a_unit);
+    let charged_beyond_its_arguments = |objects: u32, call: DocumentCall, given: &[Given]| {
+        let call = (HostCall::OnTheDocument(call), given);
+        let arguments = u64::try_from(given.len()).unwrap();
+        work_for(objects, &[call, call]) - work_for(objects, &[call]) - INSTRUCTION - arguments
+    };
+    for (call, given, work) in [
+        (DocumentCall::ObjectCount, &[][..], 0),
+        (DocumentCall::Flags, &[], 0),
+        (DocumentCall::Phase, &[], 0),
+        (DocumentCall::ExtractedObject, &[], 0),
+        (DocumentCall::ObjectId, &[Number(0)], 1),
+        (DocumentCall::ObjectFlags, &[Number(0)], 1),
+        (DocumentCall::ObjectStart, &[Number(0)], 1),
+        (DocumentCall::SetObjectFlags, &[Number(0), Number(1)], 1),
+        (DocumentCall::ObjectSize, &[Number(0)], 2),
+        (DocumentCall::ObjectBytes, &[Number(9), Number(1)], 2),
+    ] {
+        assert_eq!(
+            charged_beyond_its_arguments(1, call, given),
+            work,
+            "{call:?}"
+        );
+    }
+    for (objects, work) in [(1, 5), (2, 6), (1_000, 14), (65_536, 21)] {
+        for id in [0, MINUS_ONE] {
+            assert_eq!(
+                charged_beyond_its_arguments(objects, DocumentCall::FindObject, &[Number(id)]),
+                work,
+                "{objects} objects, id {id}"
+            );
+        }
+    }
+    for (bytes, work_of_pages, work_of_bytes) in [
+        (1u32, 228, 1),
+        (4_096, 228, 34),
+        (4_097, 456, 34),
+        (1 << 20, 58_255, 8_526),
+    ] {
+        assert_eq!(
+            charged_beyond_its_arguments(1, DocumentCall::ObjectBytes, &[Number(0), Number(bytes)]),
+            2 + 12 + work_of_pages + work_of_bytes,
+            "{bytes} bytes"
+        );
+    }
 }
