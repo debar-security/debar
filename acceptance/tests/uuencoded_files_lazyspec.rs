@@ -588,6 +588,60 @@ fn each_reading_of_base64_in_a_message_is_scanned(
     }
 }
 
+fn blocks_in_what_a_block_holds_are_scanned(
+    made: &(ScratchDirectory, CompiledImage),
+    innermost: &[u8],
+    requirement: &str,
+) {
+    let block = uuencoded("a", innermost);
+    for held in [
+        [&b"<html><body>\n"[..], &block, b"</body></html>\n"].concat(),
+        [
+            &b"words\n"[..],
+            &block,
+            b"words <html><body>x</body></html>\n",
+        ]
+        .concat(),
+        [&b"\0\x01\x02\x80\xff\n".repeat(3)[..], &block].concat(),
+    ] {
+        let text = [&b"words\n"[..], &uuencoded("a", &held)].concat();
+        let found = objects(&made.0, &made.1.image, &text, &[UNPROVED]);
+        assert!(
+            found
+                .iter()
+                .any(|object| object["sha256"] == sha256(innermost)),
+            "{requirement}: {found:#?}"
+        );
+    }
+    for attached in [
+        [&b"MZ\0\x01\n"[..], &block].concat(),
+        each_line_after("X", &block),
+        [b"\x01\x02\n", &block[..]].concat(),
+        [&b"BEGIN"[..], &block[5..]].concat(),
+        [
+            b"<html><body><pre>\n",
+            &block[..],
+            b"</pre></body></html>\n",
+        ]
+        .concat(),
+        [
+            &b"\0\x01\x02\x80\xff\n".repeat(3),
+            &b"BEGIN"[..],
+            &block[5..],
+        ]
+        .concat(),
+    ] {
+        let message = a_message_known_by_its_header(&attached);
+        let found = objects(&made.0, &made.1.image, &message, &[UNPROVED]);
+        assert!(
+            found
+                .iter()
+                .any(|object| object["sha256"] == sha256(innermost)),
+            "{requirement}: {found:#?}"
+        );
+    }
+}
+
 #[test]
 fn a_block_in_a_mail_messages_text_is_scanned_once() {
     const REQUIREMENT: &str = "A Block In A Mail Message's Text Is Scanned Once";
@@ -655,53 +709,7 @@ fn a_block_in_a_mail_messages_text_is_scanned_once() {
         );
     }
     each_reading_of_base64_in_a_message_is_scanned(&made, REQUIREMENT);
-    let block = uuencoded("a", &innermost);
-    for held in [
-        [&b"<html><body>\n"[..], &block, b"</body></html>\n"].concat(),
-        [
-            &b"words\n"[..],
-            &block,
-            b"words <html><body>x</body></html>\n",
-        ]
-        .concat(),
-        [&b"\0\x01\x02\x80\xff\n".repeat(3)[..], &block].concat(),
-    ] {
-        let text = [&b"words\n"[..], &uuencoded("a", &held)].concat();
-        let found = objects(&made.0, &made.1.image, &text, &[UNPROVED]);
-        assert!(
-            found
-                .iter()
-                .any(|object| object["sha256"] == sha256(&innermost)),
-            "{REQUIREMENT}: {found:#?}"
-        );
-    }
-    for attached in [
-        [&b"MZ\0\x01\n"[..], &block].concat(),
-        each_line_after("X", &block),
-        [b"\x01\x02\n", &block[..]].concat(),
-        [&b"BEGIN"[..], &block[5..]].concat(),
-        [
-            b"<html><body><pre>\n",
-            &block[..],
-            b"</pre></body></html>\n",
-        ]
-        .concat(),
-        [
-            &b"\0\x01\x02\x80\xff\n".repeat(3),
-            &b"BEGIN"[..],
-            &block[5..],
-        ]
-        .concat(),
-    ] {
-        let message = a_message_known_by_its_header(&attached);
-        let found = objects(&made.0, &made.1.image, &message, &[UNPROVED]);
-        assert!(
-            found
-                .iter()
-                .any(|object| object["sha256"] == sha256(&innermost)),
-            "{REQUIREMENT}: {found:#?}"
-        );
-    }
+    blocks_in_what_a_block_holds_are_scanned(&made, &innermost, REQUIREMENT);
 
     let of_no_mode = String::from_utf8(message)
         .unwrap()
