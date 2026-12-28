@@ -55,10 +55,12 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   reports the first limit reached as a potentially unwanted detection, or\n\
   --unproved-extra-content, which also scans extra content no comparison has proved yet, such\n\
   as a RAR comment the reference drops; no scan setting does.\n\
-       debar measure-scan --image IMAGE [--threads COUNT] [--every-match] PATH...\n\
+       debar measure-scan --image IMAGE [--threads COUNT] [--every-match]\n\
+         [--memory.container-reading=SIZE] PATH...\n\
   Scans every regular file under each PATH as a top-level object, COUNT files at once (default\n\
   1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
-  much of the scan work limit's work they took, and the verdict and detections of every file\n\
+  much of the scan work limit's work they took under the default limits and the\n\
+  memory.container-reading given, a size as debar settings takes it, and the verdict and detections of every file\n\
   with any, as JSON. It is for measuring throughput, not for users.\n\
   comparison-report and measure-scan take image.copy-directory, image.largest-copied and\n\
   image.map-overlay-in-place from the environment, as debar settings does.\n\
@@ -177,6 +179,7 @@ enum Request {
         image: PathBuf,
         threads: ThreadCount,
         matching: Matching,
+        given_settings: Result<Vec<(String, String)>, String>,
         inputs: Vec<PathBuf>,
     },
     MatchedContent {
@@ -226,18 +229,29 @@ pub fn run_measuring_tool(arguments: &[OsString]) -> ExitCode {
             image,
             threads,
             matching,
+            given_settings,
             inputs,
-        } => tool_settings(Vec::new()).and_then(|effective| {
-            measure_scan(
-                &image,
-                threads,
-                matching,
-                &inputs,
-                &effective.command_settings().mapping_rules(),
-            )
-            .map(|measurement| format!("{measurement}\n"))
-            .map_err(|error| error.to_string())
-        }),
+        } => given_settings
+            .and_then(tool_settings)
+            .and_then(|effective| {
+                let limits = Limits {
+                    most_regenerated_reading_memory: effective
+                        .scan_settings()
+                        .limits
+                        .most_regenerated_reading_memory,
+                    ..Limits::default()
+                };
+                measure_scan(
+                    &image,
+                    threads,
+                    matching,
+                    &limits,
+                    &inputs,
+                    &effective.command_settings().mapping_rules(),
+                )
+                .map(|measurement| format!("{measurement}\n"))
+                .map_err(|error| error.to_string())
+            }),
         Request::MatchedContent {
             image,
             given_settings,
@@ -289,11 +303,20 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
         }
         [command, flag, image, rest @ ..] if command == "measure-scan" && flag == "--image" => {
             let (threads, rest) = threads_from(rest)?;
-            let (matching, inputs) = matching_from(rest);
+            let (matching, rest) = matching_from(rest);
+            let is_a_setting = |given: &&OsString| {
+                given
+                    .to_str()
+                    .is_some_and(|given| given.starts_with("--memory."))
+            };
+            let settings = rest.iter().take_while(is_a_setting).count();
+            let (settings, inputs) = rest.split_at_checked(settings)?;
+            let given_settings = settings_from(settings, &MEASURE_SCAN_SETTINGS)?;
             (!inputs.is_empty()).then(|| Request::MeasureScan {
                 image: PathBuf::from(image),
                 threads,
                 matching,
+                given_settings,
                 inputs: inputs.iter().map(PathBuf::from).collect(),
             })
         }
@@ -302,7 +325,7 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
         {
             Some(Request::MatchedContent {
                 image: PathBuf::from(image),
-                given_settings: matched_content_settings_from(rest)?,
+                given_settings: settings_from(rest, &MATCHED_CONTENT_SETTINGS)?,
                 input: PathBuf::from(input),
             })
         }
@@ -324,18 +347,21 @@ const MATCHED_CONTENT_SETTINGS: [&str; 11] = [
     "limits.objects",
 ];
 
-fn matched_content_settings_from(
+const MEASURE_SCAN_SETTINGS: [&str; 1] = ["memory.container-reading"];
+
+fn settings_from(
     mut options: &[OsString],
+    taken: &[&str],
 ) -> Option<Result<Vec<(String, String)>, String>> {
     let mut given = Vec::new();
     while let Some((option, rest)) = options.split_first() {
         let option = option.to_str()?;
         let setting = option.strip_prefix("--")?;
         match setting.split_once('=') {
-            Some((name, value)) if MATCHED_CONTENT_SETTINGS.contains(&name) => {
+            Some((name, value)) if taken.contains(&name) => {
                 given.push((name.to_owned(), value.to_owned()));
             }
-            None if MATCHED_CONTENT_SETTINGS.contains(&setting) => {
+            None if taken.contains(&setting) => {
                 return Some(Err(the_value_is_not_joined(
                     option,
                     rest.first().and_then(|next| next.to_str()),

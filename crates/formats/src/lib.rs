@@ -67,6 +67,7 @@ mod instruction_decoding;
 mod iso_9660;
 mod kept_output;
 mod kept_window;
+mod lent_places;
 mod lha;
 mod limits;
 mod lines_read;

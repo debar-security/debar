@@ -1,159 +1,44 @@
-use std::cell::{Cell, RefCell};
-use std::rc::{Rc, Weak};
+use std::cell::Cell;
 
-use crate::held_bytes::{BoundedMemory, GivesMemoryBack, SpareRoom};
-
-const UNITS_BETWEEN_TWO_AT_FIRST: u64 = 32;
-const FIRST_CAPACITY: usize = 4;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PlaceOnAChain {
-    pub units_passed: u64,
-    pub unit: i32,
-}
+use crate::held_bytes::BoundedMemory;
+use crate::lent_places::{Holder, PlaceOnAChain};
 
 #[derive(Default)]
-pub struct Waymarks(Cell<Option<Rc<PlacesKept>>>);
-
-struct PlacesKept {
-    units: RefCell<Vec<i32>>,
-    units_between_two: Cell<u64>,
-    room: SpareRoom,
-}
+pub struct Waymarks(Cell<Option<Holder>>);
 
 impl Waymarks {
     pub fn passes(&self, place: PlaceOnAChain, memory: &BoundedMemory) {
-        if !place
-            .units_passed
-            .is_multiple_of(UNITS_BETWEEN_TWO_AT_FIRST)
-            || place.units_passed == 0
-        {
-            return;
-        }
-        let kept = self.0.take().or_else(|| PlacesKept::none_yet(memory));
-        let Some(places) = kept else {
-            return;
-        };
-        if place.units_passed == places.units_passed_at_the_next() {
-            places.keep(place.unit);
-        }
-        self.0.set((!places.hold_none()).then_some(places));
+        let still_held = self
+            .0
+            .get()
+            .and_then(|holder| memory.place_passed(holder, place));
+        self.0
+            .set(still_held.or_else(|| memory.lend_places_from(place)));
     }
 
-    pub fn last_up_to(&self, units_passed: u64) -> Option<PlaceOnAChain> {
-        let places = self.0.take()?;
-        let last = places.last_up_to(units_passed);
-        self.0.set(Some(places));
-        last
+    pub fn last_up_to(&self, units_passed: u64, memory: &BoundedMemory) -> Option<PlaceOnAChain> {
+        memory.last_place_up_to(self.0.get()?, units_passed)
     }
 
-    pub fn forget_all(&self) {
-        self.0.set(None);
-    }
-}
-
-impl PlacesKept {
-    fn none_yet(memory: &BoundedMemory) -> Option<Rc<Self>> {
-        let places = Rc::new_cyclic(|places: &Weak<Self>| Self {
-            units: RefCell::new(Vec::new()),
-            units_between_two: Cell::new(UNITS_BETWEEN_TWO_AT_FIRST),
-            room: memory.spare_room(places.clone()),
-        });
-        places
-            .room
-            .grown_by(bytes_beside_the_units())
-            .then_some(places)
-    }
-
-    fn hold_none(&self) -> bool {
-        self.units.borrow().is_empty()
-    }
-
-    fn keep(&self, unit: i32) {
-        if self.has_room_for_one_more() {
-            self.units.borrow_mut().push(unit);
-        } else {
-            self.keep_every_other_one();
+    pub fn forget_all(&self, memory: &BoundedMemory) {
+        if let Some(holder) = self.0.take() {
+            memory.places_returned_by(holder);
         }
     }
-
-    fn has_room_for_one_more(&self) -> bool {
-        let mut units = self.units.borrow_mut();
-        if units.len() < units.capacity() {
-            return true;
-        }
-        let more = units.capacity().max(FIRST_CAPACITY);
-        if !self.room.grown_by(bytes_of(more)) {
-            return false;
-        }
-        units.reserve_exact(more);
-        true
-    }
-
-    fn last_up_to(&self, units_passed: u64) -> Option<PlaceOnAChain> {
-        let units = self.units.borrow();
-        let between_two = self.units_between_two.get();
-        let marks_passed = units_passed.checked_div(between_two)?.min(count_of(&units));
-        let index = usize::try_from(marks_passed.checked_sub(1)?).ok()?;
-        Some(PlaceOnAChain {
-            units_passed: marks_passed.saturating_mul(between_two),
-            unit: *units.get(index)?,
-        })
-    }
-
-    fn units_passed_at_the_next(&self) -> u64 {
-        count_of(&self.units.borrow())
-            .saturating_add(1)
-            .saturating_mul(self.units_between_two.get())
-    }
-
-    fn keep_every_other_one(&self) {
-        let mut is_kept = true;
-        self.units.borrow_mut().retain(|_| {
-            is_kept = !is_kept;
-            is_kept
-        });
-        self.units_between_two
-            .set(self.units_between_two.get().saturating_mul(2));
-    }
-}
-
-impl GivesMemoryBack for PlacesKept {
-    fn give_half_back(&self) {
-        self.keep_every_other_one();
-        let mut units = self.units.borrow_mut();
-        let kept = units.capacity() / 2;
-        if kept < FIRST_CAPACITY {
-            *units = Vec::new();
-        } else {
-            units.shrink_to(kept);
-        }
-        self.room
-            .shrunk_to(bytes_beside_the_units().saturating_add(bytes_of(units.capacity())));
-    }
-}
-
-fn bytes_beside_the_units() -> u64 {
-    const COUNTS_OF_WHO_HOLDS_THEM: usize = 2 * size_of::<usize>();
-    u64::try_from(size_of::<PlacesKept>().saturating_add(COUNTS_OF_WHO_HOLDS_THEM))
-        .unwrap_or(u64::MAX)
-}
-
-fn bytes_of(units: usize) -> u64 {
-    u64::try_from(units.saturating_mul(size_of::<i32>())).unwrap_or(u64::MAX)
-}
-
-fn count_of(units: &[i32]) -> u64 {
-    u64::try_from(units.len()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
 
     use super::*;
 
     const UNITS_OF_THE_CHAIN: u64 = 100_000;
+    const BYTES_BESIDE_THE_PLACES: u64 = 64;
 
     fn place(units_passed: u64) -> PlaceOnAChain {
         PlaceOnAChain {
@@ -171,7 +56,9 @@ mod tests {
         }
         (0..UNITS_OF_THE_CHAIN)
             .map(|wanted| {
-                let nearest = waymarks.last_up_to(wanted).unwrap_or_else(|| place(0));
+                let nearest = waymarks
+                    .last_up_to(wanted, memory)
+                    .unwrap_or_else(|| place(0));
                 assert_eq!(nearest, place(nearest.units_passed));
                 wanted.checked_sub(nearest.units_passed).unwrap()
             })
@@ -183,12 +70,12 @@ mod tests {
     fn every_place_passed_lies_close_behind_a_waymark_however_long_the_chain() {
         let farthest = farthest_from_a_waymark(&BoundedMemory::bounded_by(None));
 
-        assert!(farthest < UNITS_BETWEEN_TWO_AT_FIRST, "{farthest}");
+        assert!(farthest < 32, "{farthest}");
     }
 
     #[test]
     fn waymarks_lie_farther_apart_where_the_memory_holds_fewer_and_still_reach_the_whole_chain() {
-        let room_for_64 = bytes_beside_the_units() + 64 * 4;
+        let room_for_64 = 64 * 4 + BYTES_BESIDE_THE_PLACES;
 
         let farthest = farthest_from_a_waymark(&BoundedMemory::bounded_by(Some(room_for_64)));
 
@@ -205,29 +92,114 @@ mod tests {
     #[test]
     fn waymarks_give_their_memory_back_to_whatever_needs_it_and_still_lead_to_the_right_places() {
         const ROOM: u64 = 16 * 1024;
-        const LIST_OF_THOSE_LENT_TO: u64 = 128;
         let memory = BoundedMemory::bounded_by(Some(ROOM));
         let waymarks = Waymarks::default();
         (0..UNITS_OF_THE_CHAIN).for_each(|passed| waymarks.passes(place(passed), &memory));
-        assert!(memory.spare_held() > 0 && memory.held() == 0);
+        assert!(memory.lent() > 0 && memory.held() == 0);
 
         for needed in (0..=ROOM).step_by(256) {
             let room = memory.room_for(needed);
 
             assert!(room.is_some(), "{needed} bytes were refused");
-            let beyond = (memory.held() + memory.spare_held()).saturating_sub(ROOM);
-            assert!(
-                beyond <= bytes_beside_the_units() + LIST_OF_THOSE_LENT_TO,
-                "{needed}: {beyond}"
-            );
+            assert!(memory.held() + memory.lent() <= ROOM, "{needed}");
             for wanted in (0..UNITS_OF_THE_CHAIN).step_by(997) {
-                let nearest = waymarks.last_up_to(wanted).unwrap_or_else(|| place(0));
+                let nearest = waymarks
+                    .last_up_to(wanted, &memory)
+                    .unwrap_or_else(|| place(0));
                 assert!(nearest.units_passed <= wanted);
                 assert_eq!(nearest, place(nearest.units_passed));
             }
         }
         let _everything = memory.room_for(ROOM);
         (0..UNITS_OF_THE_CHAIN).for_each(|passed| waymarks.passes(place(passed), &memory));
-        assert_eq!(memory.spare_held(), 0);
+        assert_eq!(memory.lent(), 0);
+    }
+
+    #[test]
+    fn all_that_is_held_for_each_of_many_holders_is_counted() {
+        const HOLDERS: u64 = 100;
+        const LEAST_BYTES_FOR_A_HOLDER: u64 = 48;
+        let memory = BoundedMemory::bounded_by(None);
+        let holders: Vec<Waymarks> = (0..HOLDERS).map(|_| Waymarks::default()).collect();
+        for waymarks in &holders {
+            waymarks.passes(place(32), &memory);
+        }
+
+        assert!(memory.lent() >= HOLDERS * LEAST_BYTES_FOR_A_HOLDER);
+
+        for waymarks in &holders {
+            waymarks.forget_all(&memory);
+        }
+        assert_eq!(memory.lent(), 0);
+    }
+
+    fn drawn(state: &mut u64, below: u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state % below
+    }
+
+    #[test]
+    fn what_is_lent_never_passes_the_bound_nor_refuses_what_is_needed_however_many_hold_it() {
+        const DOCUMENTS: u64 = 400;
+        const STEPS: usize = 200;
+        const MOST_HOLDERS: usize = 40;
+        let mut taken_back = 0;
+        for document in 1..=DOCUMENTS {
+            let mut state = document * 0x9e37_79b9;
+            let most = [0, 200, 1_000, 4_096, 20_000, 300_000][as_index(document % 6)];
+            let memory = BoundedMemory::bounded_by(Some(most));
+            let mut needed = Vec::new();
+            let mut streams: Vec<(Waymarks, u64)> = Vec::new();
+            for _ in 0..STEPS {
+                let lent_before = memory.lent();
+                match drawn(&mut state, 6) {
+                    0 | 1 => {
+                        let bytes = drawn(&mut state, most / 3 + 2);
+                        let fits = memory.held() + bytes <= most;
+                        let room = memory.room_for(bytes);
+                        assert_eq!(room.is_some(), fits);
+                        needed.extend(room);
+                        taken_back += u64::from(memory.lent() < lent_before);
+                    }
+                    2 if !needed.is_empty() => {
+                        let at = as_index(drawn(&mut state, needed.len().try_into().unwrap()));
+                        needed.swap_remove(at);
+                    }
+                    3 if !streams.is_empty() => {
+                        let at = as_index(drawn(&mut state, streams.len().try_into().unwrap()));
+                        streams.swap_remove(at).0.forget_all(&memory);
+                    }
+                    _ => {
+                        if streams.len() < MOST_HOLDERS {
+                            streams.push((Waymarks::default(), 0));
+                        }
+                        let at = as_index(drawn(&mut state, streams.len().try_into().unwrap()));
+                        let (waymarks, reached) = &mut streams[at];
+                        let to = *reached + drawn(&mut state, 5_000);
+                        (*reached..to).for_each(|passed| waymarks.passes(place(passed), &memory));
+                        *reached = to;
+                    }
+                }
+                assert!(memory.held() + memory.lent() <= most);
+                for (waymarks, reached) in &streams {
+                    let wanted = drawn(&mut state, reached + 1);
+                    if let Some(nearest) = waymarks.last_up_to(wanted, &memory) {
+                        assert!(nearest.units_passed <= wanted);
+                        assert_eq!(nearest, place(nearest.units_passed));
+                    }
+                }
+            }
+            for (waymarks, _) in streams {
+                waymarks.forget_all(&memory);
+            }
+            assert_eq!(memory.lent(), 0);
+        }
+        assert!(taken_back > DOCUMENTS, "{taken_back}");
+    }
+
+    fn as_index(number: u64) -> usize {
+        usize::try_from(number).unwrap()
     }
 }

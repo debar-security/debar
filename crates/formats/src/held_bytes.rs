@@ -1,10 +1,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{Production, StoreError, write_within};
+use crate::lent_places::{Holder, PlaceOnAChain, PlacesLent};
 
 const PIECE_BYTES: usize = 128 * 1024;
 
@@ -15,18 +16,9 @@ pub struct ProducedBytesHeld(Rc<HeldCounts>);
 struct HeldCounts {
     now: Cell<u64>,
     most: Cell<u64>,
-    spare: Cell<u64>,
-    lent: RefCell<Vec<Lent>>,
-}
-
-#[derive(Debug)]
-struct Lent {
-    most: Option<u64>,
-    to: Weak<dyn GivesMemoryBack>,
-}
-
-pub trait GivesMemoryBack {
-    fn give_half_back(&self);
+    lent: Cell<u64>,
+    lent_while_held_within: Cell<u64>,
+    places_lent: RefCell<PlacesLent>,
 }
 
 impl ProducedBytesHeld {
@@ -43,43 +35,26 @@ impl ProducedBytesHeld {
     fn charge(&self, bytes: u64) {
         let now = self.0.now.get().saturating_add(bytes);
         self.0.now.set(now);
-        if self.0.spare.get() > 0 {
-            self.take_back_what_was_lent();
+        let lent = self.0.lent.get();
+        if lent > 0 && now.saturating_add(lent) > self.0.lent_while_held_within.get() {
+            self.lending(|places| places.take_back_what_does_not_fit_beside(now));
         }
         self.note_the_most();
     }
 
     fn note_the_most(&self) {
+        let held = self.bytes().saturating_add(self.0.lent.get());
+        self.0.most.set(self.0.most.get().max(held));
+    }
+
+    fn lending<T>(&self, change: impl FnOnce(&mut PlacesLent) -> T) -> T {
+        let mut places = self.0.places_lent.borrow_mut();
+        let changed = change(&mut places);
+        self.0.lent.set(places.bytes());
         self.0
-            .most
-            .set(self.0.most.get().max(self.with_the_spare()));
-    }
-
-    fn with_the_spare(&self) -> u64 {
-        let list = self
-            .0
-            .lent
-            .borrow()
-            .capacity()
-            .saturating_mul(size_of::<Lent>());
-        self.bytes()
-            .saturating_add(self.0.spare.get())
-            .saturating_add(widened(list))
-    }
-
-    fn take_back_what_was_lent(&self) {
-        for lent in self.0.lent.borrow().iter() {
-            let Some(holder) = lent.to.upgrade() else {
-                continue;
-            };
-            while lent.most.is_some_and(|most| self.with_the_spare() > most) {
-                let before = self.0.spare.get();
-                holder.give_half_back();
-                if self.0.spare.get() >= before {
-                    break;
-                }
-            }
-        }
+            .lent_while_held_within
+            .set(places.least_held_within().unwrap_or(u64::MAX));
+        changed
     }
 
     fn release(&self, bytes: u64) {
@@ -143,17 +118,44 @@ impl BoundedMemory {
     }
 
     #[must_use]
-    pub fn spare_held(&self) -> u64 {
-        self.held.with_the_spare().saturating_sub(self.held())
+    pub fn lent(&self) -> u64 {
+        self.held.0.lent.get()
     }
 
     #[must_use]
-    pub fn spare_room(&self, holder: Weak<dyn GivesMemoryBack>) -> SpareRoom {
-        SpareRoom {
-            memory: self.clone(),
-            holder,
-            charged: Cell::new(0),
-        }
+    pub fn lend_places_from(&self, first: PlaceOnAChain) -> Option<Holder> {
+        let room = self.room_to_lend();
+        let holder = self
+            .held
+            .lending(|places| places.lent_to_another(first, self.most, room));
+        self.held.note_the_most();
+        holder
+    }
+
+    #[must_use]
+    pub fn place_passed(&self, holder: Holder, place: PlaceOnAChain) -> Option<Holder> {
+        let room = self.room_to_lend();
+        let is_still_lent = self.held.lending(|places| {
+            places.passes(holder, place, room);
+            places.still_lent_to(holder)
+        });
+        self.held.note_the_most();
+        is_still_lent.then_some(holder)
+    }
+
+    #[must_use]
+    pub fn last_place_up_to(&self, holder: Holder, units_passed: u64) -> Option<PlaceOnAChain> {
+        let places = self.held.0.places_lent.borrow();
+        places.last_up_to(holder, units_passed)
+    }
+
+    pub fn places_returned_by(&self, holder: Holder) {
+        self.held.lending(|places| places.returned_by(holder));
+    }
+
+    fn room_to_lend(&self) -> u64 {
+        self.most
+            .map_or(u64::MAX, |most| most.saturating_sub(self.held()))
     }
 
     #[must_use]
@@ -161,61 +163,6 @@ impl BoundedMemory {
         GrowingRoom {
             memory: self.clone(),
             charged: 0,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub struct SpareRoom {
-    memory: BoundedMemory,
-    holder: Weak<dyn GivesMemoryBack>,
-    charged: Cell<u64>,
-}
-
-impl SpareRoom {
-    #[must_use]
-    pub fn grown_by(&self, bytes: u64) -> bool {
-        let held = &self.memory.held;
-        let Some(held_with_it) = held.with_the_spare().checked_add(bytes) else {
-            return false;
-        };
-        if self.memory.most.is_some_and(|most| held_with_it > most) {
-            return false;
-        }
-        if self.charged.get() == 0 {
-            held.0.lent.borrow_mut().push(Lent {
-                most: self.memory.most,
-                to: Weak::clone(&self.holder),
-            });
-        }
-        self.count(self.charged.get().saturating_add(bytes));
-        held.note_the_most();
-        true
-    }
-
-    pub fn shrunk_to(&self, bytes: u64) {
-        self.count(bytes.min(self.charged.get()));
-    }
-
-    fn count(&self, bytes: u64) {
-        let spare = &self.memory.held.0.spare;
-        spare.set(
-            spare
-                .get()
-                .saturating_sub(self.charged.replace(bytes))
-                .saturating_add(bytes),
-        );
-    }
-}
-
-impl Drop for SpareRoom {
-    fn drop(&mut self) {
-        self.count(0);
-        if let Ok(mut lent) = self.memory.held.0.lent.try_borrow_mut() {
-            lent.retain(|lent| lent.to.strong_count() > 0);
-            if lent.is_empty() {
-                *lent = Vec::new();
-            }
         }
     }
 }

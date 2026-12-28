@@ -464,7 +464,7 @@ fn walked(
                 walked.most_state_beyond_what_was_stated = walked
                     .most_state_beyond_what_was_stated
                     .max(state_beyond_what_is_stated(&*part, || {
-                        reading.spare_held() + extra.spare_held()
+                        reading.lent() + extra.lent()
                     }));
                 seen_in(&*part, 0, part.length())
             }

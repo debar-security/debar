@@ -64,6 +64,52 @@ impl Shape {
     }
 }
 
+pub struct ScannedWhole {
+    pub named: String,
+    pub room_for_container_reading: Option<u64>,
+    pub bytes: Box<dyn Fn() -> Vec<u8> + Send + Sync>,
+}
+
+pub fn each_whole_scan_costs_what_it_is_charged(
+    test: &str,
+    file_types: &str,
+    scanned: &[ScannedWhole],
+) {
+    let (directory, image) = compiled(test, file_types, &[]);
+    let next = AtomicUsize::new(0);
+    let costs = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..MEASURED_AT_ONCE {
+            scope.spawn(|| {
+                loop {
+                    let nth = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(scan) = scanned.get(nth) else {
+                        break;
+                    };
+                    let input = directory.join(format!("{nth}"));
+                    write_file(&input, &(scan.bytes)()).unwrap();
+                    let work = work_to_scan(
+                        &image,
+                        &input,
+                        &directory.join(format!("{nth}-profile")),
+                        scan.room_for_container_reading,
+                    );
+                    std::fs::remove_file(&input).unwrap();
+                    let each = work.instructions / work.all_units().max(1);
+                    costs.lock().unwrap().push((each, &scan.named));
+                }
+            });
+        }
+    });
+    let mut costs = costs.into_inner().unwrap();
+    costs.sort_unstable();
+    for (each, named) in &costs {
+        println!("{named}: {each} instructions a unit");
+    }
+    costs.retain(|(each, _)| *each > MOST_INSTRUCTIONS_A_UNIT_COSTS);
+    assert_eq!(costs, []);
+}
+
 #[derive(Clone, Copy)]
 struct Work {
     instructions: u64,
@@ -156,7 +202,7 @@ fn each_shape_measured(
                     let measured = |size: usize| {
                         let input = directory.join(format!("{nth}-{size}"));
                         write_file(&input, &(shape.of_size)(size)).unwrap();
-                        let work = work_to_scan(&image, &input, &directory.join(&nth));
+                        let work = work_to_scan(&image, &input, &directory.join(&nth), None);
                         std::fs::remove_file(&input).unwrap();
                         work
                     };
@@ -239,13 +285,19 @@ fn units_of(measured: &[u8], kind: &str) -> u64 {
     measured[kind].as_u64().unwrap()
 }
 
-fn work_to_scan(image: &Path, input: &Path, profile: &Path) -> Work {
+fn work_to_scan(
+    image: &Path,
+    input: &Path,
+    profile: &Path,
+    room_for_container_reading: Option<u64>,
+) -> Work {
     let output = instruction_counter("callgrind")
         .arg(format!("--callgrind-out-file={}", profile.display()))
         .arg(&release_binaries().unwrap().debar)
         .args(["measure-scan", "--image"])
         .arg(image)
         .arg("--every-match")
+        .args(room_for_container_reading.map(|room| format!("--memory.container-reading={room}B")))
         .arg(input)
         .output()
         .unwrap();
