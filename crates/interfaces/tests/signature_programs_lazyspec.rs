@@ -6634,7 +6634,7 @@ fn no_change_of_a_mark_loses_a_detection(requirement: &str) {
     );
     let inside = [b"5 0 ".as_slice(), &script].concat();
     let inside = format!(
-        "<< /Type /ObjStm /N 1 /First 4 /Length {} >>\nstream\n{}\nendstream",
+        "<< /Type/ObjStm /N 1 /First 4 /Length {} >>\nstream\n{}\nendstream",
         inside.len(),
         String::from_utf8(inside).unwrap()
     );

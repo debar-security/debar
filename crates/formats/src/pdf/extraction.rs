@@ -289,12 +289,14 @@ impl<'o> Extraction<'_, 'o> {
                     )
                     .is_some()
         };
+        let holds_objects =
+            || object_stream_layout(self.document, object.start, dictionary_length).is_some();
         match self.key {
             KeyInUse::Known(_) | KeyInUse::Missing if is_exempt() => {
                 (DecipheredAs::ItIsStored, Deciphering::Copied)
             }
             KeyInUse::NotUsed => (DecipheredAs::ItIsStored, Deciphering::Copied),
-            KeyInUse::Missing if object.filters.is_empty() => {
+            KeyInUse::Missing if object.filters.is_empty() && !holds_objects() => {
                 (DecipheredAs::ItIsStored, Deciphering::Refused)
             }
             KeyInUse::Missing => (DecipheredAs::WithoutTheKeyItNeeds, Deciphering::Refused),

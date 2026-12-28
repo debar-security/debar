@@ -103,7 +103,7 @@ fn encrypted_document() -> Vec<u8> {
     ])
 }
 
-fn object_stream(numbers_and_bodies: &[(u32, &str)]) -> Vec<u8> {
+fn numbered_and_joined(numbers_and_bodies: &[(u32, &str)]) -> (String, Vec<u8>) {
     let mut pairs = String::new();
     let mut bodies = String::new();
     for (number, body) in numbers_and_bodies {
@@ -111,14 +111,24 @@ fn object_stream(numbers_and_bodies: &[(u32, &str)]) -> Vec<u8> {
         bodies.push_str(body);
         bodies.push(' ');
     }
-    stream(
-        &format!(
-            "/Type /ObjStm /N {} /First {} /Filter /FlateDecode",
+    (
+        format!(
+            "/Type/ObjStm /N {} /First {}",
             numbers_and_bodies.len(),
             pairs.len()
         ),
-        &flate(format!("{pairs}{bodies}").as_bytes()),
+        [pairs, bodies].concat().into_bytes(),
     )
+}
+
+fn object_stream(numbers_and_bodies: &[(u32, &str)]) -> Vec<u8> {
+    let (dictionary, text) = numbered_and_joined(numbers_and_bodies);
+    stream(&format!("{dictionary} /Filter /FlateDecode"), &flate(&text))
+}
+
+fn object_stream_as_it_is_stored(numbers_and_bodies: &[(u32, &str)]) -> Vec<u8> {
+    let (dictionary, text) = numbered_and_joined(numbers_and_bodies);
+    stream(&dictionary, &text)
 }
 
 fn documents() -> Vec<(&'static str, Vec<u8>)> {
@@ -173,8 +183,8 @@ fn documents() -> Vec<(&'static str, Vec<u8>)> {
             pdf(&[
                 &object_stream(&[
                     (10, "<< /S /JavaScript /JS (a script inside) >>"),
-                    (11, "<< /JavaScript 12 0 R >>"),
                     (12, "<< /JS (a script named inside) >>"),
+                    (11, "<< /JavaScript 12 0 R >>"),
                 ]),
                 &object_stream(&[
                     (20, "<< /JavaScript 11 0 R /OpenAction 3 0 R >>"),
@@ -182,10 +192,17 @@ fn documents() -> Vec<(&'static str, Vec<u8>)> {
                 ]),
                 b"<< /Note (an action an object inside names) >>",
                 &object_stream(&[
+                    (31, "<< /S /JavaScript /JS (the last script) >>"),
                     (30, "<< /JavaScript 31 0 R /Contents 3 0 R >>"),
-                    (31, "<< /JS (the last script) >>"),
                 ]),
             ]),
+        ),
+        (
+            "an object stream as it is stored",
+            pdf(&[&object_stream_as_it_is_stored(&[
+                (10, "<< /S /JavaScript /JS (a script in the open) >>"),
+                (11, "<< /Note (after it) >>"),
+            ])]),
         ),
         ("an encrypted document", encrypted_document()),
     ]
@@ -282,21 +299,36 @@ fn assert_nothing_is_lost_or_doubled(
 }
 
 #[test]
-fn the_encrypted_document_of_these_tests_opens_with_no_password() {
-    let read = read_with(NATIVE, &encrypted_document(), |_, _| {});
-    for text in [
-        "this script in cipher",
-        "an enciphered stream",
-        "a file left as it is",
+fn the_documents_of_these_tests_give_what_they_are_named_for() {
+    for (document, texts) in [
+        ("scripts", &["a script in a stream"][..]),
+        ("page texts", &["words drawn in two pieces"]),
+        ("streams", &["an inflated stream", "a file"]),
+        ("object streams", &["a script inside", "the last script"]),
+        (
+            "an object stream as it is stored",
+            &["a script in the open"],
+        ),
+        (
+            "an encrypted document",
+            &[
+                "this script in cipher",
+                "an enciphered stream",
+                "a file left as it is",
+            ],
+        ),
     ] {
-        assert!(
-            read.parts.contains(&text.as_bytes().to_vec()),
-            "{text}: {:?}",
-            read.parts
-                .iter()
-                .map(|part| String::from_utf8_lossy(part))
-                .collect::<Vec<_>>()
-        );
+        let (_, written) = documents()
+            .into_iter()
+            .find(|(name, _)| *name == document)
+            .unwrap();
+        let read = read_with(NATIVE, &written, |_, _| {});
+        for text in texts {
+            assert!(
+                read.parts.contains(&text.as_bytes().to_vec()),
+                "{document}: {text}"
+            );
+        }
     }
 }
 
