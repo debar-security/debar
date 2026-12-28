@@ -64,8 +64,21 @@ pub fn contained_beyond_the_reference<T>(
     if found_by == FoundBy::TheReference {
         return read.map(Some);
     }
-    let limit = match read {
-        Ok(read) => return Ok(Some(read)),
+    match read_or_limit_beyond_the_reference(read, context)? {
+        Ok(read) => Ok(Some(read)),
+        Err(limit) => {
+            context.reached_beyond_the_reference(limit);
+            Ok(None)
+        }
+    }
+}
+
+pub fn read_or_limit_beyond_the_reference<T>(
+    read: Result<T, ModuleError>,
+    context: &ModuleContext,
+) -> Result<Result<T, Limit>, ModuleError> {
+    Ok(Err(match read {
+        Ok(read) => return Ok(Ok(read)),
         Err(ModuleError::Store(StoreError::Refused(limit))) => {
             context.limit_of_extra_content(limit)
         }
@@ -73,7 +86,5 @@ pub fn contained_beyond_the_reference<T>(
             Limit::ExtraContentFailed
         }
         Err(failure) => context.limit_leaving_out_for_want_of_work(failure)?,
-    };
-    context.reached_beyond_the_reference(limit);
-    Ok(None)
+    }))
 }

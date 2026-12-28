@@ -408,7 +408,9 @@ fn the_limit_named_is_the_one_whose_work_ran_out() {
                 let scanned =
                     Scanned::within(&image, &file, &with_extra_content_work(&limits, work));
                 assert!(
-                    !scanned.names(Limit::ScanTime),
+                    !scanned.names(Limit::ScanTime)
+                        && (whole.names(Limit::ExtraContentFailed)
+                            || !scanned.names(Limit::ExtraContentFailed)),
                     "{name} of {} bytes, extra-content-work {work}: {:?}",
                     file.len(),
                     scanned.report.limits
