@@ -271,6 +271,13 @@ pub(crate) struct Layer<'o> {
     pub(crate) program_executable: ProgramExecutable,
     pub(crate) blocks_programs_read: Option<Rc<BlocksRead>>,
     pub(crate) globals_of_programs: GlobalsOfPrograms,
+    pub(crate) work_at_its_document_points: WorkAtDocumentPoints,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkAtDocumentPoints {
+    MayBeDone,
+    NoProgramWaitingCanDoAny,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -404,6 +411,7 @@ impl<'o> Layer<'o> {
             program_executable: ProgramExecutable::NotRead,
             blocks_programs_read: None,
             globals_of_programs: GlobalsOfPrograms::default(),
+            work_at_its_document_points: WorkAtDocumentPoints::MayBeDone,
         }
     }
 
@@ -695,6 +703,7 @@ impl<'o> Layers<'o> {
             && !owner.programs_waiting_at_its_hook_points.contains(&program)
         {
             owner.programs_waiting_at_its_hook_points.push(program);
+            owner.work_at_its_document_points = WorkAtDocumentPoints::MayBeDone;
         }
     }
 

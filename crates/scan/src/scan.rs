@@ -76,7 +76,7 @@ use crate::format_modules::FormatModules;
 use crate::layers::{
     Arrival, Begins, BrokenUnlessOpenedAs, Embedding, FoundByItsBeginning, FoundChild,
     FoundThrough, Layer, LayerOfAFind, Layers, LedTo, Naming, OwnBytesPass, PlaceInTheTree,
-    ProgramExecutable,
+    ProgramExecutable, WorkAtDocumentPoints,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::names_held_back::{MetIn, Name, NamesHeldBack};
@@ -2737,6 +2737,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | DocumentPointReached::ItsObjectsAreFound
             | DocumentPointReached::ItsExtractionEnded => None,
         };
+        if self.current().work_at_its_document_points
+            == WorkAtDocumentPoints::NoProgramWaitingCanDoAny
+        {
+            return Ok(run.goes_on_past(HookPassed::On));
+        }
         let point = PointReached::OfADocument {
             point: DocumentHookPoint {
                 phase: reached.phase(),
@@ -2744,7 +2749,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             },
             extracted: extracted.as_ref(),
         };
-        Ok(run.goes_on_past(self.hook_point_reached(&point)?))
+        let done_before = self.ledger.program_work_spent();
+        let flow = run.goes_on_past(self.hook_point_reached(&point)?);
+        if self.ledger.program_work_spent() == done_before {
+            self.current_mut().work_at_its_document_points =
+                WorkAtDocumentPoints::NoProgramWaitingCanDoAny;
+        }
+        Ok(flow)
     }
 
     fn object_extracted(&self, extracted: &ObjectExtracted) -> Result<Object<'o>, ScanFailure> {
@@ -4861,8 +4872,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         program: &IndexedProgram<'_>,
     ) -> Result<Flow, ScanFailure> {
-        self.record_a_program_not_run(program.identifier, NotScannedCause::Limit);
+        self.name_as_left_out_for_the_program_time(program);
         self.limit_reached(Limit::ProgramTime)
+    }
+
+    fn name_as_left_out_for_the_program_time(&mut self, program: &IndexedProgram<'_>) {
+        self.ledger.work().charge(UNITS_TO_NAME_A_PROGRAM_LEFT_OUT);
+        self.record_a_program_not_run(program.identifier, NotScannedCause::Limit);
     }
 
     fn hook_points_given(&self) -> HookPoints {
@@ -5177,7 +5193,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             RunEnd::LimitReached(ProgramLimit::Work) => {
                 if run.allowance.ends_with == Limit::ProgramTime {
-                    self.record_a_program_not_run(program.identifier, NotScannedCause::Limit);
+                    self.name_as_left_out_for_the_program_time(program);
                 }
                 self.limit_reached(run.allowance.ends_with)?
             }
@@ -8090,6 +8106,7 @@ const HOOK_POINTS_A_MODULE_GIVES: [ProgramKind; 3] = [
 const HOOK_POINTS_AFTER_AN_OBJECT: [ProgramKind; 2] =
     [ProgramKind::ElfUnpacker, ProgramKind::MachOUnpacker];
 
+const UNITS_TO_NAME_A_PROGRAM_LEFT_OUT: u64 = 64;
 const NO_TRIGGER: TriggerFacts<'static> = TriggerFacts {
     counts: &[0; SUBSIGNATURE_FACTS],
     first_offsets: &[Some(0); SUBSIGNATURE_FACTS],

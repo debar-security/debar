@@ -17,22 +17,24 @@ use std::rc::Rc;
 use debar_formats::{
     AccountsForItself, DocumentAtAHookPoint, DocumentPointReached, FormatModule, ModuleContext,
     ModuleError, ModuleOutput, Object, ObjectExtracted, Part, PartBytes, PartOutcome, PartRole,
-    PartSource, Stage,
+    PartSource, Stage, ViewOf,
 };
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, DocumentCall, DocumentPhaseAnswers, FoundBy,
-    GlobalSpan, HookRules, HostAnswers, HostCall, Image, Indicator, MagicTable, NameClasses,
-    ObjectKind, Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction as I, ProgramKind, ProgramRules, SectionRecord, SignatureProgram, Width,
-    X86InstructionRecord,
+    Argument, ArgumentRange, Arithmetic, Category, Comparison, ContentSubsignature, DocumentCall,
+    DocumentPhaseAnswers, Expression, FoundBy, GlobalSpan, HookRules, HostAnswers, HostCall, Image,
+    ImageBuilder, Indicator, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable,
+    NameClasses, ObjectKind, Operand, Placement, PointerNumbering, ProgramBody, ProgramFunction,
+    ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules, SectionRecord,
+    SignatureGroup, SignatureProgram, Subsignature, Width, X86InstructionRecord,
 };
 use debar_platform::input::ObjectBytes;
 use debar_scan::{
-    DeepestLevel, FormatModules, Limits, Matching, NotScannedCause, NotScannedRecords, ScanReport,
-    ScanSettings, Unobserved, Verdict, WhatWasNotScanned, scan_with_modules,
+    DeepestLevel, FinishedObject, FormatModules, Limit, Limits, Matching, NotScannedCause,
+    NotScannedRecords, ObjectObserver, ScanReport, ScanSettings, ScanTime, Sight, Sighting,
+    Unobserved, Verdict, WhatWasNotScanned, scan_with_modules,
 };
 use document_in_memory::DocumentInMemory;
-use test_container::{add_body, describe, test_container_image_builder};
+use test_container::{add_body, describe, exact, test_container_image_builder};
 
 const MAGIC: &[u8] = b"%PDF";
 const BEFORE: u8 = 4;
@@ -42,6 +44,7 @@ const ENDED: u8 = 3;
 const NO_POINT: u8 = 9;
 const WINDOW: u8 = b'W';
 const KEPT: u8 = b'K';
+const VIEW: u8 = b'V';
 const KEPT_AFTER_A_MEGABYTE: u8 = b'L';
 const STOPS: u32 = 77;
 const BODY_OF_A_VIRUS: &[u8] = b"a body looked for";
@@ -146,6 +149,9 @@ impl<'o> Steps<'o> {
         } else {
             let mut bytes = vec![0; usize::try_from(length).unwrap()];
             self.object.read_at(offset, &mut bytes)?;
+            if kind == VIEW {
+                bytes.make_ascii_uppercase();
+            }
             let mut production = context.produce()?;
             if kind == KEPT_AFTER_A_MEGABYTE {
                 production.write(&vec![b' '; 1 << 20])?;
@@ -156,9 +162,16 @@ impl<'o> Steps<'o> {
         self.extracted_last = bytes.clone();
         Ok(ModuleOutput::Part(Part {
             bytes: PartBytes::from(bytes),
-            role: PartRole::Child {
-                kind: None,
-                found_by: FoundBy::TheReference,
+            role: if kind == VIEW {
+                PartRole::View {
+                    matched_as: ObjectKind::Text,
+                    of: ViewOf::TheObject,
+                }
+            } else {
+                PartRole::Child {
+                    kind: None,
+                    found_by: FoundBy::TheReference,
+                }
             },
         }))
     }
@@ -401,6 +414,10 @@ fn scanned_with(file: &[u8], programs: &[ProgramOfATest], limits: &Limits) -> Se
 }
 
 fn image_running(programs: &[ProgramOfATest]) -> Vec<u8> {
+    builder_running(programs).finish().unwrap()
+}
+
+fn builder_running(programs: &[ProgramOfATest]) -> ImageBuilder {
     let mut builder = test_container_image_builder().unwrap();
     builder.add_type_magic(MagicTable::Files, 0, MAGIC, ObjectKind::Pdf);
     describe(&mut builder, ObjectKind::Pdf, None);
@@ -418,10 +435,19 @@ fn image_running(programs: &[ProgramOfATest]) -> Vec<u8> {
             })
             .unwrap();
     }
-    builder.finish().unwrap()
+    builder
 }
 
 fn scanned_by(image: &Image<'_>, file: &[u8], limits: &Limits) -> Seen {
+    scanned_observing(image, file, limits, &mut Unobserved)
+}
+
+fn scanned_observing(
+    image: &Image<'_>,
+    file: &[u8],
+    limits: &Limits,
+    observer: &mut dyn ObjectObserver,
+) -> Seen {
     let modules: &[&dyn FormatModule] = &[&PdfOfATest];
     SEEN.take();
     let report = scan_with_modules(
@@ -434,7 +460,7 @@ fn scanned_by(image: &Image<'_>, file: &[u8], limits: &Limits) -> Seen {
             ..ScanSettings::default()
         },
         FormatModules::new(modules),
-        &mut Unobserved,
+        observer,
     );
     Seen {
         report,
@@ -897,7 +923,20 @@ fn a_program_whose_globals_the_state_limit_refuses_is_named_and_never_starts_afr
         "Test.Other.e",
     ];
     assert_eq!(whole.names(), expected);
-    let image = image_running(&programs);
+    let of_a_run = 13 + 24 + 56;
+    let held_between_runs = 1 + 64;
+    assert_eq!(
+        least_state_that_is_enough(&programs, &outer, &expected),
+        Some(of_a_run + 4 * held_between_runs)
+    );
+}
+
+fn least_state_that_is_enough(
+    programs: &[ProgramOfATest],
+    file: &[u8],
+    expected: &[&str],
+) -> Option<u64> {
+    let image = image_running(programs);
     let image = Image::open(&image).unwrap();
     let mut least_that_is_enough = None;
     for state in 0..2_000 {
@@ -905,7 +944,7 @@ fn a_program_whose_globals_the_state_limit_refuses_is_named_and_never_starts_afr
             largest_program_state: Some(state),
             ..Limits::default()
         };
-        let seen = scanned_by(&image, &outer, &limits);
+        let seen = scanned_by(&image, file, &limits);
         let is_named = seen
             .programs_left_out()
             .iter()
@@ -918,7 +957,153 @@ fn a_program_whose_globals_the_state_limit_refuses_is_named_and_never_starts_afr
             least_that_is_enough.get_or_insert(state);
         }
     }
-    let of_a_run = 13 + 24 + 56;
-    let held_between_runs = 1 + 64;
-    assert_eq!(least_that_is_enough, Some(of_a_run + 4 * held_between_runs));
+    least_that_is_enough
+}
+
+#[derive(Default)]
+struct LimitsSighted(usize);
+
+impl ObjectObserver for LimitsSighted {
+    fn object_finished(&mut self, _object: &FinishedObject<'_>) {}
+
+    fn records_sightings(&self) -> bool {
+        true
+    }
+
+    fn sighted(&mut self, sighting: Sighting) {
+        self.0 += usize::from(matches!(sighting.sight, Sight::Limit(Limit::ProgramTime)));
+    }
+}
+
+fn no_program_work() -> Limits {
+    Limits {
+        longest_program_time: Some(ScanTime::from_milliseconds(0)),
+        ..Limits::default()
+    }
+}
+
+#[test]
+fn programs_left_out_for_want_of_work_are_named_once_however_many_objects_follow() {
+    let in_the_document_and_in_the_object = [NAME_OF_THE_BODY; 2];
+    for milliseconds in [0, 1] {
+        let limits = Limits {
+            longest_program_time: Some(ScanTime::from_milliseconds(milliseconds)),
+            ..Limits::default()
+        };
+        let looks_at = |programs: usize, objects: usize| {
+            let image = image_running(&vec![at(NO_POINT, Act::Stop); programs]);
+            let mut held = vec![b"one".as_slice(); objects];
+            held.push(BODY_OF_A_VIRUS);
+            let mut limits_sighted = LimitsSighted::default();
+            let seen = scanned_observing(
+                &Image::open(&image).unwrap(),
+                &holding_objects(&held),
+                &limits,
+                &mut limits_sighted,
+            );
+            assert_eq!(seen.names(), in_the_document_and_in_the_object);
+            let named = seen.programs_left_out();
+            assert_eq!(named.len(), programs);
+            for number in 1..=programs {
+                let program = format!("{number}.cbc");
+                assert!(named.contains(&(program.as_str(), NotScannedCause::Limit)));
+            }
+            assert_eq!(
+                seen.report
+                    .limits
+                    .iter()
+                    .map(|reached| reached.limit)
+                    .collect::<Vec<_>>(),
+                [Limit::ProgramTime]
+            );
+            (limits_sighted.0, seen.report.work_spent)
+        };
+        let (times_named, _) = looks_at(100, 500);
+        assert_eq!(looks_at(100, 1_000).0, times_named);
+        if milliseconds == 0 {
+            assert_eq!(times_named, 100);
+            let of_the_next_objects =
+                |programs| looks_at(programs, 1_000).1 - looks_at(programs, 500).1;
+            assert_eq!(of_the_next_objects(1), of_the_next_objects(100));
+            assert!(looks_at(100, 500).1 >= looks_at(1, 500).1 + 99 * 64);
+        }
+    }
+}
+
+#[test]
+fn programs_without_work_are_left_out_of_every_document_and_named_in_one_order() {
+    let inner = holding_objects(&[b"one", BODY_OF_A_VIRUS]);
+    let deeper = holding_objects(&[&inner, b"two", &inner]);
+    let outer = holding_objects(&[&inner, &deeper, b"last"]);
+    let programs = [
+        at(ENDED, Act::Name(b"Test.Ended")),
+        at(EXTRACTED, Act::Name(b"Test.Extracted")),
+    ];
+    let seen = scanned_with(&outer, &programs, &no_program_work());
+    let without_programs = scanned(&outer, &[]);
+    assert_eq!(seen.names(), without_programs.names());
+    assert_eq!(
+        seen.programs_left_out(),
+        [
+            ("1.cbc", NotScannedCause::Limit),
+            ("2.cbc", NotScannedCause::Limit)
+        ]
+    );
+    let documents = 5;
+    assert_eq!(seen.report.limits.len(), documents);
+}
+
+#[test]
+fn a_program_a_view_triggers_after_others_were_left_out_is_named_too() {
+    let mut builder = builder_running(&[at(FOUND, Act::Name(b"Test.Named"))]);
+    let waiting = builder
+        .add_signature_program(SignatureProgram {
+            identifier: "triggered.cbc".to_owned(),
+            kind: ProgramKind::Pdf,
+            from_signed_container: true,
+            triggered: true,
+            proven_inert: false,
+            body: Some(at(EXTRACTED, Act::Name(b"Test.Triggered")).body),
+        })
+        .unwrap();
+    builder
+        .add_logical_signature(&LogicalSignature {
+            outcome: LogicalOutcome::HookTriggered(waiting),
+            group: SignatureGroup(0),
+            category: Category::Malware,
+            name: "Test.Trigger",
+            indicator: Indicator::Strong,
+            expression: &Expression::Subsignature {
+                index: 0,
+                count: None,
+            },
+            subsignatures: &[Subsignature::Content(ContentSubsignature {
+                patterns: vec![exact(b"A TRIGGER IN A VIEW")],
+                placement: Placement::Anywhere,
+                in_either_case: false,
+            })],
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let file = pdf(&[
+        &[FOUND],
+        &part(WINDOW, b"one"),
+        &[EXTRACTED],
+        &part(VIEW, b"a trigger in a view"),
+        &part(WINDOW, b"two"),
+        &[EXTRACTED],
+        &[ENDED],
+    ]);
+    let whole = scanned_by(&image, &file, &Limits::default());
+    assert_eq!(whole.names(), ["Test.Named", "Test.Triggered"]);
+    let without_work = scanned_by(&image, &file, &no_program_work());
+    assert_eq!(
+        without_work.programs_left_out(),
+        [
+            ("1.cbc", NotScannedCause::Limit),
+            ("triggered.cbc", NotScannedCause::Limit)
+        ]
+    );
 }
