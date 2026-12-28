@@ -62,6 +62,7 @@ One scan's peak memory is the sum of these terms (`SCAN_PEAK_SIZING` in `crates/
   - a fixed state of 8 MiB;
   - 1 MiB for the accounts of which bytes of each object were scanned;
   - about 0.3 MiB for the macros found to hold nothing, so that the same one is not matched twice;
+  - 128 KiB for the content found to tell nothing, so that an archive met again in the same file is not opened twice;
   - the 384.5 KiB the byte store works in;
   - about 19 MiB for a PDF stream's chain of 64 filters while it decodes.
 - **Settings counted as they are set:**

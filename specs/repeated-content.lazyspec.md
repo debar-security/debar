@@ -14,6 +14,7 @@ What a scan does with content it meets again in the same file, such as a library
 - So what stands behind the copies is reached: a file holding six copies of an archive of 4,000 objects before a file that a signature detects is `detected` at the default settings.
 - Content stored in its container without compression is scanned at each place.
 - A scan remembers at most 1,024 such contents, the first it meets. Past that, content is scanned again, and the limits name what they leave out.
+- Knowing content again takes at most a sixteenth of `limits.scan-work`, beside it. With that spent, content is scanned at each place, and no limit is named for it.
 - Nothing is remembered from one file to the next.
 
 ## Content Met Again Is Detected Wherever A Signature Asks Where It Stands

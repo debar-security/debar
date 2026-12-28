@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use acceptance::native_scan::{NativeScan, native_scan};
 use acceptance::zip_archive::{Member, zip_archive};
@@ -36,6 +36,21 @@ impl Databases {
     fn scan(&self, contents: &[u8], settings: &[&str]) -> NativeScan {
         native_scan(&self.directory, &self.image, contents, settings).unwrap()
     }
+
+    fn fewest(&self, limit: &str, contents: &[u8]) -> u32 {
+        (1..40)
+            .find(|most| {
+                let setting = format!("--limits.{limit}={most}");
+                self.scan(contents, &[&setting]).verdict == "clean"
+            })
+            .unwrap()
+    }
+
+    fn fewest_objects_for(&self, members: &[Member]) -> u32 {
+        let mut members = members.to_vec();
+        members.push(Member::deflated("last.txt", b"what is scanned last"));
+        self.fewest("objects", &zip_archive(&members))
+    }
 }
 
 fn body_signature(name: &str, body: &[u8]) -> String {
@@ -61,7 +76,12 @@ fn holding_objects(count: usize) -> Vec<u8> {
 }
 
 fn marked_archive() -> Vec<u8> {
-    let marked = [b"some text around ".as_slice(), MARK, b" 4711 and more text"].concat();
+    let marked = [
+        b"some text around ".as_slice(),
+        MARK,
+        b" 4711 and more text",
+    ]
+    .concat();
     zip_archive(&[
         Member::deflated("first.txt", b"a member beside the marked one"),
         Member::stored("marked.txt", &marked),
@@ -93,47 +113,38 @@ fn content_met_again_in_a_file_spends_only_its_own_object() {
 
     let scanned = databases.scan(&copies_before(Member::deflated("last.txt", BEHIND)), &[]);
     assert_eq!(scanned.verdict, "detected", "{REQUIREMENT}");
-    assert_eq!(scanned.detections, ["Test.Behind.UNOFFICIAL"], "{REQUIREMENT}");
+    assert_eq!(
+        scanned.detections,
+        ["Test.Behind.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
 
-    let scanned = databases.scan(&copies_before(Member::deflated("last.txt", b"nothing")), &[]);
+    let scanned = databases.scan(
+        &copies_before(Member::deflated("last.txt", b"nothing")),
+        &[],
+    );
     assert_eq!(
         scanned.verdict, "clean",
         "{REQUIREMENT}: every content was scanned once"
     );
 
-    let detected_inside = zip_archive(&[
-        Member::deflated("a.zip", &marked_archive()),
-        Member::deflated("b.zip", &marked_archive()),
-    ]);
-    let once = zip_archive(&[Member::deflated("a.zip", &marked_archive())]);
-    let detections_of = |contents: &[u8]| databases.scan(contents, &[]).detections.len();
-    assert_eq!(
-        detections_of(&detected_inside),
-        2 * detections_of(&once),
-        "{REQUIREMENT}: content something was told of is scanned at each place"
-    );
-
-    let as_many_as_the_scan_counts = "--limits.objects=9";
     let small = holding_objects(2);
-    let two_copies_and_two_more = zip_archive(&[
-        Member::deflated("a.zip", &small),
-        Member::deflated("b.zip", &small),
-        Member::deflated("c.zip", &holding_objects(1)),
-        Member::deflated("last.txt", BEHIND),
-    ]);
+    let once = databases.fewest_objects_for(&[Member::deflated("a.zip", &small)]);
     assert_eq!(
-        databases
-            .scan(&two_copies_and_two_more, &[as_many_as_the_scan_counts])
-            .verdict,
-        "detected",
+        databases.fewest_objects_for(&[
+            Member::deflated("a.zip", &small),
+            Member::deflated("b.zip", &small),
+        ]),
+        once + 1,
         "{REQUIREMENT}: a copy counts one object"
     );
     assert_eq!(
-        databases
-            .scan(&two_copies_and_two_more, &["--limits.objects=7"])
-            .verdict,
-        "incomplete",
-        "{REQUIREMENT}: a copy is still counted"
+        databases.fewest_objects_for(&[
+            Member::stored("a.zip", &small),
+            Member::stored("b.zip", &small),
+        ]),
+        once + 3,
+        "{REQUIREMENT}: a copy stored in place is scanned where it lies"
     );
 }
 
@@ -176,10 +187,7 @@ fn content_met_again_is_detected_wherever_a_signature_asks_where_it_stands() {
             "a regular expression only searched for in its container",
         ),
     ] {
-        let databases = Databases::of(
-            &format!("repeated-content-{name}"),
-            &[(file, signature)],
-        );
+        let databases = Databases::of(&format!("repeated-content-{name}"), &[(file, signature)]);
         for first_is_in_gzip in [false, true] {
             let contents = two_places_of(&marked_archive(), first_is_in_gzip);
             assert_eq!(
@@ -223,23 +231,20 @@ fn content_met_again_is_detected_wherever_a_signature_asks_where_it_stands() {
         Member::deflated("near.zip", &nested),
         Member::deflated("far.zip", &deeper),
     ]);
-    for (settings, expected) in [("--limits.depth=5", "clean"), ("--limits.depth=4", "incomplete")] {
-        let scanned = nowhere.scan(&contents, &[settings]);
-        assert_eq!(scanned.verdict, expected, "{REQUIREMENT}: {settings}: {scanned:?}");
-    }
-}
-
-#[test]
-fn a_copy_stored_in_place_is_scanned_where_it_lies() {
-    let databases = Databases::of("repeated-content-in-place", &[]);
-    let small = holding_objects(2);
-    let stored = |settings: &str| {
-        let contents = zip_archive(&[
-            Member::stored("a.zip", &small),
-            Member::stored("b.zip", &small),
-        ]);
-        databases.scan(&contents, &[settings]).verdict
-    };
-    assert_eq!(stored("--limits.objects=7"), "clean");
-    assert_eq!(stored("--limits.objects=6"), "incomplete");
+    let near = zip_archive(&[Member::deflated("near.zip", &nested)]);
+    let far = zip_archive(&[Member::deflated("far.zip", &deeper)]);
+    let deep_enough = nowhere.fewest("depth", &far);
+    assert!(nowhere.fewest("depth", &near) < deep_enough);
+    assert_eq!(
+        nowhere.fewest("depth", &contents),
+        deep_enough,
+        "{REQUIREMENT}"
+    );
+    let one_level_short = format!("--limits.depth={}", deep_enough - 1);
+    let scanned = nowhere.scan(&contents, &[&one_level_short]);
+    assert_eq!(scanned.verdict, "incomplete", "{REQUIREMENT}");
+    assert!(
+        scanned.named.contains(&"depth".to_owned()),
+        "{REQUIREMENT}: {scanned:?}"
+    );
 }

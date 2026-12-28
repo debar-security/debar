@@ -1,7 +1,8 @@
 use debar_image::ObjectKind;
 
 use super::{
-    AsItIsRead, ContentTellingNothing, ContentToLookFor, MOST_CONTENT_REMEMBERED, WhatItsScanLeft,
+    AsItIsRead, CONTENT_TELLING_NOTHING_REMEMBERED_BYTES, ContentTellingNothing, ContentToLookFor,
+    MOST_CONTENT_REMEMBERED, WhatItsScanLeft,
 };
 
 const READ_AS: AsItIsRead = AsItIsRead {
@@ -71,4 +72,9 @@ fn only_a_fixed_count_of_contents_is_remembered_and_the_first_ones_stay() {
             .left_by(&content(READ_AS, MOST_CONTENT_REMEMBERED))
             .is_none()
     );
+}
+
+#[test]
+fn what_is_remembered_takes_at_most_128_kib() {
+    assert_eq!(CONTENT_TELLING_NOTHING_REMEMBERED_BYTES, 128 * 1024);
 }

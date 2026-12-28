@@ -277,6 +277,16 @@ fn accounts_kept_apart(settings: &ScanSettings<'_>, stop: Option<&ScanStop>) -> 
     )
 }
 
+fn work_to_know_content_again(settings: &ScanSettings<'_>, stop: Option<&ScanStop>) -> WorkMeter {
+    work_meter_for(
+        settings
+            .limits
+            .longest_scan
+            .map(ScanTime::share_to_know_content_again),
+        stop,
+    )
+}
+
 fn extra_content_memory(settings: &ScanSettings<'_>, held: &ProducedBytesHeld) -> BoundedMemory {
     BoundedMemory::sharing(held, settings.limits.extra_content.most_bytes_held)
 }
@@ -328,13 +338,7 @@ fn scan_stopped_by(
         ),
         bytes_holding_nothing: BytesHoldingNothing::default(),
         content_telling_nothing: ContentTellingNothing::default(),
-        work_to_know_content_again: work_meter_for(
-            settings
-                .limits
-                .longest_scan
-                .map(ScanTime::share_to_know_content_again),
-            stop,
-        ),
+        work_to_know_content_again: work_to_know_content_again(settings, stop),
         told_before_it_is_listed: 0,
         damage_in_the_lines_at: None,
         lines_handed_on: None,
@@ -1406,7 +1410,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Child, ScanFailure> {
         self.layers.push(arrival, bytes, self.ledger.work());
         self.current_mut().tables_read = begins.tables_read;
-        self.current_mut().lies_in_its_container = begins.lies_in_its_container;
+        self.current_mut().bound_to_its_place.lies_in_its_container = begins.lies_in_its_container;
         if begins.reading_of_other_parts.is_some() {
             self.current_mut().reading_of_other_parts = begins.reading_of_other_parts;
         }
@@ -1441,7 +1445,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             && given_kind != Some(ObjectKind::Untyped)
             && current.within == Within::Nothing
             && current.reading_of_other_parts.is_none()
-            && !current.lies_in_its_container
+            && !current.bound_to_its_place.lies_in_its_container
             && !self.ledger.charges_signature_trust();
         if !is_read_as_its_bytes_alone_say || self.observer.is_told_of_content_met_again() {
             return None;
@@ -1520,7 +1524,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let told_nothing = now.told == before.told
             && !current.trusted
             && !current.do_not_cache
-            && !current.hangs_on_what_holds_it
+            && !current.bound_to_its_place.hangs_on_what_holds_it
             && !current.evidence.holds_any();
         if !is_worth_it || !told_nothing {
             return;

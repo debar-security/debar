@@ -215,6 +215,12 @@ pub(crate) enum LedTo {
 pub(crate) type StartOfAMember = u64;
 pub(crate) type MemberLeftOut = (StartOfAMember, LeftOutOfAFind);
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct BoundToItsPlace {
+    pub(crate) hangs_on_what_holds_it: bool,
+    pub(crate) lies_in_its_container: bool,
+}
+
 pub(crate) struct Layer<'o> {
     pub(crate) id: LayerId,
     pub(crate) parent: Option<LayerId>,
@@ -232,9 +238,8 @@ pub(crate) struct Layer<'o> {
     pub(crate) trusted_by_its_signature: bool,
     pub(crate) own_bytes_pass: OwnBytesPass,
     pub(crate) do_not_cache: bool,
-    pub(crate) hangs_on_what_holds_it: bool,
+    pub(crate) bound_to_its_place: BoundToItsPlace,
     pub(crate) levels_scanned_inside: u32,
-    pub(crate) lies_in_its_container: bool,
     pub(crate) its_last_pass_led_to: LedTo,
     pub(crate) digests: ObjectDigests,
     pub(crate) digests_paid_beyond_the_reference: ObjectDigests,
@@ -349,9 +354,8 @@ impl<'o> Layer<'o> {
             trusted_by_its_signature: false,
             own_bytes_pass: OwnBytesPass::NotRun,
             do_not_cache: false,
-            hangs_on_what_holds_it: false,
+            bound_to_its_place: BoundToItsPlace::default(),
             levels_scanned_inside: 0,
-            lies_in_its_container: false,
             its_last_pass_led_to: LedTo::Something,
             digests: ObjectDigests::default(),
             digests_paid_beyond_the_reference: ObjectDigests::default(),
@@ -706,7 +710,7 @@ impl<'o> Layers<'o> {
                 }
                 holding = holding.saturating_add(1);
             }
-            layer.hangs_on_what_holds_it = true;
+            layer.bound_to_its_place.hangs_on_what_holds_it = true;
         }
     }
 

@@ -439,6 +439,12 @@ impl ObjectObserver for ReadsTheFirstBytesOfEachObject {
     }
 }
 
+struct ReadsNothing;
+
+impl ObjectObserver for ReadsNothing {
+    fn object_finished(&mut self, _object: &FinishedObject<'_>) {}
+}
+
 fn a_kept_container_of_two_windows_over_one_region() -> Vec<u8> {
     let records = ContainerWriter::new()
         .window(0, 0)
@@ -480,18 +486,21 @@ fn an_observer_reading_spilled_pages_changes_no_work_a_charged_read_of_them_spen
         failures: Vec::new(),
     };
 
-    let without_an_observer = scanned_holding_nothing(&container, &mut Unobserved);
+    let with_one_that_reads_nothing = scanned_holding_nothing(&container, &mut ReadsNothing);
     let with_the_observer = scanned_holding_nothing(&container, &mut observer);
 
     assert!(observer.failures.is_empty(), "{:?}", observer.failures);
     assert!(
-        without_an_observer.pages_opened_from_the_spill > 0,
+        with_one_that_reads_nothing.pages_opened_from_the_spill > 0,
         "the kept container spills"
     );
-    assert_eq!(with_the_observer.work_spent, without_an_observer.work_spent);
+    assert_eq!(
+        with_the_observer.work_spent,
+        with_one_that_reads_nothing.work_spent
+    );
     assert_eq!(
         with_the_observer.pages_opened_from_the_spill,
-        without_an_observer.pages_opened_from_the_spill
+        with_one_that_reads_nothing.pages_opened_from_the_spill
     );
 }
 
