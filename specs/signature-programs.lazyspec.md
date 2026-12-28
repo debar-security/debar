@@ -22,7 +22,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 
 - A file with no detection holding an object whose scan reaches a hook program's hook, where the program has no trigger and does not run, is `incomplete`, never `clean`.
 - Its result names the program in a `not-scanned` finding, as a triggered program that does not run is named.
-- A program is inert when no path through it, with the answers Debar gives a program that the reference gives in every mode folded in, reaches a detection name, new content, a flag change or a stop. A path that never ends reaches none of them. An inert program is never named.
+- A program is inert when no path through it, with the answers Debar gives a program that the reference gives in every mode folded in, reaches a detection name, new content, a flag change or a stop. A path that never ends reaches none of them. An inert program is never named, unless a limit stops it where a name left before it waits for a run that ends.
 - An object's scan reaches the hooks of the kind it was typed as or given, even when its full scan retypes it.
 - A Windows executable reaches both hooks for Windows executables, a PDF the PDF hook and an ELF file the ELF hook.
 - A Mach-O file and a universal Mach-O binary each reach the Mach-O hook, a universal binary whether or not it holds a slice.
@@ -36,11 +36,45 @@ What a scan reports for the signature programs its image holds: the code a signa
 - At each, the programs attached to it run in the databases' order: those with no trigger, and those whose trigger matched in the object or in a view of it.
 - A run there sees the executable's headers as they are stored, its data directories, where its data after the last section starts and how long it is, its entry point and its sections, and a count and an offset of zero for each part of its trigger.
 - A strong name ends a scan that stops at the first detection, so no later program runs and nothing is unpacked.
-- A program at the first that asks for the reading of the executable to end, and reports no name, is heeded once the others there have run: nothing is unpacked, and the file is `incomplete`, naming the program in a `not-scanned` finding with `cause` `program-stop`.
+- A program at the first that asks for the reading of the executable to end, where neither it nor one before it there reports a name, is heeded once the others there have run: nothing is unpacked, and the file is `incomplete`, naming the program in a `not-scanned` finding with `cause` `program-stop`.
 - A program at the second that asks for it leaves nothing out, and is not named.
 - When an unpacker unpacks the executable, the programs of the second do not run on it; they run on what was unpacked.
 - A 64-bit executable reaches neither, so a program attached to them neither runs nor is named for it.
 - A program a setting switched off does not run at either, and is named as one that did not run.
+
+## The Programs Of An ELF Or Mach-O Executable's Hook Point Run After Its Own Bytes And See No Header
+
+- An ELF file, a Mach-O file and a universal Mach-O binary each have one hook point, which a scan reaches once the object's own bytes are matched, whether or not its headers parse. A raw-only scan does not reach it.
+- There the programs attached to it run in the databases' order: those with no trigger, and those whose trigger matched in the object or in a view of it.
+- A run there sees every fact of an executable as zero, and a count and an offset of zero for each part of its trigger.
+- A strong name ends a scan that stops at the first detection, so no later program runs; a detection in the object's own bytes ends it before the hook point.
+- A name that starts with `BC.Heuristics`, whether or not a dot follows, is potentially unwanted at a hook point.
+- A program that asks there for the reading of the object to end leaves nothing out, and is not named.
+
+## A Name Left By A Program That Failed At A Hook Point Is Reported When The Next There Ends Without One
+
+- Where a run at a hook point fails after it chose a name, and a later run at the same hook point ends without a name of its own, that name is reported once, then.
+- Where the later run chose a name, only the later name is reported.
+- Where no later run there ends, the name is not reported. An inert program that fails there does not end, and is not named.
+
+## What A Program Writes As A Kind It Chooses Is Scanned As That Kind Within The Same Limits
+
+- A run may choose the kind of what it hands back, by the signature format's number for it, before or after writing it; the choice holds for each content it hands back and for what it leaves when it ends, until it chooses another or the run ends.
+- Content of a chosen kind is scanned as that kind and is not recognised: it reaches that kind's own signatures and hook points, is opened as that kind is, and as no other.
+- Its own bytes are matched also where they are not of that kind, and the same bytes handed back again as another kind are scanned as that one.
+- The number for no kind has the content recognised again, and a number past the format's last changes nothing and answers failure.
+- Content of a kind the format scans nothing of is not scanned, and the run is told so.
+- Content of a number up to the last that the format gives no name is matched by the signatures for every file, is of no kind a container condition names, and is admitted, counted and nested as any other; a comparison report lists it as an object without a type.
+- What such content may start, the program that wrote it among it, ends at `limits.depth` and `limits.objects` as it does for content that is recognised.
+
+## A Program Reads What It Wrote As It Reads Its Object, Until It Turns Back
+
+- A run may turn from its object to what it has written and not yet handed back, and back again. While it is turned, what it reads, searches, seeks in and measures is what it had written when it turned.
+- With nothing written, or all of it handed back, turning fails and the run goes on reading its object.
+- Its position stays where it was; past the end of what it then reads, reading and searching fail until it seeks inside.
+- What it writes while it is turned is read only after it turns back and turns again.
+- What it handed back while it was turned stays readable until it turns back, whether its bytes are kept in memory or in the scan's spill. Content that was refused or passed over does not.
+- Reading there is charged as reading the object is.
 
 ## What A Signature Program Writes Is Scanned As An Object Inside Its Own
 
@@ -60,7 +94,8 @@ What a scan reports for the signature programs its image holds: the code a signa
 
 ## A Signature Program Run That Fails Leaves The File Incomplete, Naming The Program
 
-- A run that fails, such as by dividing by zero or reaching outside its own memory, reports nothing, even a name it had chosen.
+- A run that fails, such as by dividing by zero or reaching outside its own memory, reports nothing itself, even a name it had chosen.
+- A run that asks about an option by a name held in a variable of the running function, giving it a length no text can have, fails.
 - A file with no detection on which a run fails is `incomplete`, never `clean`, and its result names the program in a `not-scanned` finding with `what` `signature-program`, `program` the program's identifier and `cause` `program-fault`.
 
 ## limits.program-work Bounds The Program Work Of One Run
@@ -109,6 +144,19 @@ What a scan reports for the signature programs its image holds: the code a signa
 - An ELF section gives its address, place and length; a Mach-O section gives its address, size, place and length rounded up to its alignment, or zero for a zero-filled section; every other field of either reads zero.
 - On any other object, or an executable whose headers do not parse, each of these facts reads zero and every section answers failure.
 
+## A Signature Program Is Told The Settings Of The Scan It Runs In
+
+- A run may ask which options its scan was started with and which its databases were loaded with; both are answered from the scan's own settings, as the words the signature format has for them.
+- `matching.every-match`, `matching.heuristic-precedence`, `matching.raw-only`, `matching.potentially-unwanted` and `matching.unsigned-programs` each change an answer; an option no setting of Debar stands for has the value the format's scanner gives it by default.
+- Two scans with different settings that share an image each answer by their own.
+
+## A Signature Program Is Told Whether Its Object Was Given, Found Inside Another Or Unpacked
+
+- An object is one that was given, one found as an executable at some offset inside another object, or one an unpacker rebuilt from a packed executable.
+- An executable only Debar looks for, such as one behind the end of a PDF, ZIP, RAR, 7z or CAB file, is not found so: it answers as the object it lies in does.
+- Whatever is found or written in an object, by a format, by a program or only by Debar, answers as that object does, unless it is itself found so or unpacked: the nearest answers.
+- The answer does not depend on `memory.produced-bytes`, nor on whether the object waited for the rest of the scan.
+
 ## A Signature Program Decodes The x86 Instruction At Its Position In The Object
 
 - A run gets the operation, the prefixes and up to three operands of the instruction at its position, each operand with its kind, its size or register, and its value or address, and where the next instruction starts; its position does not move.
@@ -143,5 +191,5 @@ What a scan reports for the signature programs its image holds: the code a signa
 
 ## A Signature Program Reads Only The Object It Runs On And Reaches Nothing Else
 
-- A run reads the bytes of the object it runs on, and a read past that object's end fails.
-- What a run can do outside its own memory, the buffers it allocates included, is to read that object and the layout facts Debar found in it, to report a name, and to write content for the scan; the host it can ask about is one fixed description, the same on every machine; it reaches no file, socket, clock, environment, process or other object.
+- A run reads the bytes of the object it runs on, or what it wrote itself, and a read past the end of either fails.
+- What a run can do outside its own memory, the buffers it allocates included, is to read that object, what it wrote itself and the layout facts Debar found in it, to ask how the object came to be scanned and which settings the scan has, to report a name, and to write content for the scan; the host it can ask about is one fixed description, the same on every machine; it reaches no file, socket, clock, environment, process or other object.

@@ -47,7 +47,7 @@ const EVERY_METHOD_THE_REFERENCE_READS: [Method; 4] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Found {
     bytes: Vec<u8>,
-    kind: Option<ObjectKind>,
+    is_raw_data: bool,
     by_the_reference: bool,
 }
 
@@ -81,8 +81,13 @@ fn bytes_of(kept: &dyn ObjectBytes) -> Vec<u8> {
 }
 
 fn found(part: &Part<'_>, file: &[u8]) -> Found {
-    let PartRole::Child { kind, found_by } = part.role else {
-        panic!("every part is a child");
+    let by_the_reference = match part.role {
+        PartRole::RawDataOfTheObject => true,
+        PartRole::Child {
+            kind: None,
+            found_by,
+        } => found_by == FoundBy::TheReference,
+        _ => panic!("every part is raw data or a child of a kind yet to be worked out"),
     };
     let bytes = match &part.bytes {
         PartBytes::Window { offset, length } => {
@@ -95,8 +100,8 @@ fn found(part: &Part<'_>, file: &[u8]) -> Found {
     };
     Found {
         bytes,
-        kind,
-        by_the_reference: found_by == FoundBy::TheReference,
+        is_raw_data: part.role == PartRole::RawDataOfTheObject,
+        by_the_reference,
     }
 }
 
@@ -161,8 +166,8 @@ fn each_block_is_a_file_and_the_first_is_raw_data_and_an_object_of_its_own() {
         let read = read(&installer(&FILES, method).unwrap());
         assert_eq!(read.by_the_reference(), FILES, "{method:?}");
         assert_eq!(read.by_debar_alone(), [HEADER], "{method:?}");
-        assert_eq!(read.found[0].kind, Some(ObjectKind::Untyped));
-        assert!(read.found[1..].iter().all(|found| found.kind.is_none()));
+        assert!(read.found[0].is_raw_data, "{method:?}");
+        assert!(!read.found[1..].iter().any(|found| found.is_raw_data));
         assert_eq!(read.named, [], "{method:?}");
     }
 }
@@ -294,7 +299,7 @@ fn a_header_of_a_few_bytes_is_raw_data_all_the_same() {
         for build in [installer, solid_installer] {
             let read = read(&build(&[b"few", PROGRAM, TEXT], method).unwrap());
             assert_eq!(read.found[0].bytes, b"few", "{method:?}");
-            assert_eq!(read.found[0].kind, Some(ObjectKind::Untyped));
+            assert!(read.found[0].is_raw_data, "{method:?}");
             assert_eq!(read.named, [], "{method:?}");
         }
     }

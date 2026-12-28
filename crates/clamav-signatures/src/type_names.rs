@@ -1,7 +1,8 @@
 use debar_image::{
-    ByteSet, EmbeddedObject, EngineFeature, FoundAtAnOffset, FoundBy, HeldStarts, Hosts,
-    ImageBuilder, KindDescription, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes, Placement,
-    RecognitionRank, SignatureGroup, TypingRules, WideTextRetry,
+    ByteSet, ContentKinds, ContentScannedAs, EmbeddedObject, EngineFeature, FoundAtAnOffset,
+    FoundBy, HeldStarts, Hosts, ImageBuilder, KindDescription, MaskedByte, ObjectKind,
+    OffsetsRecorded, OwnBytes, Placement, RecognitionRank, SignatureGroup, TypingRules,
+    WideTextRetry,
 };
 
 pub const GENERIC_GROUP: SignatureGroup = SignatureGroup(0);
@@ -12,6 +13,8 @@ pub const GROUPS_MATCHED_AGAINST_NORMALISED_TEXT: [SignatureGroup; 2] =
     [WEB_PAGE_GROUP, TEXT_TARGET_GROUP];
 const TYPING_PREFIX_LENGTH: u32 = 1024;
 const MOST_FOUND_AT_OFFSETS: u32 = 10;
+const KIND_WITHOUT_A_NAME: &str = "a kind without a name";
+const RECOGNISED_BEHIND_EVERY_OTHER: u32 = 0;
 const FIRST_ALWAYS_REPLACING_NUMBER: u32 = 563;
 const BYTES_NEVER_IN_TEXT: [(u8, u8); 5] = [
     (0x00, 0x06),
@@ -624,6 +627,26 @@ pub fn type_named(name: &str) -> Option<NamedType> {
         })
 }
 
+pub fn kinds_a_program_may_give_its_content() -> ContentKinds {
+    ContentKinds {
+        by_ascending_number: TYPE_NUMBERS
+            .iter()
+            .map(|(_, kind, number)| {
+                let scanned_as = match kind {
+                    ObjectKind::Untyped => ContentScannedAs::WhatItIsRecognisedAs,
+                    ObjectKind::Unreadable => ContentScannedAs::Nothing,
+                    kind => ContentScannedAs::Given(*kind),
+                };
+                (*number, scanned_as)
+            })
+            .collect(),
+        last_number: TYPE_NUMBERS
+            .iter()
+            .map(|(_, _, number)| *number)
+            .fold(0, u32::max),
+    }
+}
+
 pub fn describe_object_kinds(
     image: &mut ImageBuilder,
     enabled: &[EngineFeature],
@@ -635,6 +658,16 @@ pub fn describe_object_kinds(
             description(name, kind, number, enabled, pages_as_written),
         );
     }
+    image.describe_object_kind(
+        ObjectKind::WithoutAName,
+        description(
+            KIND_WITHOUT_A_NAME,
+            ObjectKind::WithoutAName,
+            RECOGNISED_BEHIND_EVERY_OTHER,
+            enabled,
+            pages_as_written,
+        ),
+    );
     let mut entries_beyond_the_reference = 0u32;
     for found in &KINDS_FOUND_BEYOND_THE_REFERENCE {
         image.describe_object_kind(found.kind, beyond_the_reference(found));

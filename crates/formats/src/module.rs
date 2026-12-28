@@ -17,7 +17,7 @@ use crate::held_bytes::HeldBytes;
 use crate::html::LinksInAText;
 use crate::object::{Object, Regenerable};
 use crate::object_windows::ObjectWindows;
-use crate::signature_program::ExecutableFacts;
+use crate::signature_program::{ExecutableFacts, ObjectOrigin};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -51,6 +51,10 @@ pub trait FormatModule: Sync {
 
     fn opens_an_object_again_at_each_mark(&self) -> bool {
         false
+    }
+
+    fn origin_of_its_parts(&self) -> Option<ObjectOrigin> {
+        None
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
@@ -420,6 +424,7 @@ pub enum PartRole {
         kind: Option<ObjectKind>,
         found_by: FoundBy,
     },
+    RawDataOfTheObject,
     OwnBytesOnlyBeyondTheReference,
     ChildAnotherPartOpensAs {
         format: ObjectKind,

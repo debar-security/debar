@@ -5,15 +5,17 @@
 mod x86_instruction_form;
 
 use debar_formats::{
-    ContentCollected, ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ProgramBounds,
-    ProgramBuffersInMemory, ProgramHost, ScanTimeCharge, TriggerFacts, run_program_charged,
+    ContentCollected, ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ObjectOrigin,
+    ProgramBounds, ProgramBuffersInMemory, ProgramHost, ScanTimeCharge, TriggerFacts,
+    run_program_charged,
 };
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    GlobalSpan, HookRules, HostCall, Indicator, NameClasses, Operand, PointerNumbering,
-    ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
-    SectionRecord, Shift, SignatureProgram, SignatureProgramId, SignaturePrograms, Width,
-    build_program_section,
+    Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs,
+    DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan, HookRules, HostAnswers, HostCall,
+    Indicator, NameClasses, NumbersRecognised, ObjectKind, Operand, OriginAnswers,
+    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
+    ProgramKind, ProgramRules, SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift,
+    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
 use debar_matching::WorkMeter;
 use x86_instruction_form::form;
@@ -51,7 +53,7 @@ const COMPARISONS: [Comparison; 4] = [
     Comparison::SignedGreaterOrEqual,
 ];
 const SHIFTS: [Shift; 3] = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic];
-const HOST_CALLS: [HostCall; 18] = [
+const HOST_CALLS: [HostCall; 28] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -70,6 +72,16 @@ const HOST_CALLS: [HostCall; 18] = [
     HostCall::ExecutableOffsetOfAnAddress,
     HostCall::DescribeHost,
     HostCall::CheckIconGroupNames,
+    HostCall::CheckTextAndRefuse,
+    HostCall::CheckTextOfALengthTextsHave,
+    HostCall::RecogniseNumber,
+    HostCall::RecogniseNumberPair,
+    HostCall::DescribeScanSettings,
+    HostCall::DescribeDatabaseSettings,
+    HostCall::DescribeOrigin,
+    HostCall::DocumentObjectBytes,
+    HostCall::ChooseContentKind,
+    HostCall::SwitchInput,
 ];
 
 struct Bytes<'b>(&'b [u8]);
@@ -243,6 +255,36 @@ fn host_call(
     })
 }
 
+fn host_answers() -> HostAnswers {
+    let settings = SettingsAnswer {
+        always: 1,
+        in_force: vec![SettingBits {
+            setting: SettingInForce::EveryMatch,
+            bits: 2,
+        }],
+    };
+    HostAnswers {
+        scan_settings: settings.clone(),
+        database_settings: settings,
+        origins: OriginAnswers {
+            as_given: 0,
+            found_inside_another: 1,
+            unpacked: 2,
+        },
+        number: NumbersRecognised {
+            numbers: vec![0],
+            recognised: 1,
+            otherwise: 2,
+        },
+        number_pair: NumbersRecognised {
+            numbers: vec![0, 0],
+            recognised: 1,
+            otherwise: 2,
+        },
+        length_no_text_has: 0x100,
+    }
+}
+
 fn function(bytes: &mut Bytes<'_>) -> Option<ProgramFunction> {
     let count = u32::from(bytes.byte() % 24).saturating_add(1);
     let mut arguments = Vec::new();
@@ -262,7 +304,18 @@ fn function(bytes: &mut Bytes<'_>) -> Option<ProgramFunction> {
 
 fn rules() -> ProgramRules {
     ProgramRules {
-        hooks: HookRules::default(),
+        hooks: HookRules {
+            host_answers: host_answers(),
+            content_kinds: ContentKinds {
+                by_ascending_number: vec![
+                    (0, ContentScannedAs::WhatItIsRecognisedAs),
+                    (1, ContentScannedAs::Nothing),
+                    (2, ContentScannedAs::Given(ObjectKind::Elf)),
+                ],
+                last_number: 3,
+            },
+            ..HookRules::default()
+        },
         pointers: PointerNumbering {
             globals: 7,
             first_buffer: 8,
@@ -388,6 +441,8 @@ fn fuzzed(data: &[u8]) {
         },
         ProgramHost {
             executable: Some(&executable),
+            origin: ObjectOrigin::Unpacked,
+            settings: &[SettingInForce::EveryMatch, SettingInForce::UnsignedPrograms],
             buffers: &buffers,
             content: &mut content,
         },

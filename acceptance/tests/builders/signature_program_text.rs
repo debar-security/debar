@@ -7,8 +7,8 @@ pub struct Unbuilt {
 }
 
 pub const A_CALL_NOT_BUILT_YET: Unbuilt = Unbuilt {
-    number: 92,
-    needs: "the call json_is_active",
+    number: 24,
+    needs: "the call hashset_new",
 };
 
 pub const A_CALL_NO_DEBAR_KNOWS: Unbuilt = Unbuilt {
@@ -16,7 +16,7 @@ pub const A_CALL_NO_DEBAR_KNOWS: Unbuilt = Unbuilt {
     needs: "calls up to number 200, where this Debar knows 107",
 };
 
-pub const PLACES_NOT_BUILT_YET: [Unbuilt; 5] = [
+pub const PLACES_NOT_BUILT_YET: [Unbuilt; 3] = [
     Unbuilt {
         number: 1,
         needs: "running programs when the databases are loaded",
@@ -28,14 +28,6 @@ pub const PLACES_NOT_BUILT_YET: [Unbuilt; 5] = [
     Unbuilt {
         number: 260,
         needs: "running programs on every file before its kind is known",
-    },
-    Unbuilt {
-        number: 261,
-        needs: "running programs on ELF executables",
-    },
-    Unbuilt {
-        number: 262,
-        needs: "running programs on Mach-O executables",
     },
 ];
 

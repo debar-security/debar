@@ -2,8 +2,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use debar_formats::{
-    Accounts, BoundedMemory, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow,
-    PlacesOnceDecoded, ReadAs, Regenerable, ReleasedLater, TablesRead, ToldByItsListing, ViewOf,
+    Accounts, BoundedMemory, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectOrigin,
+    ObjectWindow, PlacesOnceDecoded, ReadAs, Regenerable, ReleasedLater, TablesRead,
+    ToldByItsListing, ViewOf,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
@@ -47,6 +48,7 @@ impl Embedding {
 pub(crate) enum Arrival {
     TopLevel,
     Part,
+    RawDataOfItsParent,
     OwnBytesOnly,
     PartAnotherOpensAs(ObjectKind),
     NormalisedPart,
@@ -91,6 +93,7 @@ impl Arrival {
             Self::View(_) | Self::MatchedAlone => SetupWork::ViewTakenUp,
             Self::TopLevel
             | Self::Part
+            | Self::RawDataOfItsParent
             | Self::OwnBytesOnly
             | Self::PartAnotherOpensAs(_)
             | Self::NormalisedPart
@@ -103,6 +106,7 @@ impl Arrival {
     const fn gives_the_layer_bytes_of_its_own(self) -> bool {
         match self {
             Self::Part
+            | Self::RawDataOfItsParent
             | Self::PartAnotherOpensAs(_)
             | Self::OwnBytesOnly
             | Self::NormalisedPart
@@ -127,7 +131,11 @@ impl Arrival {
 
     pub(crate) const fn brings_bytes_no_other_layer_searches(self) -> bool {
         match self {
-            Self::TopLevel | Self::Part | Self::PartAnotherOpensAs(_) | Self::Retyped => true,
+            Self::TopLevel
+            | Self::Part
+            | Self::RawDataOfItsParent
+            | Self::PartAnotherOpensAs(_)
+            | Self::Retyped => true,
             Self::Embedded(_)
             | Self::OwnBytesOnly
             | Self::View(_)
@@ -135,6 +143,10 @@ impl Arrival {
             | Self::NormalisedPart
             | Self::ReadAgain => false,
         }
+    }
+
+    pub(crate) const fn is_an_object_of_its_own(self) -> bool {
+        !matches!(self, Self::RawDataOfItsParent)
     }
 
     const fn layer_a_find_is_made_in(self, found: FoundThrough) -> LayerOfAFind {
@@ -171,6 +183,7 @@ impl Arrival {
             Self::Embedded(Embedding::MemberToldOfByItsListing(told)) => Some(told),
             Self::TopLevel
             | Self::Part
+            | Self::RawDataOfItsParent
             | Self::OwnBytesOnly
             | Self::PartAnotherOpensAs(_)
             | Self::NormalisedPart
@@ -219,6 +232,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) parent: Option<LayerId>,
     pub(crate) depth: u32,
     pub(crate) arrival: Arrival,
+    pub(crate) origin: ObjectOrigin,
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) hooks_reached_as: Option<ObjectKind>,
     pub(crate) opened_at_a_mark_as: Vec<ObjectKind>,
@@ -268,6 +282,7 @@ pub(crate) struct PlaceInTheTree {
     parent: LayerId,
     pub(crate) parent_depth: u32,
     nearest_object: LayerId,
+    origin: ObjectOrigin,
     kinds_above: Vec<ObjectKind>,
     reading_of_other_parts: Option<ReadingId>,
     within: Within,
@@ -290,6 +305,7 @@ pub(crate) struct Begins {
     pub(crate) tables_read: TablesRead,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
     pub(crate) text: Option<TextId>,
+    pub(crate) origin: Option<ObjectOrigin>,
 }
 
 impl Begins {
@@ -320,7 +336,11 @@ impl<'o> FoundChild<'o> {
             kind: Some(kind),
             bytes: opened.into_bytes(),
             held: None,
-            begins: Begins::default(),
+            begins: Begins {
+                origin: (kind == ObjectKind::WindowsExecutable)
+                    .then_some(ObjectOrigin::FoundInsideAnother),
+                ..Begins::default()
+            },
         }
     }
 }
@@ -332,6 +352,7 @@ impl<'o> Layer<'o> {
             parent: parent.map(Self::object_its_children_lie_in),
             depth: parent.map_or(0, |parent| parent.depth.saturating_add(1)),
             arrival,
+            origin: parent.map_or(ObjectOrigin::AsGiven, |parent| parent.origin),
             kind: None,
             hooks_reached_as: None,
             opened_at_a_mark_as: Vec::new(),
@@ -368,6 +389,7 @@ impl<'o> Layer<'o> {
                 Arrival::Retyped => parent.within,
                 Arrival::TopLevel
                 | Arrival::Part
+                | Arrival::RawDataOfItsParent
                 | Arrival::OwnBytesOnly
                 | Arrival::PartAnotherOpensAs(_)
                 | Arrival::NormalisedPart
@@ -519,6 +541,7 @@ impl<'o> Layers<'o> {
         };
         child.reading_of_other_parts = place.reading_of_other_parts;
         child.within = place.within;
+        child.origin = place.origin;
         child.place = Some(place);
         self.take_up(child, work);
     }
@@ -570,13 +593,14 @@ impl<'o> Layers<'o> {
         self.current().arrival == Arrival::Embedded(Embedding::InBytesAPartWasScannedFrom)
     }
 
-    pub(crate) fn place_of_a_child(&self) -> PlaceInTheTree {
+    pub(crate) fn place_of_a_child(&self, origin: Option<ObjectOrigin>) -> PlaceInTheTree {
         let current = self.current();
         let chain = self.chain();
         PlaceInTheTree {
             parent: current.object_its_children_lie_in(),
             parent_depth: current.depth,
             nearest_object: self.nearest_object(),
+            origin: origin.unwrap_or(current.origin),
             kinds_above: chain.kinds_holding_each_other_up().collect(),
             reading_of_other_parts: current.reading_of_other_parts,
             within: current.within.of_a_part(),
