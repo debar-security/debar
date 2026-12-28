@@ -1259,6 +1259,15 @@ fn a_container_signature_for_web_pages_is_tested_on_the_files_in_a_pages_data_ur
         unofficial(&["Test.Any", "Test.WidePage"]),
         "{REQUIREMENT}: a page in UTF-16"
     );
+    assert_eq!(
+        found(
+            "wide-alone",
+            "Test.WidePageAlone:CL_TYPE_HTML_UTF16:*:^evil_1\\.zip$:7:7:0:0:77:*\n",
+            &wide
+        ),
+        unofficial(&["Test.WidePageAlone"]),
+        "{REQUIREMENT}: a page in UTF-16, with signatures for no other container"
+    );
 
     let around_a_page = page_of(&[data_uri("text/html;name=in.html", &page)]);
     assert_eq!(

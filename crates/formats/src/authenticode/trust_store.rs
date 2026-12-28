@@ -9,7 +9,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::authenticode::algorithms::DigestAlgorithm;
 use crate::authenticode::certificates::{
-    CertificateOutcome, LONGEST_MODULUS, ReadCertificate, Validity, ValidityReadings, certificate,
+    CertificateOutcome, LONGEST_MODULUS, ReadCertificate, StatedAuthority, Validity,
+    ValidityReadings, certificate,
 };
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, SHA1_LENGTH, Span, Unread};
 use crate::authenticode::rsa::{PublicKey, signature_verifies};
@@ -38,7 +39,7 @@ pub struct HeldCertificate {
     validity: Validity,
     validity_as_written: Option<Validity>,
     uses: CertificateUses,
-    may_issue_certificates: bool,
+    stated_authority: StatedAuthority,
     digest_algorithm: Option<DigestAlgorithm>,
     trusting_rule: Option<u32>,
 }
@@ -67,7 +68,7 @@ impl HeldCertificate {
             validity: read.validity,
             validity_as_written: read.validity_as_written,
             uses: read.uses,
-            may_issue_certificates: read.may_issue_certificates,
+            stated_authority: read.stated_authority,
             digest_algorithm: read.digest_algorithm,
             trusting_rule: rules
                 .newest_first()
@@ -105,7 +106,7 @@ impl HeldCertificate {
             && self.validity == read.validity
             && self.validity_as_written == read.validity_as_written
             && self.uses == read.uses
-            && self.may_issue_certificates == read.may_issue_certificates
+            && self.stated_authority == read.stated_authority
             && self.digest_algorithm == read.digest_algorithm
             && self.key == key_digest(&read.modulus, &read.exponent, work)?)
     }
@@ -114,11 +115,7 @@ impl HeldCertificate {
         self.same_certificate_within(earlier, earlier.uses)
     }
 
-    fn is_what_the_rule_stands_for(
-        &self,
-        rule: &TrustingRule,
-        key: [u8; KEY_DIGEST_LENGTH],
-    ) -> bool {
+    fn is_what_the_rule_names(&self, rule: &TrustingRule, key: [u8; KEY_DIGEST_LENGTH]) -> bool {
         self.carries_the_rules_subject_and_key(rule, key)
             && rule.serial.is_none_or(|serial| serial == self.serial)
     }
@@ -131,8 +128,8 @@ impl HeldCertificate {
         self.subject == rule.subject && self.key == key
     }
 
-    fn may_issue(&self, issued: &Self) -> bool {
-        self.may_issue_certificates
+    fn may_issue(&self, issued: &Self, vouched_for_by: VouchedForBy) -> bool {
+        vouched_for_by.lets_issue(self.stated_authority)
             && issued_while_its_issuer_was_valid(
                 self.validity_readings(),
                 issued.validity_readings(),
@@ -255,6 +252,24 @@ impl AuthorisedKey<'_> {
                 memory,
             )?,
         })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VouchedForBy {
+    ItsOwnExtensionsAlone,
+    TheRuleThatNamesIt,
+}
+
+impl VouchedForBy {
+    const fn lets_issue(self, stated: StatedAuthority) -> bool {
+        match (self, stated) {
+            (_, StatedAuthority::Named) | (Self::TheRuleThatNamesIt, StatedAuthority::Unstated) => {
+                true
+            }
+            (Self::ItsOwnExtensionsAlone, StatedAuthority::Unstated)
+            | (_, StatedAuthority::Denied) => false,
+        }
     }
 }
 
@@ -528,10 +543,9 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
                         None => true,
                     }
             }
-            Entry::Held { index, .. } => self
-                .held
-                .get(*index)
-                .is_some_and(|held| held.may_issue(&certificate)),
+            Entry::Held { index, .. } => self.held.get(*index).is_some_and(|held| {
+                held.may_issue(&certificate, VouchedForBy::ItsOwnExtensionsAlone)
+            }),
         })
     }
 
@@ -545,12 +559,14 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
             return Ok(true);
         }
         self.charge_comparisons(self.held.len())?;
-        let mut stood_for = self
+        let mut named_by_the_rule = self
             .held
             .iter()
-            .filter(|held| held.is_what_the_rule_stands_for(rule, key))
+            .filter(|held| held.is_what_the_rule_names(rule, key))
             .peekable();
-        Ok(stood_for.peek().is_none() || stood_for.any(|held| held.may_issue(&certificate)))
+        Ok(named_by_the_rule.peek().is_none()
+            || named_by_the_rule
+                .any(|held| held.may_issue(&certificate, VouchedForBy::TheRuleThatNamesIt)))
     }
 
     fn subject_of(&self, entry: &Entry<'_>) -> Option<[u8; SHA1_LENGTH]> {
