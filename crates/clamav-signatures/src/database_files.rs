@@ -35,7 +35,7 @@ use crate::file_type_lines::{self, MagicTarget, MalformedFileTypeLine, ReadFileT
 use crate::hash_duplicates::entries_not_reported;
 use crate::hash_lines::{FieldOrder, HashFile, MalformedLine, ReadLine, read_line};
 use crate::icon_lines::{self, MalformedIconLine, ReadIconLine};
-use crate::ignore_list::IgnoreList;
+use crate::ignore_list::{IgnoreList, MalformedIgnoreEntry};
 use crate::indicator_documents::{is_space_in_c, read_document};
 use crate::line_text::{lines, without_line_ending};
 use crate::logical_lines::{self, LogicalLine, MalformedLogicalLine, ReadLogicalLine};
@@ -120,6 +120,12 @@ pub enum DatabaseError {
         file: String,
         member: Option<String>,
     },
+    MalformedIgnoreEntry {
+        file: String,
+        member: Option<String>,
+        line: usize,
+        reason: MalformedIgnoreEntry,
+    },
     MalformedSwitchLine {
         file: String,
         member: Option<String>,
@@ -162,6 +168,7 @@ pub enum DatabaseError {
 }
 
 impl fmt::Display for DatabaseError {
+    #[allow(clippy::too_many_lines)]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let place = |file: &str, member: &Option<String>| match member {
             Some(member) => format!("{file}, member {member}"),
@@ -214,6 +221,12 @@ impl fmt::Display for DatabaseError {
                 "{} holds no file type that loads",
                 place(file, member)
             ),
+            Self::MalformedIgnoreEntry {
+                file,
+                member,
+                line,
+                reason,
+            } => write!(formatter, "{} line {line}: {reason}", place(file, member)),
             Self::MalformedSwitchLine {
                 file,
                 member,
@@ -695,6 +708,10 @@ impl<'i> Loader<'i> {
         name_engine_alerts(self.image).map_err(DatabaseError::Image)?;
         self.image.set_engine_features(&enabled);
         self.account_for_what_is_switched_off(&enabled);
+        if !self.switches.runs_programs() {
+            self.image.run_no_signature_program();
+            self.account.programs.clear();
+        }
         self.image
             .record_switched_off(self.account.switched_off.clone());
         for rule in self.certificate_rules.into_rules().into_iter().rev() {
@@ -703,7 +720,11 @@ impl<'i> Loader<'i> {
         if let Some(groups) = self.icon_groups.take() {
             self.image.set_icon_groups(groups);
         }
-        let url_rules = self.url_rules.into_rules();
+        let url_rules = if self.switches.is_on(PHISHING_ENGINE) {
+            self.url_rules.into_rules()
+        } else {
+            Vec::new()
+        };
         if !url_rules.is_empty() {
             self.image
                 .set_top_level_domains(&top_level_domains())
@@ -834,11 +855,7 @@ impl<'i> Loader<'i> {
             FileKind::ArchiveEntries(archive) => {
                 self.load_archive_entry_signatures(source, archive, kind, contents)
             }
-            FileKind::IgnoreList => {
-                self.ignored.add_entries_from(contents);
-                self.account_every_line(source, Some(kind), contents, LineOutcome::NotASignature);
-                Ok(())
-            }
+            FileKind::IgnoreList => self.load_ignore_list(source, kind, contents),
             FileKind::Switches => self.load_switches(source, kind, contents),
             FileKind::CertificateRules => self.load_certificate_rules(source, kind, contents),
             FileKind::Icons => self.load_icons(source, kind, contents),
@@ -854,6 +871,24 @@ impl<'i> Loader<'i> {
                 Ok(())
             }
         }
+    }
+
+    fn load_ignore_list(
+        &mut self,
+        source: &Source<'_>,
+        kind: FileKind,
+        contents: &[u8],
+    ) -> Result<(), DatabaseError> {
+        self.ignored.add_file(contents).map_err(|malformed| {
+            DatabaseError::MalformedIgnoreEntry {
+                file: source.file_name(),
+                member: source.member_name(),
+                line: malformed.line,
+                reason: malformed.reason,
+            }
+        })?;
+        self.account_every_line(source, Some(kind), contents, LineOutcome::NotASignature);
+        Ok(())
     }
 
     fn load_hashes(
@@ -1422,18 +1457,49 @@ impl<'i> Loader<'i> {
                 })
             })
             .collect();
-        for (feature, kinds) in [
-            (EngineFeature::ExecutableSectionHashes, &SECTION_HASHES[..]),
-            (EngineFeature::ExecutableImportHashes, &[IMPORT_HASHES][..]),
+        let addresses_are_checked = self.switches.is_on(PHISHING_ENGINE);
+        let described = |kind| [kind_description(kind)];
+        for (is_on, kinds, left_as) in [
+            (
+                enabled.contains(&EngineFeature::ExecutableSectionHashes),
+                &SECTION_HASHES[..],
+                LineOutcome::SwitchedOff,
+            ),
+            (
+                enabled.contains(&EngineFeature::ExecutableImportHashes),
+                &[IMPORT_HASHES][..],
+                LineOutcome::SwitchedOff,
+            ),
+            (
+                self.switches.is_on(CERTIFICATES),
+                &described(FileKind::CertificateRules)[..],
+                LineOutcome::SwitchedOff,
+            ),
+            (
+                addresses_are_checked,
+                &described(FileKind::UrlRules(UrlFile::Monitored))[..],
+                LineOutcome::SwitchedOff,
+            ),
+            (
+                addresses_are_checked,
+                &described(FileKind::UrlRules(UrlFile::Allowed))[..],
+                LineOutcome::NotLoaded,
+            ),
+            (
+                self.switches.runs_programs(),
+                &described(FileKind::Programs)[..],
+                LineOutcome::SwitchedOff,
+            ),
         ] {
-            if enabled.contains(&feature) {
+            if is_on {
                 continue;
             }
             for file in &mut self.account.files {
                 if kinds.contains(&file.kind) {
+                    file.needs.clear();
                     for line in &mut file.lines {
-                        if *line == LineOutcome::Compiled {
-                            *line = LineOutcome::SwitchedOff;
+                        if matches!(line, LineOutcome::Compiled | LineOutcome::NotYetCompiled) {
+                            *line = left_as;
                         }
                     }
                 }

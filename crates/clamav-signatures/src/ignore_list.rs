@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::fmt;
 
 use md5::{Digest as _, Md5};
 
@@ -8,50 +9,91 @@ const UNOFFICIAL_SUFFIX: &[u8] = b".UNOFFICIAL";
 const OPEN_BRACE_SUFFIX: &[u8] = b".{";
 const MD5_HEX_LENGTH: usize = 32;
 
-#[derive(Debug, Default)]
-struct IgnoredLines {
-    every_line: bool,
-    line_digests: BTreeSet<[u8; 16]>,
+const COMMENT_MARK: u8 = b'#';
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MalformedIgnoreEntry {
+    DigestNotMd5,
+    NameAloneAfterADigest,
+}
+
+impl fmt::Display for MalformedIgnoreEntry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DigestNotMd5 => formatter.write_str(
+                "what follows the name of the signature to leave out is not the MD5 of one of its lines",
+            ),
+            Self::NameAloneAfterADigest => formatter.write_str(
+                "an entry without a digest follows one with a digest in the same file; put the entries without a digest first, or in a file of their own",
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IgnoredLines {
+    Every,
+    WithTheDigest([u8; 16]),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MalformedIgnoreLine {
+    pub line: usize,
+    pub reason: MalformedIgnoreEntry,
 }
 
 #[derive(Debug, Default)]
 pub struct IgnoreList {
-    entries: BTreeMap<Vec<u8>, IgnoredLines>,
+    last_entry_of_each_name: BTreeMap<Vec<u8>, IgnoredLines>,
 }
 
 impl IgnoreList {
-    pub fn add_entries_from(&mut self, contents: &[u8]) -> usize {
-        let mut entry_lines = 0usize;
-        for line in lines(contents) {
-            entry_lines = entry_lines.saturating_add(1);
-            let fields: Vec<&[u8]> = without_line_ending(line)
-                .split(|byte| *byte == b':')
-                .collect();
-            let (name, digest) = match fields.as_slice() {
-                [name, digest] => (*name, md5_from_hex(digest)),
-                [name] | [_, _, name, ..] => (*name, None),
-                [] => continue,
-            };
-            let ignored = self.entries.entry(normalised(name).to_vec()).or_default();
-            match digest {
-                Some(digest) => {
-                    ignored.line_digests.insert(digest);
-                }
-                None => ignored.every_line = true,
+    pub fn add_file(&mut self, contents: &[u8]) -> Result<(), MalformedIgnoreLine> {
+        let mut a_digest_was_given = false;
+        for (index, line) in lines(contents).enumerate() {
+            let line = without_line_ending(line);
+            if line.is_empty() || line.first() == Some(&COMMENT_MARK) {
+                continue;
             }
+            let malformed = |reason| MalformedIgnoreLine {
+                line: index.saturating_add(1),
+                reason,
+            };
+            let (name, ignored) = entry(line).map_err(malformed)?;
+            match ignored {
+                IgnoredLines::WithTheDigest(_) => a_digest_was_given = true,
+                IgnoredLines::Every if a_digest_was_given => {
+                    return Err(malformed(MalformedIgnoreEntry::NameAloneAfterADigest));
+                }
+                IgnoredLines::Every => {}
+            }
+            self.last_entry_of_each_name
+                .insert(normalised(name).to_vec(), ignored);
         }
-        entry_lines
+        Ok(())
     }
 
     #[must_use]
     pub fn ignores(&self, name: &[u8], digested: &[u8]) -> bool {
-        self.entries.get(normalised(name)).is_some_and(|ignored| {
-            ignored.every_line
-                || (!ignored.line_digests.is_empty()
-                    && ignored
-                        .line_digests
-                        .contains(&<[u8; 16]>::from(Md5::digest(digested))))
-        })
+        self.last_entry_of_each_name
+            .get(normalised(name))
+            .is_some_and(|ignored| match ignored {
+                IgnoredLines::Every => true,
+                IgnoredLines::WithTheDigest(digest) => {
+                    *digest == <[u8; 16]>::from(Md5::digest(digested))
+                }
+            })
+    }
+}
+
+fn entry(line: &[u8]) -> Result<(&[u8], IgnoredLines), MalformedIgnoreEntry> {
+    let fields: Vec<&[u8]> = line.split(|byte| *byte == b':').collect();
+    match fields.as_slice() {
+        [name, digest] => md5_from_hex(digest)
+            .map(|digest| (*name, IgnoredLines::WithTheDigest(digest)))
+            .ok_or(MalformedIgnoreEntry::DigestNotMd5),
+        [_, _, name, ..] => Ok((name, IgnoredLines::Every)),
+        _ => Ok((line, IgnoredLines::Every)),
     }
 }
 
@@ -90,32 +132,91 @@ pub fn hex_value(digit: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::IgnoreList;
+    #![allow(clippy::unwrap_used)]
 
-    #[test]
-    fn a_name_is_ignored_for_each_line_whose_digest_is_listed_and_for_every_line_once_listed_alone()
-    {
-        const DIGESTS_OF_ONE_AND_OF_TWO: &[u8] = b"Test.Name:f97c5d29941bfb1b2fdab0874906ab82\n\
-            Test.Name:b8a9f715dbb64fd5c56e7783c6820a61\nTest.Name.UNOFFICIAL:B8A9F715DBB64FD5C56E7783C6820A61\n";
+    use super::{IgnoreList, MalformedIgnoreEntry, MalformedIgnoreLine};
+
+    const OF_ONE: &str = "Test.Name:f97c5d29941bfb1b2fdab0874906ab82";
+    const OF_TWO: &str = "Test.Name:B8A9F715DBB64FD5C56E7783C6820A61";
+
+    fn ignoring(files: &[&str]) -> IgnoreList {
         let mut ignored = IgnoreList::default();
-        assert_eq!(ignored.add_entries_from(DIGESTS_OF_ONE_AND_OF_TWO), 3);
-        assert!(ignored.ignores(b"Test.Name", b"one"));
-        assert!(ignored.ignores(b"Test.Name.UNOFFICIAL", b"two"));
-        assert!(!ignored.ignores(b"Test.Name", b"three"));
-        assert!(!ignored.ignores(b"Test.Other", b"one"));
-
-        ignored.add_entries_from(b"Test.Name\n");
-        assert!(ignored.ignores(b"Test.Name", b"three"));
-        assert!(!ignored.ignores(b"Test.Other", b"one"));
+        for file in files {
+            ignored.add_file(file.as_bytes()).unwrap();
+        }
+        ignored
     }
 
     #[test]
-    fn an_entry_whose_second_field_is_no_digest_or_that_names_its_database_ignores_every_line() {
-        let mut ignored = IgnoreList::default();
-        ignored.add_entries_from(b"Test.NoDigest:not-a-digest\ndatabase.ndb:12:Test.Third:rest\n");
-        assert!(ignored.ignores(b"Test.NoDigest", b"one"));
-        assert!(ignored.ignores(b"Test.Third", b"one"));
-        assert!(!ignored.ignores(b"database.ndb", b"one"));
-        assert!(!ignored.ignores(b"rest", b"one"));
+    fn the_last_entry_of_a_name_says_which_of_its_lines_are_ignored() {
+        for (entries, one, two) in [
+            (&["Test.Name"][..], true, true),
+            (&[OF_ONE], true, false),
+            (&[OF_ONE, OF_TWO], false, true),
+            (&["Test.Name", OF_TWO], false, true),
+            (
+                &["Test.Name\nTest.Name:f97c5d29941bfb1b2fdab0874906ab82\r\n"],
+                true,
+                false,
+            ),
+            (&[OF_ONE, "Test.Name"], true, true),
+            (&[OF_ONE, "Test.Other"], true, false),
+            (&["database.ndb:12:Test.Name:rest"], true, true),
+            (&["# Test.Name:not-a-digest"], false, false),
+        ] {
+            let ignored = ignoring(entries);
+            assert_eq!(ignored.ignores(b"Test.Name", b"one"), one, "{entries:?}");
+            assert_eq!(ignored.ignores(b"Test.Name", b"two"), two, "{entries:?}");
+            assert!(!ignored.ignores(b"Test.Another", b"one"), "{entries:?}");
+            assert!(!ignored.ignores(b"rest", b"one"), "{entries:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_as_debar_reports_it_ignores_the_signature_it_names() {
+        for (entry, name) in [
+            ("Test.Name.UNOFFICIAL", "Test.Name"),
+            ("Test.Name.{1}", "Test.Name"),
+            ("Test.Name.{}", "Test.Name.{2}"),
+        ] {
+            assert!(ignoring(&[entry]).ignores(name.as_bytes(), b""), "{entry}");
+        }
+    }
+
+    #[test]
+    fn an_entry_whose_second_field_is_no_md5_is_refused() {
+        let sha256 = format!("Test.Name:{}", "0".repeat(64));
+        for entry in [
+            "Test.Name:",
+            "Test.Name:not-a-digest",
+            "Test.Name:f97c5d29941bfb1b2fdab0874906ab8",
+            "Test.Name:f97c5d29941bfb1b2fdab0874906ab82 ",
+            "Test.Name:g97c5d29941bfb1b2fdab0874906ab82",
+            &sha256,
+        ] {
+            assert_eq!(
+                IgnoreList::default().add_file(format!("# a comment\n{entry}\n").as_bytes()),
+                Err(MalformedIgnoreLine {
+                    line: 2,
+                    reason: MalformedIgnoreEntry::DigestNotMd5
+                }),
+                "{entry}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_entry_without_a_digest_is_refused_after_one_with_a_digest_in_its_file() {
+        for entry in ["Test.Name", "T", "database.ndb:12:Test.Name"] {
+            let file = format!("Test.First\n{OF_ONE}\n{entry}\n");
+            assert_eq!(
+                IgnoreList::default().add_file(file.as_bytes()),
+                Err(MalformedIgnoreLine {
+                    line: 3,
+                    reason: MalformedIgnoreEntry::NameAloneAfterADigest
+                }),
+                "{entry}"
+            );
+        }
     }
 }

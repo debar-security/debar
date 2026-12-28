@@ -2,6 +2,7 @@ mod algorithms;
 mod certificates;
 mod digests;
 mod encoded_elements;
+mod purposes;
 mod rsa;
 mod signed_data;
 mod signer_info;

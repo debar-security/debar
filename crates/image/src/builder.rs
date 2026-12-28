@@ -741,6 +741,13 @@ impl ImageBuilder {
         Ok(SignatureProgramId(id))
     }
 
+    pub fn run_no_signature_program(&mut self) {
+        for program in &mut self.programs {
+            program.body = None;
+            program.proven_inert = true;
+        }
+    }
+
     pub fn add_container_signature(
         &mut self,
         signature: &ContainerSignature<'_>,

@@ -87,6 +87,7 @@ pub use extended_lines::MalformedExtendedLine;
 pub use file_type_lines::MalformedFileTypeLine;
 pub use hash_lines::MalformedLine;
 pub use icon_lines::MalformedIconLine;
+pub use ignore_list::MalformedIgnoreEntry;
 pub use indicator_documents::DocumentDamage;
 pub use logical_expression::MalformedExpression;
 pub use logical_lines::{MalformedLogicalLine, MalformedSubsignature};

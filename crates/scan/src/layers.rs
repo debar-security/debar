@@ -603,6 +603,13 @@ impl<'o> Layers<'o> {
         nearest
     }
 
+    pub(crate) fn nearest_not_made_from_another(&self) -> &Layer<'o> {
+        self.chain()
+            .layers_up()
+            .find(|layer| !layer.arrival.holds_text_made_from_a_layer())
+            .unwrap_or(&self.top_level)
+    }
+
     pub(crate) fn sighting_from(&self, levels_up: usize, sight: Sight) -> Sighting {
         let kept = self.nested.len().saturating_sub(levels_up);
         let chain = Chain {

@@ -8,7 +8,7 @@ use debar_clamav_update_rules::{
     verify_signature,
 };
 use debar_image::Provenance;
-use flate2::read::GzDecoder;
+use flate2::bufread::GzDecoder;
 use sha2::{Digest as _, Sha256};
 
 pub use debar_clamav_update_rules::ContainerHeader;
@@ -17,7 +17,7 @@ use crate::ignore_list::hex_value;
 use crate::line_text::{lines, without_line_ending};
 use crate::numbers::{leading_integer, whole_number};
 
-const PLAIN_TAR_START: &[u8] = b"COPYING";
+const GZIP_STREAM_START: &[u8] = &[0x1f, 0x8b];
 const LARGEST_PAYLOAD: u64 = 4 * 1024 * 1024 * 1024;
 const INDEX_SUFFIX: &str = ".info";
 const INDEX_SIGNATURE_PREFIX: &[u8] = b"DSIG:";
@@ -214,10 +214,10 @@ pub fn open(
         ),
         ContainerKind::Unsigned => (read_header(contents)?, Provenance::UnsignedContainer, None),
     };
-    let tar = if payload.starts_with(PLAIN_TAR_START) {
-        payload.to_vec()
+    let tar = if payload.starts_with(GZIP_STREAM_START) {
+        gunzip_every_stream(payload, LARGEST_PAYLOAD)?
     } else {
-        gunzip(payload)?
+        payload.to_vec()
     };
     let members = tar_members(&tar)?;
     let index_member = members
@@ -265,14 +265,21 @@ impl From<SignatureRefused> for ContainerError {
     }
 }
 
-fn gunzip(payload: &[u8]) -> Result<Vec<u8>, ContainerError> {
+fn gunzip_every_stream(payload: &[u8], largest: u64) -> Result<Vec<u8>, ContainerError> {
     let mut tar = Vec::new();
-    GzDecoder::new(payload)
-        .take(LARGEST_PAYLOAD.saturating_add(1))
-        .read_to_end(&mut tar)
-        .map_err(|error| ContainerError::PayloadNotGzip(error.to_string()))?;
-    if u64::try_from(tar.len()).map_or(true, |length| length > LARGEST_PAYLOAD) {
-        return Err(ContainerError::PayloadTooLarge);
+    let mut packed = payload;
+    while packed.starts_with(GZIP_STREAM_START) {
+        let unpacked = u64::try_from(tar.len()).unwrap_or(u64::MAX);
+        let mut stream = GzDecoder::new(packed);
+        stream
+            .by_ref()
+            .take(largest.saturating_sub(unpacked).saturating_add(1))
+            .read_to_end(&mut tar)
+            .map_err(|error| ContainerError::PayloadNotGzip(error.to_string()))?;
+        if u64::try_from(tar.len()).map_or(true, |length| length > largest) {
+            return Err(ContainerError::PayloadTooLarge);
+        }
+        packed = stream.into_inner();
     }
     Ok(tar)
 }
@@ -383,5 +390,65 @@ fn read_index(
             listed,
             build_seconds,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::io::Write as _;
+
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+
+    use super::{ContainerError, gunzip_every_stream};
+
+    fn stream_of(contents: &[u8]) -> Vec<u8> {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(contents).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn the_streams_of_a_payload_are_unpacked_within_one_bound_together() {
+        let half = stream_of(&[b'a'; 1000]);
+        let both = [half.clone(), half.clone()].concat();
+        assert_eq!(gunzip_every_stream(&both, 2000).unwrap(), [b'a'; 2000]);
+        assert_eq!(
+            gunzip_every_stream(&both, 1999),
+            Err(ContainerError::PayloadTooLarge)
+        );
+        assert_eq!(gunzip_every_stream(&half, 1000).unwrap(), [b'a'; 1000]);
+        assert_eq!(
+            gunzip_every_stream(&half.repeat(2000), 1000),
+            Err(ContainerError::PayloadTooLarge)
+        );
+        assert_eq!(
+            gunzip_every_stream(&stream_of(b"").repeat(20_000), 1000).unwrap(),
+            b""
+        );
+    }
+
+    #[test]
+    fn what_follows_the_streams_of_a_payload_is_left_and_a_damaged_stream_is_refused() {
+        let first = stream_of(b"first");
+        let second = stream_of(b"second");
+        for behind in [&b"\0\0\0"[..], b"text", b"\x1f"] {
+            let payload = [&first, &second, behind].concat();
+            assert_eq!(
+                gunzip_every_stream(&payload, 100).unwrap(),
+                b"firstsecond",
+                "{}",
+                behind.escape_ascii()
+            );
+        }
+        let cut = second.get(..second.len() / 2).unwrap();
+        for damaged in [cut, b"\x1f\x8b", b"\x1f\x8b\x07\0\0\0\0\0\0\0"] {
+            assert!(matches!(
+                gunzip_every_stream(&[&first, damaged].concat(), 100),
+                Err(ContainerError::PayloadNotGzip(_))
+            ));
+        }
     }
 }
