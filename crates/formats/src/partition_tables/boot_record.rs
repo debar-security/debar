@@ -97,6 +97,11 @@ impl Entry {
         self.holds != NOTHING && self.first > 0
     }
 
+    const fn lists_at_most_what_it_stands_in(&self) -> bool {
+        self.first == 0
+            && (self.says_nothing() || !self.is_extended() && !self.stands_for_a_guid_table())
+    }
+
     const fn starts_on(&self, disk_length: u64) -> bool {
         self.first > 0 && self.first.saturating_mul(SECTOR_BYTES) < disk_length
     }
@@ -177,6 +182,12 @@ impl BootRecord {
         self.entries
             .first()
             .is_some_and(Entry::stands_for_a_guid_table)
+    }
+
+    pub fn lists_at_most_the_volume_it_starts(&self) -> bool {
+        self.entries
+            .iter()
+            .all(Entry::lists_at_most_what_it_stands_in)
     }
 
     pub fn is_read_whatever_its_statuses_on(&self, disk_length: u64) -> bool {

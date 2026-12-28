@@ -1,6 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::facts::{LeftByASwitch, PartitionTable};
+use crate::file_system_volume::{FileSystemVolume, volume_told_by_its_boot_sector};
 use crate::object::Object;
 use crate::partition_tables::apple_map::{BlockSizeStated, holds_a_map_somebody_reads};
 use crate::partition_tables::boot_record::{BootRecord, SHORTEST_DISK};
@@ -42,8 +43,11 @@ fn holds_a_boot_record_somebody_reads(
     let Some(record) = BootRecord::at_sector(disk, 0)? else {
         return Ok(false);
     };
+    let starts_a_fat_volume_alone = record.lists_at_most_the_volume_it_starts()
+        && volume_told_by_its_boot_sector(disk)? == Some(FileSystemVolume::Fat);
     let stands_for_the_guid_table = beside_a_guid_table && record.lists_a_guid_table_first();
-    if stands_for_the_guid_table
+    if starts_a_fat_volume_alone
+        || stands_for_the_guid_table
         || record.is_the_header_of_a_kernel_too_short_for_its_last_entry(disk)?
     {
         return Ok(false);

@@ -667,6 +667,52 @@ fn a_volume_that_starts_with_a_boot_record_is_named_whatever_the_file_is_typed_a
     }
 }
 
+fn a_volume_that_starts_with(slots: &[Slot], mark: &[u8]) -> Vec<String> {
+    let mut volume = record_on_a_disk(slots, &[]);
+    write_at(&mut volume, 54, mark);
+    let seen = BOOT_RECORDS.scanned(&volume);
+    let of_the_file = seen
+        .report
+        .not_scanned
+        .iter()
+        .map(|left| format!("{:?}", left.what));
+    of_the_file
+        .filter(|named| named.starts_with("Content("))
+        .collect()
+}
+
+#[test]
+fn a_fat_volume_whose_boot_sector_lists_only_the_volume_itself_holds_no_table() {
+    const FAT: &str = "Content(\"fat-volume\")";
+    const TABLE: &str = "Content(\"mbr-partition-table\")";
+    let active = |holds, first| Slot {
+        status: 0x80,
+        ..slot(holds, first, 64)
+    };
+    let of_the_volume = active(0x04, 0);
+    for slots in [&[of_the_volume][..], &[NOTHING, of_the_volume]] {
+        assert_eq!(a_volume_that_starts_with(slots, b"FAT12   "), [FAT]);
+        assert_eq!(a_volume_that_starts_with(slots, b"        "), [TABLE]);
+    }
+    for beside_it in [
+        slot(0x83, 40, 2),
+        slot(0x83, 0x2800_0000, 2),
+        slot(0, 40, 0),
+        slot(0x05, 0, 64),
+        slot(0x0f, 0, 64),
+        slot(0x85, 0, 64),
+        slot(PROTECTIVE, 0, 64),
+        slot(0xed, 0, 64),
+    ] {
+        let slots = [of_the_volume, beside_it];
+        assert_eq!(
+            a_volume_that_starts_with(&slots, b"FAT12   "),
+            [FAT, TABLE],
+            "{beside_it:?}"
+        );
+    }
+}
+
 fn nested_disks(levels: usize) -> Vec<u8> {
     let mut disk = numbered(4, &[]);
     for _ in 0..levels {

@@ -55,6 +55,7 @@ What a scan finds on a disk image that holds a partition table, as a user of the
 - Every disk that bears the mark of a partition table is named, with the cause `not-built`: `mbr-partition-table`, `gpt-partition-table` or `apple-partition-map`, whatever kind of file it is taken for and wherever it is found. So a disk image with a partition table is `incomplete` when nothing is detected, also one that is whole and whose partitions were all scanned.
 - A table is named by its mark alone when other readers read it and Debar does not: an MBR, a GPT or an Apple partition map with its numbers written the other way round, an MBR whose entries all start at the first sector, and an Apple partition map in blocks of any size its driver map states.
 - An MBR that only stands for the GPT beside it is not named beside that GPT.
+- The boot sector of a FAT volume is no MBR where each of its entries is empty or starts with the volume itself, as some writers of floppy images leave it: the file is named `fat-volume` alone. With an entry that starts elsewhere, or one of an extended partition or of a GPT, it is named `mbr-partition-table` too.
 
 ## A Disk Image That Starts As Another Kind Of File Is Opened Too
 

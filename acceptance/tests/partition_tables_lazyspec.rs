@@ -700,6 +700,26 @@ fn a_disk_with_a_partition_table_is_named_though_its_partitions_are_scanned() {
             }
         }
     }
+    let fat_volume_listing = |beside_the_volume: &[Slot]| {
+        let slots = [&[slot(0x04, 0, 40)], beside_the_volume].concat();
+        let mut volume = disk_listing(&slots, &[]);
+        write_at(&mut volume, 54, b"FAT12   ");
+        volume
+    };
+    let of_a_volume_alone = bench.scanned(&fat_volume_listing(&[]));
+    assert_eq!(of_a_volume_alone.verdict, "incomplete", "{REQUIREMENT}");
+    let names = |native: &NativeScan, name: &str| native.named.iter().any(|named| named == name);
+    assert!(names(&of_a_volume_alone, "fat-volume"), "{REQUIREMENT}");
+    assert!(
+        !names(&of_a_volume_alone, "mbr-partition-table"),
+        "{REQUIREMENT}"
+    );
+    for beside_it in [slot(0x83, 8, 2), slot(0x05, 0, 40), slot(PROTECTIVE, 0, 40)] {
+        let native = bench.scanned(&fat_volume_listing(&[beside_it]));
+        for name in ["fat-volume", "mbr-partition-table"] {
+            assert!(names(&native, name), "{REQUIREMENT}: {beside_it:?}");
+        }
+    }
     for (disk, named) in [
         (ordinary_boot_record_disk(), "mbr-partition-table"),
         (ordinary_guid_disk(512), "gpt-partition-table"),
