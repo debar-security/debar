@@ -35,7 +35,8 @@ use acceptance::word_6_document::{
     WordBasicMacro, WordVersion, macro_entry, macro_table, word_document_stream,
     word_document_with_macros, word_document_without_macros,
 };
-use acceptance::zip_archive::{Member, zip_archive};
+use acceptance::xml_document::base64_lines;
+use acceptance::zip_archive::{Member, deflate, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     run, scratch_directory, write_file,
@@ -6490,6 +6491,7 @@ const CABINET_TYPES: &str = "\
 ";
 const MINI_STREAM_CUTOFF_BYTES: usize = 4096;
 const BYTES_OF_A_FILE_PAST_THE_EXTRA_MEMORY: usize = 6 << 20;
+const BYTES_OF_A_FILE_PAST_WHAT_THE_REFERENCE_READS: usize = 640 << 10;
 
 fn bytes_that_do_not_compress(length: usize) -> Vec<u8> {
     let mut state = 0x2545_f491_4f6c_dd1du64;
@@ -6687,6 +6689,83 @@ fn a_cabinet_in_an_installer_is_scanned_whole_wherever_its_sectors_lie() {
         named.contains(&"damaged-structure".to_owned()),
         "{REQUIREMENT}"
     );
+}
+
+const MAIL_AND_ARCHIVE_TYPES: &str = "\
+0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+";
+
+fn bounce_returning_an_archive_of_a_file_cut_short() -> Vec<u8> {
+    const DEFLATED: u16 = 8;
+    let contents = b"a line of the file returned\r\n".repeat(1_000);
+    let whole = deflate(&contents);
+    let archive = zip_archive(&[Member::coded(
+        "returned.txt",
+        DEFLATED,
+        0,
+        &whole[..whole.len() / 2],
+        &contents,
+    )]);
+    format!(
+        "From: a@b.example\nTo: c@d.example\nMIME-Version: 1.0\nContent-Type: text/plain\n\n\
+         could not be delivered\n\n--- Below this line is a copy of the message.\n\n\
+         From: c@d.example\nMIME-Version: 1.0\n\
+         Content-Type: multipart/mixed; boundary=\"xx\"\n\n--xx\n\
+         Content-Type: text/plain\n\nhello\n--xx\n\
+         Content-Type: application/octet-stream; name=\"a.zip\"\n\
+         Content-Transfer-Encoding: base64\n\n{}\n--xx--\n",
+        base64_lines(&archive)
+    )
+    .into_bytes()
+}
+
+const FORWARDED_IN_QUOTED_PRINTABLE: &[u8] =
+    b"From: a@b.example\nTo: c@d.example\nMIME-Version: 1.0\n\
+Content-Type: multipart/mixed; boundary=\"o\"\n\n--o\n\
+Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n\
+From: c@d.example\nSubject: y\n\
+Content-Type: multipart/mixed; boundary=3D\"--=3D_x\"\n\n----=3D_x\n\
+Content-Type: text/plain\n\nhello\n----=3D_x--\n\n--o--\n";
+
+#[test]
+fn a_mail_in_an_installer_names_what_the_same_mail_names_alone() {
+    const REQUIREMENT: &str = "A Mail In An Installer Names What The Same Mail Names Alone";
+    let (directory, compiled) = databases_with(
+        "ole2-installer-mail",
+        &[(
+            "mails.ftm",
+            &[CABINET_TYPES, MAIL_AND_ARCHIVE_TYPES].concat(),
+        )],
+    );
+    let scanned = |contents: &[u8]| scanned_at_the_defaults(&directory, &compiled, contents);
+    let beside_the_mail = bytes_that_do_not_compress(BYTES_OF_A_FILE_PAST_WHAT_THE_REFERENCE_READS);
+    for (mail, verdict_expected, names_expected) in [
+        (
+            bounce_returning_an_archive_of_a_file_cut_short(),
+            "incomplete",
+            vec!["damaged-structure".to_owned()],
+        ),
+        (FORWARDED_IN_QUOTED_PRINTABLE.to_vec(), "clean", vec![]),
+    ] {
+        let alone = File::new("returned.eml", &mail);
+        let beside = File::new("beside.bin", &beside_the_mail);
+        let installers = [vec![alone.clone()], vec![alone, beside]].map(|files| {
+            let mut packed = cabinet(&[Folder::of(CabinetCompression::Mszip, files)]).unwrap();
+            packed.resize(packed.len().max(MINI_STREAM_CUTOFF_BYTES), 0);
+            installer_of(&packed).0
+        });
+        for contents in std::iter::once(mail).chain(installers) {
+            let (verdict, _, mut named) = scanned(&contents);
+            named.dedup();
+            assert_eq!(
+                (verdict.as_str(), &named),
+                (verdict_expected, &names_expected),
+                "{REQUIREMENT}: {} bytes",
+                contents.len()
+            );
+        }
+    }
 }
 
 #[test]

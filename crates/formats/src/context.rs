@@ -711,8 +711,11 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn noting_messages_opened_in(mut self, messages_opened: &'s MessagesOpened) -> Self {
-        self.messages_opened = Some(messages_opened);
+    pub const fn noting_messages_opened_in(
+        mut self,
+        messages_opened: Option<&'s MessagesOpened>,
+    ) -> Self {
+        self.messages_opened = messages_opened;
         self
     }
 

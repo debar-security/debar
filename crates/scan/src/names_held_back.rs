@@ -30,9 +30,25 @@ impl Name {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MetIn {
-    AReadingOfOtherParts(ReadingId),
-    ATextOfAMessage(PlaceOfAName),
+pub(crate) struct MetIn {
+    pub(crate) reading: Option<ReadingId>,
+    pub(crate) text: Option<PlaceOfAName>,
+}
+
+impl MetIn {
+    pub(crate) const fn a_reading_of_other_parts(reading: ReadingId) -> Self {
+        Self {
+            reading: Some(reading),
+            text: None,
+        }
+    }
+
+    pub(crate) const fn a_text_of_a_message(place: PlaceOfAName) -> Self {
+        Self {
+            reading: None,
+            text: Some(place),
+        }
+    }
 }
 
 struct NameHeldBack {
@@ -67,7 +83,7 @@ impl NamesHeldBack {
         name: Name,
         accounts: &Accounts,
     ) -> Result<(), Name> {
-        if let (MetIn::AReadingOfOtherParts(_), Name::LeftOut(event)) = (met_in, &name)
+        if let (Some(_), Name::LeftOut(event)) = (met_in.reading, &name)
             && self.names.last().is_some_and(|held| {
                 held.met_in == met_in
                     && matches!(&held.name, Name::LeftOut(before) if before == event)
@@ -75,10 +91,10 @@ impl NamesHeldBack {
         {
             return Ok(());
         }
-        let nothing_can_answer = match met_in {
-            MetIn::AReadingOfOtherParts(_) => false,
-            MetIn::ATextOfAMessage(name) => !self.texts.may_answer(name),
-        };
+        let nothing_can_answer = met_in.reading.is_none()
+            && met_in
+                .text
+                .is_none_or(|place| !self.texts.may_answer(place));
         let is_held =
             !nothing_can_answer && self.room.admits(name.room(), UNITS_FOR_A_NAME, accounts);
         if !is_held {
@@ -95,17 +111,21 @@ impl NamesHeldBack {
         }
         let texts = self.texts.weighed();
         let answered = self.readings.answered_by_other_parts();
-        names.retain(|held| match (held.met_in, &held.name) {
-            (MetIn::AReadingOfOtherParts(reading), _) => !answered.holds(reading),
-            (MetIn::ATextOfAMessage(name), Name::LeftOut(_)) => {
-                !texts.answer(name, HeldAgainst::StatedDecoding)
-            }
-            (MetIn::ATextOfAMessage(name), Name::NotScanned(_)) => {
-                !texts.answer(name, HeldAgainst::DecodedBlock)
-            }
-            (MetIn::ATextOfAMessage(name), Name::ABinHexFileNotOpened(_)) => {
-                !texts.answer(name, HeldAgainst::OpenedBinHexFile)
-            }
+        names.retain(|held| {
+            let against = match &held.name {
+                Name::LeftOut(_) => HeldAgainst::StatedDecoding,
+                Name::NotScanned(_) => HeldAgainst::DecodedBlock,
+                Name::ABinHexFileNotOpened(_) => HeldAgainst::OpenedBinHexFile,
+            };
+            let is_answered = held
+                .met_in
+                .reading
+                .is_some_and(|reading| answered.holds(reading))
+                || held
+                    .met_in
+                    .text
+                    .is_some_and(|place| texts.answer(place, against));
+            !is_answered
         });
         names.into_iter().map(|held| held.name).collect()
     }

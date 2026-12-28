@@ -129,7 +129,7 @@ impl Held {
 
     fn damage(&mut self, text: TextId, at: Option<u64>) -> bool {
         let met_in = self.met_in(text, at);
-        self.holds(MetIn::ATextOfAMessage(met_in), left_out())
+        self.holds(MetIn::a_text_of_a_message(met_in), left_out())
     }
 
     fn damage_in_what_was_made_from(&mut self, text: TextId) -> bool {
@@ -137,7 +137,7 @@ impl Held {
             in_what_was_made_from_it: true,
             ..self.met_in(text, None)
         };
-        self.holds(MetIn::ATextOfAMessage(met_in), left_out())
+        self.holds(MetIn::a_text_of_a_message(met_in), left_out())
     }
 
     fn goes_on(&mut self, container: TextId, (from, to): (u64, u64), put_before: u8) -> TextId {
@@ -176,7 +176,7 @@ impl Held {
 
     fn uuencoded_data(&mut self, text: TextId, at: u64) {
         let met_in = self.met_in(text, Some(at));
-        assert!(self.holds(MetIn::ATextOfAMessage(met_in), not_scanned()));
+        assert!(self.holds(MetIn::a_text_of_a_message(met_in), not_scanned()));
     }
 
     fn opened_as(&mut self, text: TextId, before: TextId, content_from: u64) {
@@ -561,12 +561,43 @@ fn damage_of_a_reading_of_other_parts_is_answered_once_each_part_is_scanned() {
             .readings
             .one_read_from(LayerId(0), &[window], None, &held.accounts)
             .unwrap();
-        assert!(held.holds(MetIn::AReadingOfOtherParts(reading), left_out()));
+        assert!(held.holds(MetIn::a_reading_of_other_parts(reading), left_out()));
         if scanned {
             let place = PlaceInAContainer::read_from(LayerId(0), &[window]).unwrap();
             held.names.readings.scanned_by_itself(place);
         }
         assert_eq!(held.named(), usize::from(!scanned));
+    }
+}
+
+#[test]
+fn a_name_met_in_a_text_of_a_reading_is_answered_by_either() {
+    let window = ObjectWindow {
+        offset: 0,
+        length: 10,
+    };
+    for (the_reading_is, the_text_is, named) in [
+        (false, false, 1),
+        (true, false, 0),
+        (false, true, 0),
+        (true, true, 0),
+    ] {
+        let mut held = Held::of_a_message();
+        let reading =
+            held.names
+                .readings
+                .one_read_from(LayerId(0), &[window], None, &held.accounts);
+        let written = held.as_written(held.message, WHOLE);
+        let text = Some(held.met_in(written, None));
+        assert!(held.holds(MetIn { reading, text }, left_out()));
+        if the_reading_is {
+            let place = PlaceInAContainer::read_from(LayerId(0), &[window]).unwrap();
+            held.names.readings.scanned_by_itself(place);
+        }
+        if the_text_is {
+            held.as_stated_and_scanned(held.message, WHOLE);
+        }
+        assert_eq!(held.named(), named, "{the_reading_is} {the_text_is}");
     }
 }
 
@@ -587,7 +618,7 @@ fn a_binhex_file_opened_answers_for_the_lines_it_was_read_from() {
                 .texts
                 .was_opened_as_a_binhex_file(part, &held.accounts);
         }
-        let met_in = MetIn::ATextOfAMessage(held.met_in(held.message, Some(place)));
+        let met_in = MetIn::a_text_of_a_message(held.met_in(held.message, Some(place)));
         assert!(held.holds(met_in, Name::ABinHexFileNotOpened(left_unscanned())));
         assert_eq!(held.named(), named, "{place} {decoded:?} {opened}");
     }
@@ -605,7 +636,7 @@ fn a_binhex_file_opened_in_a_part_answers_for_the_message_around_it() {
                 .texts
                 .was_opened_as_a_binhex_file(part, &held.accounts);
         }
-        let met_in = MetIn::ATextOfAMessage(held.met_in(held.message, Some(place)));
+        let met_in = MetIn::a_text_of_a_message(held.met_in(held.message, Some(place)));
         assert!(held.holds(met_in, Name::ABinHexFileNotOpened(left_unscanned())));
         assert_eq!(held.named(), named, "{place}");
     }
@@ -647,7 +678,7 @@ fn a_name_takes_the_room_of_its_text_too() {
         assert_eq!(
             names
                 .hold_back(
-                    MetIn::AReadingOfOtherParts(reading),
+                    MetIn::a_reading_of_other_parts(reading),
                     a_programs_name(),
                     &accounts
                 )

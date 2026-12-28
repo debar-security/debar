@@ -1285,18 +1285,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn name_met_in(&mut self, text: TextId, at: Option<u64>) -> MetIn {
+    fn name_met_in(&mut self, text: TextId, at: Option<u64>) -> PlaceOfAName {
         let place = at.map(|at| {
             let mut message = self.the_message_open();
             let after = message.bytes_before(at);
             self.current_mut().places_once_decoded = Some(message.places);
             Place { at, after }
         });
-        MetIn::ATextOfAMessage(PlaceOfAName {
+        PlaceOfAName {
             text,
             place,
             in_what_was_made_from_it: self.current().within.the_text().is_none(),
-        })
+        }
     }
 
     fn note_what_was_already_read(&mut self, already_read: Vec<AlreadyRead>) {
@@ -1811,7 +1811,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             in_what_was_made_from_it: false,
         };
         self.named_unless_held_back(
-            Some(MetIn::ATextOfAMessage(left_out)),
+            Some(MetIn::a_text_of_a_message(left_out)),
             Name::LeftOut(LimitEvent {
                 limit,
                 layer: parent,
@@ -3261,6 +3261,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
+    fn messages_opened_here(&self) -> Option<&'b MessagesOpened> {
+        let may_be_answered_for = self.current().reading_of_other_parts.is_some();
+        (!may_be_answered_for).then_some(self.messages_opened)
+    }
+
     fn module_context<'c>(
         &self,
         last_part: Option<PartOutcome>,
@@ -3354,7 +3359,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             })
             .keeping_solid_blocks_within(self.solid_blocks_kept)
             .keeping_auxiliary_content_within(self.auxiliary_content_kept)
-            .noting_messages_opened_in(self.messages_opened)
+            .noting_messages_opened_in(self.messages_opened_here())
             .opening_it_as(self.current().within.the_text().map(TextId::as_an_opening))
             .watching_the_room_of(room)
             .typing_by(type_magic)
@@ -5182,7 +5187,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         } else {
             within.nearest()
         }
-        .map(|text| self.name_met_in(text, place));
+        .map(|text| MetIn::a_text_of_a_message(self.name_met_in(text, place)));
         self.named_unless_held_back(met_in, left);
     }
 
@@ -5191,7 +5196,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.content_not_scanned(WhatWasNotScanned::Content(left.what), left.cause)
         {
             self.named_unless_held_back(
-                Some(MetIn::AReadingOfOtherParts(reading)),
+                Some(MetIn::a_reading_of_other_parts(reading)),
                 Name::NotScanned(left),
             );
         }
@@ -7315,19 +7320,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn limit_event_kept(&mut self, reached: LimitEvent) {
         let current = self.current();
         let met_in = match (reached.limit, current.reading_of_other_parts) {
-            (Limit::DamagedStructure, Some(reading)) => Some(MetIn::AReadingOfOtherParts(reading)),
             (Limit::LargestEmbeddedExecutable | Limit::RegeneratedReadingMemory, Some(reading))
                 if self
                     .names_held_back
                     .readings
                     .is_of_an_object_read_past_its_part(reading) =>
             {
-                Some(MetIn::AReadingOfOtherParts(reading))
+                Some(MetIn::a_reading_of_other_parts(reading))
             }
-            (Limit::DamagedStructure | Limit::ExtraSize, _) => {
+            (limit @ (Limit::DamagedStructure | Limit::ExtraSize), reading) => {
                 let at = self.damage_in_the_lines_at;
                 let nearest = current.within.nearest();
-                nearest.map(|text| self.name_met_in(text, at))
+                let text = nearest.map(|text| self.name_met_in(text, at));
+                let reading = reading.filter(|_| limit == Limit::DamagedStructure);
+                (reading.is_some() || text.is_some()).then_some(MetIn { reading, text })
             }
             _ => None,
         };
