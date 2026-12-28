@@ -24,7 +24,7 @@ What a scan finds inside a 32-bit Windows executable packed by yC (yoda's Crypte
 
 ## A yC-Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone
 
-- An executable recognised as yC-packed whose decryptor holds an instruction the reference scanner does not run, takes more than 100,000,000 short jumps over one layer or section, returns to an instruction it has already run for the same byte, or lies before the start of the file, or that has a section starting past the end of its unpacked image, gives no unpacked object; when no packer then gives an image, `damaged-structure` is named and the scan is not wholly scanned.
+- An executable recognised as yC-packed whose decryptor holds an instruction the reference scanner does not run, takes more than 100,000,000 short jumps over one layer or section, returns to an instruction it has already run for the same byte, or lies before the start of the file, or that has a section starting past the end of its unpacked image, or a first layer that starts or ends at 4 GiB or past it, gives no unpacked object; when no packer then gives an image, `damaged-structure` is named and the scan is not wholly scanned.
 - One with an empty section before a full one whose sizes the reference scanner's UPX test refuses, ending the scan before yC, is not unpacked and names `damaged-structure`.
 - One whose entry point has fewer than 200 bytes after it in the file is not unpacked, as the reference scanner ends its scan there before trying any packer after UPX; unless a packer before then gave an image, `damaged-structure` is named and the scan is not wholly scanned.
 - With a switch line turning yC unpacking off, it is not unpacked, `yc-packed-image` is named as not scanned and the scan is not wholly scanned.

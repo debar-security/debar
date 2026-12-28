@@ -770,21 +770,30 @@ fn a_destination_past_every_slot_of_its_function_fails_the_compile() {
 }
 
 #[test]
-fn a_program_proven_inert_carries_no_code_in_the_image() {
+fn a_program_proven_inert_carries_its_code_only_when_it_runs_beside_others_at_a_hook_point() {
+    const A_LOGICAL_SIGNATURE: u64 = 256;
+    const EVERY_ELF_FILE: u64 = 261;
+    const EVERY_PDF: u64 = 258;
     let return_nothing = format!("BT{}E", fixed(RETURN_VOID, 2));
-    let inert = program_of_one_block(256, (51, 0), TRIGGER, 1, &return_nothing);
-    let compiled = compile_files(&[("test.cbc", inert.as_bytes())]).unwrap();
-    let image = Image::open(&compiled.image).unwrap();
-    let programs: Vec<_> = image
-        .signature_programs()
-        .unwrap()
-        .unwrap()
-        .programs()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(programs.len(), 1);
-    assert!(programs[0].proven_inert);
-    assert!(programs[0].body.is_none());
+    for (kind, carried) in [
+        (A_LOGICAL_SIGNATURE, false),
+        (EVERY_PDF, false),
+        (EVERY_ELF_FILE, true),
+    ] {
+        let inert = program_of_one_block(kind, (51, 0), TRIGGER, 1, &return_nothing);
+        let compiled = compile_files(&[("test.cbc", inert.as_bytes())]).unwrap();
+        let image = Image::open(&compiled.image).unwrap();
+        let programs: Vec<_> = image
+            .signature_programs()
+            .unwrap()
+            .unwrap()
+            .programs()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(programs.len(), 1);
+        assert!(programs[0].proven_inert);
+        assert_eq!(programs[0].body.is_some(), carried, "a program of {kind}");
+    }
 }
 
 #[test]

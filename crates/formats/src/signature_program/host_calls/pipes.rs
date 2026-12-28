@@ -6,13 +6,14 @@ use super::super::done_buffers::RoomTaken;
 use super::super::lent_regions::{LentBytes, LentRegion, Loan};
 use super::super::stored_blocks::Block;
 use super::super::work_of_a_run::ByteWork;
-use super::super::{ProgramInput, Run, RunStop, malformed, stopped_by_the_store};
+use super::super::{ProgramInput, Run, RunStop, malformed};
 use super::{FAILED, MOVED_PIECE, NULL_POINTER, integer, piece_of, word_result};
 
 const LARGEST_PIPE: u32 = 1 << 30;
 const LARGEST_OFFER_OF_THE_INPUT: u32 = 8_192;
 const PIPE_WORK: u64 = 2;
-const LENDING_WORK: u64 = 5;
+const INPUT_READ_WORK: u64 = 2;
+const LENDING_WORK: u64 = 2;
 const PIPE_STATE_BYTES: u64 = 88;
 const _: () = assert!(3 * (size_of::<Pipe>() + size_of::<bool>()) <= 88);
 const READ_BACK_STATE_BYTES: u64 = 72;
@@ -93,7 +94,6 @@ fn make_a_pipe(run: &mut Run<'_>, length: u32) -> Result<u32, RunStop> {
     if length == 0 || length > LARGEST_PIPE {
         return Ok(FAILED);
     }
-    run.charge_bytes(ByteWork::Fill, u64::from(length))?;
     let number = numbered_next(run)?;
     let taken = run.memory.take_room(length)?;
     run.pipes.get_or_insert_default().pipes.push(Pipe {
@@ -281,17 +281,16 @@ impl Run<'_> {
         into: &mut [u8],
     ) -> Result<(), RunStop> {
         let length = within_what_is_there(past, into.len(), self.unread_in(pipe))?;
-        self.charge_work(PIPE_WORK)?;
         let Pipe { kept, read_to, .. } = self.held(pipe)?;
         let at = read_to.checked_add(past).ok_or_else(malformed)?;
         if let Some(KeptBytes { taken, .. }) = *kept {
-            self.charge_bytes(ByteWork::Copy, length)?;
-            return self
-                .memory
-                .store()
-                .read(taken.buffer, at, into)
-                .map_err(stopped_by_the_store);
+            let from = Block {
+                buffer: taken.buffer,
+                at,
+            };
+            return from.read(self, into);
         }
+        self.charge_work(INPUT_READ_WORK)?;
         self.charge_bytes(ByteWork::ObjectRead, length)?;
         Ok(self.read_input(u64::from(at), into)?)
     }
@@ -302,18 +301,17 @@ impl Run<'_> {
         past: u32,
         bytes: &[u8],
     ) -> Result<(), RunStop> {
-        let length = within_what_is_there(past, bytes.len(), self.room_in(pipe))?;
-        self.charge_work(PIPE_WORK)?;
-        self.charge_bytes(ByteWork::Copy, length)?;
+        within_what_is_there(past, bytes.len(), self.room_in(pipe))?;
         let Pipe {
             kept, written_to, ..
         } = self.held(pipe)?;
         let at = written_to.checked_add(past).ok_or_else(malformed)?;
         let KeptBytes { taken, .. } = kept.ok_or_else(malformed)?;
-        self.memory
-            .store()
-            .write(taken.buffer, at, bytes)
-            .map_err(stopped_by_the_store)
+        let to = Block {
+            buffer: taken.buffer,
+            at,
+        };
+        to.write(self, bytes)
     }
 
     pub fn pipe_was_read(&mut self, pipe: PipeNumber, bytes: u32) -> bool {
@@ -372,8 +370,6 @@ impl Run<'_> {
             let taken = length.saturating_sub(copied).min(MOVED_PIECE);
             let piece = piece_of(piece, taken)?;
             self.read_from_pipe(pipe, copied, piece)?;
-            self.charge_work(PIPE_WORK)?;
-            self.charge_bytes(ByteWork::TableWrite, u64::from(taken))?;
             into.moved(u64::from(copied))?.write(self, piece)?;
             copied = copied.saturating_add(taken);
         }

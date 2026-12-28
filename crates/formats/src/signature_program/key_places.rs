@@ -5,8 +5,6 @@ pub const FIRST_PLACES: u32 = 64;
 const PLACE_BYTES: u64 = 8;
 const PLACES_READ_TOGETHER: u32 = 64;
 const BYTES_READ_TOGETHER: usize = 512;
-pub const PLACE_READ_WORK: u64 = 2;
-const PLACE_WRITE_WORK: u64 = 2;
 
 pub const EMPTY: u64 = 0;
 
@@ -70,15 +68,13 @@ impl KeyPlaces {
         self.block.moved(u64::from(at).saturating_mul(PLACE_BYTES))
     }
 
-    pub fn read(&self, run: &mut Run<'_>, at: u32) -> Result<u64, RunStop> {
-        run.charge_work(PLACE_READ_WORK)?;
+    pub fn read(&self, run: &Run<'_>, at: u32) -> Result<u64, RunStop> {
         let mut held = [0u8; 8];
         self.place(at)?.read(run, &mut held)?;
         Ok(u64::from_le_bytes(held))
     }
 
-    pub fn write(&self, run: &mut Run<'_>, at: u32, held: u64) -> Result<(), RunStop> {
-        run.charge_work(PLACE_WRITE_WORK)?;
+    pub fn write(&self, run: &Run<'_>, at: u32, held: u64) -> Result<(), RunStop> {
         self.place(at)?.write(run, &held.to_le_bytes())
     }
 

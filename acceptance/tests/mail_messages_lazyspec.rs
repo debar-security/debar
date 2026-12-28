@@ -2051,6 +2051,260 @@ Content-Transfer-Encoding: 8bit\n\0nicht gefunden\0ja\0"
     }
 }
 
+const CONTAINER_SIGNATURES: &str = "\
+Test.Named:CL_TYPE_MAIL:*:^invoice__1_\\.exe$:*:*:*:*:*:*
+Test.AnyContainer:*:*:^invoice__1_\\.exe$:7:7:0:0:77:*
+Test.NoName:CL_TYPE_MAIL:*:^attachment$:3-5:4:*:*:*:*
+Test.HighestBitLost:CL_TYPE_MAIL:*:^cafC_$:*:*:*:*:*:*
+Test.PercentEncoded:CL_TYPE_MAIL:*:^caf__$:*:*:*:*:*:*
+Test.CutAtTheEr:CL_TYPE_MAIL:*:^_P_P_P3P_P2P_Q$:*:*:*:*:*:*
+Test.CutAtTheDash:CL_TYPE_MAIL:*:^_Rechnungb$:*:*:*:*:*:*
+Test.CutAtAByteOfNoBits:CL_TYPE_MAIL:*:^ab$:*:*:*:*:*:*
+Test.Dash:CL_TYPE_MAIL:*:^x_y$:*:*:*:*:*:*
+Test.EmptyPart:CL_TYPE_MAIL:*:^empty$:0:0:*:*:*:*
+Test.HeadersNameIt:CL_TYPE_MAIL:*:^stated$:*:*:*:*:*:*
+Test.Unknown:CL_TYPE_MAIL:*:^unknown$:*:*:*:*:*:*
+Test.Shown:CL_TYPE_MAIL:*:^mixedtextportion$:*:*:*:*:*:*
+Test.Attached:CL_TYPE_MAIL:*:^textportion$:*:*:*:*:*:*
+Test.Bounced:CL_TYPE_MAIL:*:^bounce$:*:*:*:*:*:*
+Test.Yenc:CL_TYPE_MAIL:*:^y_1\\.bin$:3:3:*:*:*:*
+Test.Large:CL_TYPE_MAIL:*:*:3000-3000:*:*:*:*:*
+Test.OtherSize:CL_TYPE_MAIL:*:^invoice__1_\\.exe$:8-0:*:*:*:*:*
+Test.Archive:CL_TYPE_ZIP:*:^invoice__1_\\.exe$:*:*:*:*:*:*
+Test.LaterPosition:CL_TYPE_MAIL:*:*:*:*:*:1:*:*
+Test.Encrypted:CL_TYPE_MAIL:*:*:*:*:1:*:*:*
+";
+
+const AN_ATTACHED_MESSAGE_WITH_A_FILE: &str = "Content-Type: message/rfc822\n\nFrom: c@d.e\nContent-Type: application/x; name=\"invoice (1).exe\"\nContent-Transfer-Encoding: base64\n\nQUJDREVGRw==\n";
+
+type NamedPart = (&'static str, Vec<u8>, Vec<&'static str>);
+
+fn with_an_attachment(headers: &str, body: &str) -> Vec<u8> {
+    mail(&multipart(
+        "mixed",
+        &[&format!(
+            "Content-Type: application/octet-stream{headers}\n\n{body}\n"
+        )],
+    ))
+    .into_bytes()
+}
+
+fn messages_with_a_name_stated_in_each_way() -> Vec<NamedPart> {
+    vec![
+        (
+            "a quoted name",
+            with_an_attachment(
+                "; name=\"invoice (1).exe\"\nContent-Transfer-Encoding: base64",
+                "QUJDREVGRw==",
+            ),
+            vec!["Test.AnyContainer.UNOFFICIAL", "Test.Named.UNOFFICIAL"],
+        ),
+        (
+            "an encoded name",
+            with_an_attachment(
+                "\nContent-Transfer-Encoding: base64\nContent-Disposition: attachment; filename=\"=?utf-8?B?aW52b2ljZSAoMSkuZXhl?=\"",
+                "QUJDREVGRw==",
+            ),
+            vec!["Test.AnyContainer.UNOFFICIAL", "Test.Named.UNOFFICIAL"],
+        ),
+        (
+            "a name before other quoted words, on a line folded into none",
+            mail(&multipart(
+                "mixed",
+                &["\tfilename=\"invoice (1).exe\"; size=7; x=\"y\"\nContent-Type: application/x\nContent-Transfer-Encoding: base64\n\nQUJDREVGRw==\n"],
+            ))
+            .into_bytes(),
+            vec!["Test.AnyContainer.UNOFFICIAL", "Test.Named.UNOFFICIAL"],
+        ),
+        (
+            "a name beside a disposition without one",
+            with_an_attachment(
+                "; name=\"invoice (1).exe\"\nContent-Disposition: attachment\nContent-Transfer-Encoding: base64",
+                "QUJDREVGRw==",
+            ),
+            vec!["Test.Unknown.UNOFFICIAL"],
+        ),
+        (
+            "a name outside ASCII, written as it is",
+            with_an_attachment(
+                "; name=\"caf\u{e9}\"\nContent-Transfer-Encoding: base64",
+                "QUJDREVGRw==",
+            ),
+            vec!["Test.HighestBitLost.UNOFFICIAL"],
+        ),
+        (
+            "a name outside ASCII, percent-encoded",
+            with_an_attachment(
+                "\nContent-Disposition: attachment; filename*=utf-8''caf%C3%A9\nContent-Transfer-Encoding: base64",
+                "QUJDREVGRw==",
+            ),
+            vec!["Test.PercentEncoded.UNOFFICIAL"],
+        ),
+        (
+            "a name outside ASCII, in an encoded word",
+            with_an_attachment(
+                "; name=\"=?utf-8?B?Y2Fmw6k=?=\"\nContent-Transfer-Encoding: base64",
+                "QUJDREVGRw==",
+            ),
+            vec!["Test.HighestBitLost.UNOFFICIAL"],
+        ),
+        (
+            "a Cyrillic name, in an encoded word",
+            with_an_attachment(
+                "\nContent-Disposition: attachment; filename=\"=?UTF-8?B?0JTQvtCz0L7QstC+0YAuZXhl?=\"\nContent-Transfer-Encoding: base64",
+                "QUJDREVGRw==",
+            ),
+            vec!["Test.CutAtTheEr.UNOFFICIAL"],
+        ),
+        (
+            "a name with a dash of typography, written as it is",
+            with_an_attachment(
+                "\nContent-Disposition: attachment; filename=\"Rechnung\u{2013}2024.exe\"\nContent-Transfer-Encoding: base64",
+                "QUJDREVGRw==",
+            ),
+            vec!["Test.CutAtTheDash.UNOFFICIAL"],
+        ),
+        (
+            "a percent-encoded name with a byte of no bits",
+            with_an_attachment(
+                "\nContent-Disposition: attachment; filename*=utf-8''ab%00.exe\nContent-Transfer-Encoding: base64",
+                "QUJDREVGRw==",
+            ),
+            vec!["Test.CutAtAByteOfNoBits.UNOFFICIAL"],
+        ),
+        (
+            "a name with a dash",
+            with_an_attachment(
+                "; name=\"x-y\"\nContent-Transfer-Encoding: base64",
+                "QUJDREVGRw==",
+            ),
+            vec!["Test.Dash.UNOFFICIAL"],
+        ),
+    ]
+}
+
+fn messages_with_named_parts() -> Vec<NamedPart> {
+    let large = Base64::encode_string(&[b'a'; 3000]);
+    let yenc_named = |headers: &str| {
+        mail(&multipart("mixed", &[&format!(
+            "Content-Type: application/octet-stream{headers}\n\n=ybegin line=128 size=3 name=y 1.bin\t \nKKK\n=yend size=3\n"
+        )]))
+        .into_bytes()
+    };
+    vec![
+        (
+            "a text message attached without an encoding",
+            mail(&multipart(
+                "mixed",
+                &["Content-Type: message/rfc822\n\nFrom: c@d.e\nContent-Type: text/plain\n\nwords\n"],
+            ))
+            .into_bytes(),
+            vec![],
+        ),
+        (
+            "no name",
+            with_an_attachment("\nContent-Transfer-Encoding: base64", "QUJDRA=="),
+            vec!["Test.NoName.UNOFFICIAL"],
+        ),
+        (
+            "a page shown in the message",
+            mail(&multipart(
+                "mixed",
+                &["Content-Type: text/html; name=page.html\n\n<p>hello</p>\n"],
+            ))
+            .into_bytes(),
+            vec!["Test.Shown.UNOFFICIAL"],
+        ),
+        (
+            "a message attached in base64",
+            mail(&multipart(
+                "mixed",
+                &["Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\nRnJvbTogYUBiLmMK\n"],
+            ))
+            .into_bytes(),
+            vec!["Test.Attached.UNOFFICIAL"],
+        ),
+        (
+            "a yEnc file",
+            yenc_named("; name=stated\nContent-Transfer-Encoding: x-yencode"),
+            vec!["Test.Yenc.UNOFFICIAL"],
+        ),
+        (
+            "a yEnc file whose headers state no encoding",
+            yenc_named("; name=stated"),
+            vec!["Test.HeadersNameIt.UNOFFICIAL"],
+        ),
+        (
+            "a part that decodes to nothing",
+            with_an_attachment("; name=empty\nContent-Transfer-Encoding: base64", "===="),
+            vec!["Test.EmptyPart.UNOFFICIAL"],
+        ),
+        (
+            "a bounced message",
+            b"From: a@b.c\n\nReturned:\nReceived: from x by y\nSubject: x\nContent-Type: application/x\n\nbody\n".to_vec(),
+            vec!["Test.Bounced.UNOFFICIAL"],
+        ),
+        (
+            "a part longer than the scan size left",
+            with_an_attachment("\nContent-Transfer-Encoding: base64", &large),
+            vec!["Test.Large.UNOFFICIAL"],
+        ),
+        (
+            "a text sent as it is",
+            b"From: a@b.c\nContent-Type: text/plain; name=\"invoice (1).exe\"\n\nhello\n".to_vec(),
+            vec![],
+        ),
+    ]
+}
+
+#[test]
+fn a_container_signature_for_mail_is_tested_on_the_attachments_of_a_mail_message() {
+    const REQUIREMENT: &str =
+        "A Container Signature For Mail Is Tested On The Attachments Of A Mail Message";
+    let directory = scratch_directory("mail-container-signatures").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    for (name, contents) in [
+        ("types.ftm", FILE_TYPES),
+        ("local.cdb", CONTAINER_SIGNATURES),
+    ] {
+        write_file(&databases.join(name), contents.as_bytes()).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "containers").unwrap();
+    let input = directory.join("input");
+    let cases = messages_with_a_name_stated_in_each_way()
+        .into_iter()
+        .chain(messages_with_named_parts());
+    for (case, message, expected) in cases {
+        write_file(&input, &message).unwrap();
+        let found = comparison_report_objects(
+            &compiled.image,
+            &["--every-match", "--max-scan-size", "5000"],
+            &input,
+            &directory,
+        )
+        .unwrap();
+        assert_eq!(distinct(&found[0]), expected, "{REQUIREMENT}: {case}");
+        for part in found.iter().skip(1) {
+            assert!(distinct(part).is_empty(), "{REQUIREMENT}: {case}");
+        }
+    }
+    let around_a_message = mail(&multipart("mixed", &[AN_ATTACHED_MESSAGE_WITH_A_FILE]));
+    write_file(&input, around_a_message.as_bytes()).unwrap();
+    let found =
+        comparison_report_objects(&compiled.image, &["--every-match"], &input, &directory).unwrap();
+    let reported: Vec<_> = found.iter().map(distinct).collect();
+    assert_eq!(
+        reported,
+        [
+            vec![],
+            vec!["Test.AnyContainer.UNOFFICIAL", "Test.Named.UNOFFICIAL"],
+            vec![],
+        ],
+        "{REQUIREMENT}: a file in a message attached without an encoding"
+    );
+}
+
 fn nested_multiparts(levels: usize) -> Vec<u8> {
     let mut message = String::from("From: a@b.c\n");
     for level in 1..=levels {

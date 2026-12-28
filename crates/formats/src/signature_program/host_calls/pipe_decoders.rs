@@ -15,7 +15,7 @@ use crate::limits::Limit;
 use crate::lzma_decoder::{LzmaAnswer, LzmaInPasses, LzmaProperties};
 
 const STREAM_WORK: u64 = 2;
-const STREAM_OPENED_WORK: u64 = 20;
+const STREAM_OPENED_WORK: u64 = 8;
 const STREAM_FED_WORK: u64 = 20;
 const SCAN_TIME_FOR_A_UNIT_OF_DECODING: u64 = 2;
 const STREAM_STATE_BYTES: u64 = 48;
@@ -395,8 +395,9 @@ const fn out_of_decoder_memory() -> RunStop {
 }
 
 fn out_of_work(run: &mut Run<'_>) -> RunStop {
-    let left = run.work.left();
-    run.work
+    let left = run.memory.work().left();
+    run.memory
+        .work()
         .charge(left)
         .err()
         .unwrap_or(RunStop::Limit(ProgramLimit::Work))
@@ -417,7 +418,7 @@ struct DecodingCharged {
 
 impl DecodingCharged {
     fn for_what_is_left_of(run: &Run<'_>) -> Self {
-        let left = run.work.left();
+        let left = run.memory.work().left();
         Self {
             meter: WorkMeter::allowing(left.saturating_mul(SCAN_TIME_FOR_A_UNIT_OF_DECODING)),
             charged: 0,
@@ -431,7 +432,7 @@ impl DecodingCharged {
             .div_ceil(SCAN_TIME_FOR_A_UNIT_OF_DECODING);
         let more = done.saturating_sub(self.charged);
         self.charged = done;
-        if more > run.work.left() {
+        if more > run.memory.work().left() {
             return Err(out_of_work(run));
         }
         run.charge_work(more)

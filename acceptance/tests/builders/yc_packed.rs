@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 pub const MARKER: &[u8] = b"DEBARYCMARKER";
 const CLEAR_MARKER: &[u8] = b"DEBARYCCLEAR!";
@@ -148,13 +148,13 @@ fn inverse_of(program: &[u8]) -> Inverse {
 }
 
 pub struct Encrypter {
-    inverses: HashMap<Vec<u8>, Inverse>,
+    inverses: BTreeMap<Vec<u8>, Inverse>,
 }
 
 impl Encrypter {
     pub fn new() -> Self {
         Self {
-            inverses: HashMap::new(),
+            inverses: BTreeMap::new(),
         }
     }
 

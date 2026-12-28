@@ -1,7 +1,7 @@
 use std::fmt;
 use std::num::NonZeroU32;
 
-use debar_image::{Indicator, KindCondition, SizeCondition};
+use debar_image::{Indicator, KindCondition, ObjectKind, SizeCondition};
 use regex_syntax::hir::Hir;
 
 use crate::extended_lines::without_trailer;
@@ -17,6 +17,7 @@ const FEWEST_FIELDS: usize = 10;
 const MOST_FIELDS: usize = 12;
 const ANY: &[u8] = b"*";
 const RANGE_SEPARATOR: u8 = b'-';
+const POSITION_OF_EVERY_MAIL_PART: u64 = 0;
 const SIZE_STANDING_FOR_ANY: u32 = u32::MAX;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +131,12 @@ pub fn read_line<'a>(
     let Some(name) = name else {
         return Ok(ReadContainerLine::NeverReports);
     };
+    let matches_a_mail_part = encrypted != Some(true)
+        && position.holds(POSITION_OF_EVERY_MAIL_PART)
+        && some_size_holds_for_both(compressed_size, real_size);
+    if is_a_mail_message(container) && !matches_a_mail_part {
+        return Ok(ReadContainerLine::NeverReports);
+    }
     Ok(ReadContainerLine::Signature(ContainerLine {
         name,
         indicator: indicator_named(name),
@@ -142,6 +149,29 @@ pub fn read_line<'a>(
         position,
         stated_check: None,
     }))
+}
+
+const fn is_a_mail_message(container: KindCondition) -> bool {
+    matches!(
+        container,
+        KindCondition::Kind(ObjectKind::Mail | ObjectKind::Mhtml)
+    )
+}
+
+fn some_size_holds_for_both(one: SizeCondition, other: SizeCondition) -> bool {
+    let (lowest, highest) = sizes_held(one);
+    let (other_lowest, other_highest) = sizes_held(other);
+    lowest.max(other_lowest) <= highest.min(other_highest)
+}
+
+fn sizes_held(condition: SizeCondition) -> (u32, u32) {
+    match condition {
+        SizeCondition::Any => (0, u32::MAX),
+        SizeCondition::Exactly(size) => (size, size),
+        SizeCondition::Between { lowest, highest } => {
+            (lowest.unwrap_or(0), highest.unwrap_or(u32::MAX))
+        }
+    }
 }
 
 pub fn loaded_name(field: &[u8]) -> Option<&[u8]> {
@@ -157,6 +187,7 @@ fn size_condition(text: &[u8]) -> Result<SizeCondition, MalformedContainerLine> 
         let bound = |value: u32| (value != 0).then_some(value);
         return Ok(match lowest {
             SIZE_STANDING_FOR_ANY => SizeCondition::Any,
+            lowest if lowest == highest => SizeCondition::Exactly(lowest),
             lowest => SizeCondition::Between {
                 lowest: bound(lowest),
                 highest: bound(highest),
@@ -188,10 +219,36 @@ mod tests {
             (b"2- +9x", between(Some(2), Some(9))),
             (b"0-9", between(None, Some(9))),
             (b"2-0", between(Some(2), None)),
+            (b"0-0", Ok(SizeCondition::Exactly(0))),
+            (b"7-7", Ok(SizeCondition::Exactly(7))),
             (b"+7", Err(MalformedContainerLine::Size)),
             (b"2-", Err(MalformedContainerLine::Size)),
         ] {
             assert_eq!(size_condition(field), condition, "{}", field.escape_ascii());
+        }
+    }
+
+    #[test]
+    fn a_signature_no_part_of_a_mail_message_can_match_never_reports() {
+        let read = |container: &str, fields: &str| {
+            let line = format!("Own.Name:{container}:*:*:{fields}:*:*");
+            read_line(line.as_bytes(), &IgnoreList::default())
+                != Ok(ReadContainerLine::NeverReports)
+        };
+        for (fields, reports) in [
+            ("*:*:*:*", true),
+            ("5:5:0:0", true),
+            ("0-5:5-0:*:0-3", true),
+            ("*:*:1:*", false),
+            ("*:*:*:1", false),
+            ("*:*:*:1-0", false),
+            ("5:6:*:*", false),
+            ("0-5:6-0:*:*", false),
+        ] {
+            assert_eq!(read("CL_TYPE_MAIL", fields), reports, "{fields}");
+            assert_eq!(read("CL_TYPE_MHTML", fields), reports, "{fields}");
+            assert!(read("CL_TYPE_ZIP", fields), "{fields}");
+            assert!(read("*", fields), "{fields}");
         }
     }
 }

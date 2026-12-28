@@ -15,6 +15,7 @@ memchr.workspace = true
 
 [dev-dependencies]
 cap.workspace = true
+lzma-rust2 = { workspace = true, features = ["encoder"] }
 regex-syntax.workspace = true
 
 [lints]

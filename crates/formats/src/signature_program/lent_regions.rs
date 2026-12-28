@@ -1,9 +1,10 @@
 use std::cell::Cell;
 use std::num::NonZeroU32;
 
+use super::priced_store::PricedStore;
 use super::stored_blocks::Block;
-use super::{RunStop, malformed, stopped_by_the_store};
-use crate::program_buffers::{ProgramBuffer, ProgramBuffers};
+use super::{RunStop, malformed};
+use crate::program_buffers::ProgramBuffer;
 
 const RECORD_BYTES: u32 = 16;
 const RECORDS_IN_A_PAGE: u32 = 256;
@@ -13,8 +14,7 @@ const RECENT_SLOTS: usize = 8;
 const ALWAYS: u32 = 0;
 const OF_THE_OBJECT: u32 = u32::MAX;
 const SHARED_UNTIL_WRITTEN: u32 = u32::MAX - 1;
-const REMEMBERED_WORK: u64 = 1;
-const READ_AGAIN_WORK: u64 = 5;
+const LOOKUP_WORK: u64 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Loan(NonZeroU32);
@@ -115,7 +115,7 @@ impl LentRegions {
         self.pages.push(page);
     }
 
-    pub fn lend(&mut self, store: &dyn ProgramBuffers, region: LentRegion) -> Result<u32, RunStop> {
+    pub fn lend(&mut self, store: &PricedStore<'_>, region: LentRegion) -> Result<u32, RunStop> {
         let index = self.count;
         self.record(store, index, region)?;
         self.count = index.checked_add(1).ok_or_else(malformed)?;
@@ -124,14 +124,11 @@ impl LentRegions {
 
     pub fn record(
         &self,
-        store: &dyn ProgramBuffers,
+        store: &PricedStore<'_>,
         index: u32,
         region: LentRegion,
     ) -> Result<(), RunStop> {
-        let (page, at) = self.record_place(index)?;
-        store
-            .write(page, at, &region.record())
-            .map_err(stopped_by_the_store)?;
+        store.write(self.record_place(index)?, &region.record())?;
         self.remember(index, region);
         Ok(())
     }
@@ -150,30 +147,16 @@ impl LentRegions {
         }
     }
 
-    pub fn holds(&self, index: u32) -> bool {
-        index < self.count
-    }
-
-    pub fn lookup_work(&self, index: u32) -> u64 {
-        if self.remembered(index).is_some() {
-            REMEMBERED_WORK
-        } else {
-            READ_AGAIN_WORK
-        }
-    }
-
-    pub fn region(&self, store: &dyn ProgramBuffers, index: u32) -> Result<Lent, RunStop> {
-        if !self.holds(index) {
+    pub fn region(&self, store: &PricedStore<'_>, index: u32) -> Result<Lent, RunStop> {
+        if index >= self.count {
             return Ok(Lent::NotThisNumber);
         }
+        store.work.charge(LOOKUP_WORK)?;
         let region = if let Some(region) = self.remembered(index) {
             region
         } else {
-            let (page, at) = self.record_place(index)?;
             let mut record = [0u8; 16];
-            store
-                .read(page, at, &mut record)
-                .map_err(stopped_by_the_store)?;
+            store.read(self.record_place(index)?, &mut record)?;
             let region = LentRegion::of_record(&record);
             self.remember(index, region);
             region
@@ -207,13 +190,16 @@ impl LentRegions {
         }
     }
 
-    fn record_place(&self, index: u32) -> Result<(ProgramBuffer, u32), RunStop> {
-        let page = usize::try_from(index / RECORDS_IN_A_PAGE)
+    fn record_place(&self, index: u32) -> Result<Block, RunStop> {
+        let buffer = usize::try_from(index / RECORDS_IN_A_PAGE)
             .ok()
             .and_then(|page| self.pages.get(page))
+            .copied()
             .ok_or_else(malformed)?;
-        let within = (index % RECORDS_IN_A_PAGE).saturating_mul(RECORD_BYTES);
-        Ok((*page, within))
+        Ok(Block {
+            buffer,
+            at: (index % RECORDS_IN_A_PAGE).saturating_mul(RECORD_BYTES),
+        })
     }
 }
 

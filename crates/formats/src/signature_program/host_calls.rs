@@ -1,3 +1,4 @@
+mod computations;
 mod pipe_decoders;
 mod pipes;
 mod sets_and_maps;
@@ -58,9 +59,10 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         }
         HostCall::FindInObject => {
             let length = integer(run, arguments, 1)?;
-            let needle = checked_needle(
+            let needle = checked_bytes(
                 run,
                 arguments,
+                0,
                 length,
                 PointerCheck::LengthUnlessFrameVariable,
             )?;
@@ -74,7 +76,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         }
         HostCall::FindInObjectWithin => {
             let length = integer(run, arguments, 1)?;
-            let needle = checked_needle(run, arguments, length, PointerCheck::Length)?;
+            let needle = checked_bytes(run, arguments, 0, length, PointerCheck::Length)?;
             let limit = integer(run, arguments, 2)?.cast_signed();
             find(run, needle, length, limit)
         }
@@ -136,6 +138,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         HostCall::DocumentObjectBytes => return document_object_bytes(run, arguments),
         HostCall::ChooseContentKind => choose_content_kind(run, arguments),
         HostCall::SwitchInput => switch_input(run, arguments),
+        HostCall::Compute(computation) => computations::compute(run, computation, arguments),
         HostCall::OnSetsAndMaps(call) => return sets_and_maps::answered(run, call, arguments),
         HostCall::OnPipes(call) => return pipes::answered(run, call, arguments),
         HostCall::OnStreams(call) => return pipe_decoders::answered(run, call, arguments),
@@ -220,6 +223,10 @@ fn read_object(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunSt
         size,
         PointerCheck::LengthUnlessFrameVariable,
     )?;
+    read_object_into(run, buffer, size)
+}
+
+fn read_object_into(run: &mut Run<'_>, buffer: Pointer, size: u32) -> Result<u32, RunStop> {
     let Some(remaining) = run.input_length.checked_sub(run.position) else {
         return Ok(if size == 0 { 0 } else { FAILED });
     };
@@ -272,18 +279,19 @@ fn seek(run: &mut Run<'_>, offset: i32, whence: u32) -> u32 {
     u32::try_from(run.position & u64::from(u32::MAX)).unwrap_or(0)
 }
 
-struct CheckedNeedle {
+struct CheckedBytes {
     pointer: Pointer,
     held: Option<Range<usize>>,
 }
 
-fn checked_needle(
+fn checked_bytes(
     run: &Run<'_>,
     arguments: Arguments<'_>,
+    index: usize,
     length: u32,
     check: PointerCheck,
-) -> Result<CheckedNeedle, RunStop> {
-    let given = operand(arguments, 0)?;
+) -> Result<CheckedBytes, RunStop> {
+    let given = operand(arguments, index)?;
     let pointer = run.pointer(given)?;
     let held = match (check, given) {
         (PointerCheck::LengthUnlessFrameVariable, Operand::FrameAddress(_)) => {
@@ -295,15 +303,10 @@ fn checked_needle(
         }
         _ => run.memory.held_range(pointer, length)?,
     };
-    Ok(CheckedNeedle { pointer, held })
+    Ok(CheckedBytes { pointer, held })
 }
 
-fn find(
-    run: &mut Run<'_>,
-    checked: CheckedNeedle,
-    length: u32,
-    limit: i32,
-) -> Result<u32, RunStop> {
+fn find(run: &mut Run<'_>, checked: CheckedBytes, length: u32, limit: i32) -> Result<u32, RunStop> {
     if length > LONGEST_NEEDLE || length == 0 || limit <= 0 {
         return Ok(FAILED);
     }
@@ -324,7 +327,6 @@ fn find(
         memory,
         piece,
         search_needle,
-        work,
         position,
         input_length,
         ..
@@ -333,9 +335,10 @@ fn find(
         Some(range) => memory.held_bytes_in(range).ok_or_else(malformed)?,
         None => piece_of(search_needle, length)?,
     };
-    let mut search = NeedleSearch::of(needle);
     let limit = u64::from(limit.cast_unsigned());
     let mut at = *position & u64::from(u32::MAX);
+    let searched = limit.min(*input_length).saturating_sub(at);
+    let mut search = NeedleSearch::prepared_for(needle, searched, memory.work())?;
     loop {
         if at > limit {
             return Ok(FAILED);
@@ -345,10 +348,12 @@ fn find(
         if available < u64::from(length) {
             return Ok(FAILED);
         }
-        work.charge_bytes(ByteWork::ObjectSearch, available)?;
+        memory
+            .work()
+            .charge_bytes(ByteWork::ObjectSearch, available)?;
         let chunk = piece_of(piece, u32::try_from(available).map_err(|_| malformed())?)?;
         input.read_at(*object, &**content, at, chunk)?;
-        if let Some(found) = search.first_in(chunk, work)? {
+        if let Some(found) = search.first_in(chunk, memory.work())? {
             let found = at.saturating_add(u64::try_from(found).unwrap_or(u64::MAX));
             return Ok(u32::try_from(found & u64::from(u32::MAX)).unwrap_or(FAILED));
         }
@@ -453,32 +458,49 @@ fn allocate(run: &mut Run<'_>, length: u32) -> Result<u64, RunStop> {
     if length == 0 || length > run.rules.largest_buffer {
         return Ok(NULL_POINTER);
     }
-    run.charge_bytes(ByteWork::Fill, u64::from(length))?;
     Ok(run.memory.allocate(length)?.0)
 }
 
 fn find_in_memory(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
     let haystack_length = integer(run, arguments, 1)?;
-    let haystack = checked_pointer(run, arguments, 0, haystack_length, PointerCheck::Length)?;
+    let haystack = checked_bytes(run, arguments, 0, haystack_length, PointerCheck::Length)?;
     let needle_length = integer(run, arguments, 3)?;
-    let needle = checked_pointer(run, arguments, 2, needle_length, PointerCheck::Length)?;
+    let needle = checked_bytes(run, arguments, 2, needle_length, PointerCheck::Length)?;
     if haystack_length == 0 || needle_length == 0 || needle_length > haystack_length {
         return Ok(FAILED);
     }
-    if needle == haystack {
+    if needle.pointer == haystack.pointer {
         return Ok(0);
     }
-    let searched = MemorySearch {
-        haystack,
-        haystack_length,
-        needle,
-        needle_length,
-    };
-    if let Some(found) = searched.found_in_held_regions(run)? {
-        return Ok(found);
+    if let (Some(haystack), Some(needle)) = (&haystack.held, &needle.held) {
+        return find_in_held_regions(run, haystack, needle);
     }
     run.charge_work(MEMORY_SEARCH_THROUGH_BUFFERS_WORK)?;
+    let searched = MemorySearch {
+        haystack: haystack.pointer,
+        haystack_length,
+        needle: needle.pointer,
+        needle_length,
+    };
     searched.found_through_pieces(run)
+}
+
+fn find_in_held_regions(
+    run: &mut Run<'_>,
+    haystack: &Range<usize>,
+    needle: &Range<usize>,
+) -> Result<u32, RunStop> {
+    run.charge_bytes(ByteWork::ObjectSearch, bytes_counted(haystack.len()))?;
+    let memory = &run.memory;
+    let work = memory.work();
+    let held = |range: &Range<usize>| memory.held_bytes_in(range.clone()).ok_or_else(malformed);
+    let haystack = held(haystack)?;
+    let found = NeedleSearch::prepared_for(held(needle)?, bytes_counted(haystack.len()), work)?
+        .first_in(haystack, work)?;
+    match found {
+        Some(found) => u32::try_from(found).map_err(|_| malformed()),
+        None => Ok(FAILED),
+    }
 }
 
 struct MemorySearch {
@@ -489,23 +511,6 @@ struct MemorySearch {
 }
 
 impl MemorySearch {
-    fn found_in_held_regions(&self, run: &mut Run<'_>) -> Result<Option<u32>, RunStop> {
-        let (Some(haystack), Some(needle)) = (
-            run.memory.held_range(self.haystack, self.haystack_length)?,
-            run.memory.held_range(self.needle, self.needle_length)?,
-        ) else {
-            return Ok(None);
-        };
-        run.charge_bytes(ByteWork::ObjectSearch, u64::from(self.haystack_length))?;
-        let Run { memory, work, .. } = run;
-        let held = |range| memory.held_bytes_in(range).ok_or_else(malformed);
-        let found = NeedleSearch::of(held(needle)?).first_in(held(haystack)?, work)?;
-        Ok(Some(match found {
-            Some(found) => u32::try_from(found).map_err(|_| malformed())?,
-            None => FAILED,
-        }))
-    }
-
     fn found_through_pieces(&self, run: &mut Run<'_>) -> Result<u32, RunStop> {
         let mut prefix = std::mem::take(&mut run.search_needle);
         let mut window = std::mem::take(&mut run.piece);
@@ -524,7 +529,8 @@ impl MemorySearch {
         run.charge_bytes(ByteWork::Copy, u64::from(prefix_length))?;
         let prefix = piece_of(prefix, prefix_length)?;
         run.memory.read(self.needle, prefix)?;
-        let mut search = NeedleSearch::of(prefix);
+        let mut search =
+            NeedleSearch::prepared_for(prefix, u64::from(self.haystack_length), run.memory.work())?;
         let last_start = self.haystack_length.saturating_sub(self.needle_length);
         let readable_end = last_start.saturating_add(prefix_length);
         let carried_at_most =
@@ -554,7 +560,7 @@ impl MemorySearch {
             let mut from = 0usize;
             loop {
                 let searched = window.get(from..filled).ok_or_else(malformed)?;
-                let Some(found) = search.first_in(searched, &mut run.work)? else {
+                let Some(found) = search.first_in(searched, run.memory.work())? else {
                     break;
                 };
                 let candidate = from.saturating_add(found);
@@ -584,12 +590,13 @@ impl MemorySearch {
             return Ok(true);
         }
         run.charge_bytes(ByteWork::Compare, u64::from(rest).saturating_mul(2))?;
-        let order = run.memory.compare(
-            self.haystack
-                .moved_within_region(at.saturating_add(prefix_length).cast_signed()),
-            self.needle.moved_within_region(prefix_length.cast_signed()),
-            rest,
-        )?;
+        let behind_the_prefix = |start: Pointer, at: u32| {
+            let at = at.saturating_add(prefix_length).cast_signed();
+            run.memory.located(start.moved_within_region(at), rest)
+        };
+        let haystack = behind_the_prefix(self.haystack, at)?;
+        let needle = behind_the_prefix(self.needle, 0)?;
+        let order = run.memory.compare(haystack, needle, rest)?;
         Ok(order == std::cmp::Ordering::Equal)
     }
 }

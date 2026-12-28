@@ -7,6 +7,7 @@ mod lent_regions;
 mod memory;
 mod needle_search;
 mod number_set;
+mod priced_store;
 mod stored_blocks;
 mod work_of_a_run;
 
@@ -22,7 +23,8 @@ use crate::decoder_history::DecoderMemory;
 use crate::limits::Limit;
 use crate::program_buffers::{ProgramBuffers, ProgramBuffersInMemory};
 use crate::program_content::{ContentCollected, ProgramContent, ScanEnded};
-use memory::{Memory, Pointer, TextPiece, room_in, write_value};
+use memory::{Memory, Pointer, TextPiece, room_in, width_bytes, write_value};
+use priced_store::PricedStore;
 use work_of_a_run::{ByteWork, WorkOfARun};
 
 pub const SUBSIGNATURE_FACTS: usize = 64;
@@ -39,6 +41,7 @@ pub enum ProgramFault {
     NameUnreadable,
     FrameNumbersExhausted,
     Malformed,
+    UnansweredCall,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,7 +194,6 @@ impl From<InputError> for RunStop {
 
 const ENTRY_FUNCTION: u32 = 0;
 const NAME_PIECE_BYTES: usize = 4_096;
-const BUFFER_REACHED_WORK: u64 = 2;
 const OUTSIDE_REGION: RunStop = RunStop::Fault(ProgramFault::OutsideRegion);
 
 pub fn run_program(
@@ -252,13 +254,16 @@ pub fn run_program_charged(
         origin,
         settings,
         content,
-        memory: Memory::unheld(rules.pointers, buffers, object),
+        memory: Memory::unheld(
+            rules.pointers,
+            PricedStore::new(buffers, WorkOfARun::bounded_by(bounds.work, charge)),
+            object,
+        ),
         piece: Vec::new(),
         search_needle: Vec::new(),
         position: 0,
         detection: None,
         result: 0,
-        work: WorkOfARun::bounded_by(bounds.work, charge),
         most_state_held: 0,
         most_functions_visited_per_lookup: 0,
         state_bytes: bounds.state_bytes,
@@ -283,12 +288,12 @@ pub fn run_program_charged(
         },
         Err(stop) => Err(stop),
     };
-    let lookups_settled = run.settle_lookup_work();
-    let ended = ended.and_then(|end| lookups_settled.map(|()| end));
+    let owed_settled = run.memory.work().settle_what_is_owed();
+    let ended = ended.and_then(|end| owed_settled.map(|()| end));
     if let Some(first) = run.memory.first_buffer() {
         buffers.free_from(first);
     }
-    let settled = run.work.charge_what_is_left();
+    let settled = run.memory.work().charge_what_is_left();
     let end = match (ended, settled) {
         (Err(RunStop::Input(error)), _) => return Err(RunFailure::Input(*error)),
         (Err(RunStop::Store(fault)), _) => return Err(RunFailure::Store(*fault)),
@@ -299,7 +304,7 @@ pub fn run_program_charged(
     Ok(ProgramRun {
         end,
         named_before_its_fault,
-        work: run.work.done(),
+        work: run.memory.work().done(),
         most_state_held: run.most_state_held,
         most_frames_visited_per_lookup: run.memory.most_frames_visited_per_lookup(),
         most_functions_visited_per_lookup: run.most_functions_visited_per_lookup,
@@ -353,7 +358,6 @@ struct Run<'r> {
     position: u64,
     detection: Option<Pointer>,
     result: u32,
-    work: WorkOfARun<'r>,
     most_state_held: u64,
     most_functions_visited_per_lookup: u32,
     state_bytes: u64,
@@ -373,12 +377,8 @@ impl<'r> Run<'r> {
         self.charge_work(self.fact_setup_work())?;
         self.charge_bytes(ByteWork::Fill, fixed_state)?;
         self.charge_bytes(ByteWork::Copy, self.starting_global_bytes()?)?;
-        self.memory = Memory::new(
-            self.code.globals,
-            &self.rules.facts,
-            self.state_bytes,
-            Memory::unheld(self.rules.pointers, self.memory.store(), self.object),
-        )?;
+        self.memory
+            .hold_fixed_state(self.code.globals, &self.rules.facts, self.state_bytes)?;
         self.fill_fact_regions(facts);
         self.most_state_held = self.memory.held_bytes();
         let entry = self.function(ENTRY_FUNCTION)?;
@@ -593,10 +593,9 @@ impl<'r> Run<'r> {
         let fill = self.value(record.second(), Width::Word)?.to_le_bytes()[0];
         let length = low_word(self.value(record.third(), length_width)?);
         let pointer = self.pointer(record.first())?;
-        self.memory.check(pointer, length)?;
+        let to = self.memory.located(pointer, length)?;
         self.charge_bytes(ByteWork::Fill, u64::from(length))?;
-        self.charge_reaching_a_buffer(pointer, length)?;
-        self.memory.fill(pointer, length, fill)
+        self.memory.fill(to, length, fill)
     }
 
     #[inline(never)]
@@ -607,11 +606,9 @@ impl<'r> Run<'r> {
             self.pointer(record.first())?,
             self.pointer(record.second())?,
         );
-        self.memory.check(to, length)?;
-        self.memory.check(from, length)?;
+        let to = self.memory.located(to, length)?;
+        let from = self.memory.located(from, length)?;
         self.charge_bytes(ByteWork::Copy, u64::from(length))?;
-        self.charge_reaching_a_buffer(to, length)?;
-        self.charge_reaching_a_buffer(from, length)?;
         self.memory.copy_bytes(to, from, length)
     }
 
@@ -624,11 +621,9 @@ impl<'r> Run<'r> {
             self.pointer(record.first())?,
             self.pointer(record.second())?,
         );
-        self.memory.check(left, length)?;
-        self.memory.check(right, length)?;
+        let left = self.memory.located(left, length)?;
+        let right = self.memory.located(right, length)?;
         self.charge_bytes(ByteWork::Compare, u64::from(length))?;
-        self.charge_reaching_a_buffer(left, length)?;
-        self.charge_reaching_a_buffer(right, length)?;
         let order = self.memory.compare(left, right, length)?;
         let sign: i32 = match order {
             std::cmp::Ordering::Less => -1,
@@ -700,40 +695,17 @@ impl<'r> Run<'r> {
     }
 
     #[inline]
-    fn count_instruction(&mut self) -> Result<(), RunStop> {
+    fn count_instruction(&self) -> Result<(), RunStop> {
         self.charge_work(1)
     }
 
     #[inline]
-    fn charge_work(&mut self, units: u64) -> Result<(), RunStop> {
-        if self.work.charged_within_the_segment(units) {
-            Ok(())
-        } else {
-            self.next_segment(units)
-        }
+    fn charge_work(&self, units: u64) -> Result<(), RunStop> {
+        self.memory.work().charge(units)
     }
 
-    fn charge_reaching_a_buffer(&mut self, pointer: Pointer, length: u32) -> Result<(), RunStop> {
-        if self.memory.is_a_buffer(pointer) {
-            self.charge_work(BUFFER_REACHED_WORK)?;
-            self.charge_bytes(ByteWork::BufferReached, u64::from(length))?;
-        }
-        Ok(())
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn next_segment(&mut self, units: u64) -> Result<(), RunStop> {
-        let owed = self.memory.take_lookup_work_owed();
-        self.work.begin_another_segment(units.saturating_add(owed))
-    }
-
-    fn settle_lookup_work(&mut self) -> Result<(), RunStop> {
-        self.work.charge(self.memory.take_lookup_work_owed())
-    }
-
-    fn charge_bytes(&mut self, kind: ByteWork, bytes: u64) -> Result<(), RunStop> {
-        self.work.charge_bytes(kind, bytes)
+    fn charge_bytes(&self, kind: ByteWork, bytes: u64) -> Result<(), RunStop> {
+        self.memory.work().charge_bytes(kind, bytes)
     }
 
     fn admitted_fixed_state(&self) -> Result<u64, RunStop> {
@@ -1088,10 +1060,6 @@ enum Next<'r> {
 
 fn bytes_in(length: usize) -> u64 {
     u64::try_from(length).unwrap_or(u64::MAX)
-}
-
-fn width_bytes(width: Width) -> usize {
-    usize::try_from(width.bytes()).unwrap_or(8).min(8)
 }
 
 fn low_word(value: u64) -> u32 {

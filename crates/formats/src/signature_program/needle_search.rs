@@ -8,10 +8,13 @@ use super::{RunStop, malformed};
 
 const STARTS_LOOKED_AT_TOGETHER: usize = 4_096;
 const BYTES_THE_RAREST_IS_CHOSEN_FROM: usize = 32;
+const BYTES_SEARCHED_THAT_PAY_FOR_EXAMINING_ONE: usize = 32;
+const BYTES_SEARCHED_THAT_PAY_FOR_PREPARING: u64 = 4_096;
 const BYTES_THAT_PAY_FOR_A_MISS_OF_A_BYTE: usize = 256;
 const BYTES_THAT_PAY_FOR_A_MISS_OF_A_PAIR: usize = 512;
 const MISS_WORK: u64 = 2;
-const PAIR_PREPARED_WORK: u64 = 2;
+const SEARCH_PREPARED_WORK: u64 = 1;
+const PAIR_PREPARED_WORK: u64 = 3;
 
 pub struct NeedleSearch<'n> {
     needle: &'n [u8],
@@ -33,21 +36,28 @@ enum Looked {
 }
 
 impl<'n> NeedleSearch<'n> {
-    pub fn of(needle: &'n [u8]) -> Self {
-        let (rarest_at, rarest) = rarest_byte(needle);
-        Self {
+    pub fn prepared_for(
+        needle: &'n [u8],
+        searched: u64,
+        work: &WorkOfARun<'_>,
+    ) -> Result<Self, RunStop> {
+        if searched < BYTES_SEARCHED_THAT_PAY_FOR_PREPARING {
+            work.charge(SEARCH_PREPARED_WORK)?;
+        }
+        let (rarest_at, rarest) = rarest_byte(needle, searched);
+        Ok(Self {
             needle,
             rarest,
             rarest_at,
             by_pair: None,
             read_through: None,
-        }
+        })
     }
 
     pub fn first_in(
         &mut self,
         haystack: &[u8],
-        work: &mut WorkOfARun<'_>,
+        work: &WorkOfARun<'_>,
     ) -> Result<Option<usize>, RunStop> {
         if self.needle.len() == 1 {
             return Ok(memchr(self.rarest, haystack));
@@ -73,7 +83,7 @@ impl<'n> NeedleSearch<'n> {
     fn first_in_a_piece(
         &mut self,
         piece: &[u8],
-        work: &mut WorkOfARun<'_>,
+        work: &WorkOfARun<'_>,
     ) -> Result<Option<usize>, RunStop> {
         let from = match self.looked_for_by_its_rarest_byte(piece, work)? {
             Looked::Found(at) => return Ok(Some(at)),
@@ -93,7 +103,7 @@ impl<'n> NeedleSearch<'n> {
     fn looked_for_by_its_rarest_byte(
         &self,
         piece: &[u8],
-        work: &mut WorkOfARun<'_>,
+        work: &WorkOfARun<'_>,
     ) -> Result<Looked, RunStop> {
         let mut misses_paid_for = paid_for_by(piece, BYTES_THAT_PAY_FOR_A_MISS_OF_A_BYTE);
         let mut from = 0usize;
@@ -122,7 +132,7 @@ impl<'n> NeedleSearch<'n> {
         &mut self,
         piece: &[u8],
         mut from: usize,
-        work: &mut WorkOfARun<'_>,
+        work: &WorkOfARun<'_>,
     ) -> Result<Looked, RunStop> {
         if self.by_pair.is_none() {
             work.charge(PAIR_PREPARED_WORK)?;
@@ -130,6 +140,7 @@ impl<'n> NeedleSearch<'n> {
         }
         let pair = self.by_pair.as_ref().ok_or_else(malformed)?;
         let mut misses_paid_for = paid_for_by(piece, BYTES_THAT_PAY_FOR_A_MISS_OF_A_PAIR);
+        let comparing_one = self.comparing_work();
         let mut spent_on_misses = 0u64;
         while let Some(found) = self
             .places_of(pair.at..pair.at.saturating_add(2), piece, from)
@@ -140,6 +151,7 @@ impl<'n> NeedleSearch<'n> {
                 return Ok(Looked::Found(candidate));
             }
             from = candidate.saturating_add(1);
+            spent_on_misses = spent_on_misses.saturating_add(comparing_one);
             if let Some(left) = misses_paid_for.checked_sub(1) {
                 misses_paid_for = left;
                 continue;
@@ -157,7 +169,7 @@ impl<'n> NeedleSearch<'n> {
     fn found_reading_through(
         &mut self,
         rest: &[u8],
-        work: &mut WorkOfARun<'_>,
+        work: &WorkOfARun<'_>,
     ) -> Result<Option<usize>, RunStop> {
         work.charge_bytes(ByteWork::ReadingThrough, bytes_counted(rest.len()))?;
         if self.read_through.is_none() {
@@ -173,13 +185,17 @@ impl<'n> NeedleSearch<'n> {
         piece.get(from.saturating_add(part.start)..piece.len().saturating_sub(after_the_part))
     }
 
+    fn comparing_work(&self) -> u64 {
+        ByteWork::Compare.whole_units_in(bytes_counted(self.needle.len()))
+    }
+
     fn stands_at(
         &self,
         candidate: usize,
         piece: &[u8],
-        work: &mut WorkOfARun<'_>,
+        work: &WorkOfARun<'_>,
     ) -> Result<bool, RunStop> {
-        work.charge(ByteWork::Compare.whole_units_in(bytes_counted(self.needle.len())))?;
+        work.charge(self.comparing_work())?;
         let end = candidate.saturating_add(self.needle.len());
         Ok(piece.get(candidate..end).ok_or_else(malformed)? == self.needle)
     }
@@ -216,14 +232,14 @@ fn bytes_counted(length: usize) -> u64 {
     u64::try_from(length).unwrap_or(u64::MAX)
 }
 
-fn rarest_byte(needle: &[u8]) -> (usize, u8) {
+fn rarest_byte(needle: &[u8], searched: u64) -> (usize, u8) {
+    let worth_examining = usize::try_from(searched)
+        .unwrap_or(usize::MAX)
+        .div_ceil(BYTES_SEARCHED_THAT_PAY_FOR_EXAMINING_ONE)
+        .min(BYTES_THE_RAREST_IS_CHOSEN_FROM);
     let mut rarest = (0, needle.first().copied().unwrap_or(0));
     let mut least = u8::MAX;
-    for (at, byte) in needle
-        .iter()
-        .take(BYTES_THE_RAREST_IS_CHOSEN_FROM)
-        .enumerate()
-    {
+    for (at, byte) in needle.iter().take(worth_examining).enumerate() {
         if commonness(*byte) < least {
             least = commonness(*byte);
             rarest = (at, *byte);

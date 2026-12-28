@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use debar_platform::input::InputError;
 
 use super::{ProgramLimit, RunStop, ScanTimeCharge};
@@ -9,13 +11,15 @@ pub enum ByteWork {
     Fill,
     Copy,
     Compare,
-    BufferReached,
+    StoreReached,
+    PagesMade,
     ObjectRead,
     ObjectSearch,
     ReadingThrough,
     NeedlePrepared,
     NumberParse,
-    TableWrite,
+    CountByValue,
+    TextWalk,
     PlacesLookedThrough,
     KeyMix,
 }
@@ -23,16 +27,16 @@ pub enum ByteWork {
 impl ByteWork {
     pub const fn bytes_per_unit(self) -> u64 {
         match self {
-            Self::Fill => 293,
+            Self::Fill | Self::PagesMade => 293,
             Self::Copy => 235,
-            Self::Compare | Self::BufferReached => 159,
+            Self::Compare | Self::StoreReached => 159,
             Self::ObjectRead => 123,
             Self::ObjectSearch => 93,
-            Self::ReadingThrough | Self::KeyMix => 4,
+            Self::PlacesLookedThrough => 64,
+            Self::CountByValue => 10,
+            Self::ReadingThrough | Self::TextWalk | Self::KeyMix => 4,
             Self::NumberParse => 3,
             Self::NeedlePrepared => 2,
-            Self::TableWrite => 128,
-            Self::PlacesLookedThrough => 64,
         }
     }
 
@@ -49,77 +53,92 @@ impl ByteWork {
 }
 
 pub struct WorkOfARun<'r> {
-    left: u64,
-    beyond_the_segment: u64,
+    left: Cell<u64>,
+    beyond_the_segment: Cell<u64>,
+    owed: Cell<u64>,
     most: u64,
     charge: ScanTimeCharge<'r>,
-    units_charged: u64,
+    units_charged: Cell<u64>,
 }
 
 impl<'r> WorkOfARun<'r> {
     pub fn bounded_by(most: u64, charge: ScanTimeCharge<'r>) -> Self {
         let first_segment = most.min(PROGRAM_WORK_BETWEEN_CHARGES);
         Self {
-            left: first_segment,
-            beyond_the_segment: most.saturating_sub(first_segment),
+            left: Cell::new(first_segment),
+            beyond_the_segment: Cell::new(most.saturating_sub(first_segment)),
+            owed: Cell::new(0),
             most,
             charge,
-            units_charged: 0,
+            units_charged: Cell::new(0),
         }
     }
 
     #[inline]
-    pub fn charge(&mut self, units: u64) -> Result<(), RunStop> {
-        if self.charged_within_the_segment(units) {
-            Ok(())
-        } else {
-            self.begin_another_segment(units)
-        }
-    }
-
-    #[inline]
-    pub fn charged_within_the_segment(&mut self, units: u64) -> bool {
-        match self.left.checked_sub(units) {
+    pub fn charge(&self, units: u64) -> Result<(), RunStop> {
+        match self.left.get().checked_sub(units) {
             Some(left) => {
-                self.left = left;
-                true
+                self.left.set(left);
+                Ok(())
             }
-            None => false,
+            None => self.begin_another_segment(units),
         }
     }
 
-    pub fn charge_bytes(&mut self, kind: ByteWork, bytes: u64) -> Result<(), RunStop> {
+    pub fn charge_bytes(&self, kind: ByteWork, bytes: u64) -> Result<(), RunStop> {
         self.charge(kind.units_for(bytes))
+    }
+
+    #[inline]
+    pub fn owe(&self, units: u64) {
+        self.owed.set(self.owed.get().saturating_add(units));
     }
 
     #[cold]
     #[inline(never)]
-    pub fn begin_another_segment(&mut self, units: u64) -> Result<(), RunStop> {
-        let left = self.left.saturating_add(self.beyond_the_segment);
+    fn begin_another_segment(&self, units: u64) -> Result<(), RunStop> {
+        let units = units.saturating_add(self.owed.take());
+        let left = self
+            .left
+            .get()
+            .saturating_add(self.beyond_the_segment.get());
         let Some(left_after) = left.checked_sub(units) else {
             return Err(RunStop::Limit(ProgramLimit::Work));
         };
         self.charge_what_is_left()?;
         let segment = left_after.min(PROGRAM_WORK_BETWEEN_CHARGES);
-        self.left = segment;
-        self.beyond_the_segment = left_after.saturating_sub(segment);
+        self.left.set(segment);
+        self.beyond_the_segment
+            .set(left_after.saturating_sub(segment));
         Ok(())
     }
 
-    pub const fn left(&self) -> u64 {
-        self.left.saturating_add(self.beyond_the_segment)
+    pub fn left(&self) -> u64 {
+        self.left
+            .get()
+            .saturating_add(self.beyond_the_segment.get())
+            .saturating_sub(self.owed.get())
+    }
+
+    pub fn settle_what_is_owed(&self) -> Result<(), RunStop> {
+        self.charge(self.owed.take())
     }
 
     pub fn done(&self) -> u64 {
-        self.most.saturating_sub(self.left())
+        self.most.saturating_sub(
+            self.left
+                .get()
+                .saturating_add(self.beyond_the_segment.get()),
+        )
     }
 
-    pub fn charge_what_is_left(&mut self) -> Result<(), InputError> {
+    pub fn charge_what_is_left(&self) -> Result<(), InputError> {
+        let charged = self.units_charged.get();
         let owed = self
             .done()
             .saturating_mul(self.charge.units_for_program_work)
-            .saturating_sub(self.units_charged);
-        self.units_charged = self.units_charged.saturating_add(owed);
+            .saturating_sub(charged);
+        self.units_charged.set(charged.saturating_add(owed));
         self.charge.meter.charge_within_the_budget(owed)
     }
 }

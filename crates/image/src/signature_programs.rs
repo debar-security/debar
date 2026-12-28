@@ -171,9 +171,25 @@ pub enum HostCall {
     DocumentObjectBytes,
     ChooseContentKind,
     SwitchInput,
+    Compute(Computation),
     OnSetsAndMaps(TableCall),
     OnPipes(PipeCall),
     OnStreams(StreamCall),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Computation {
+    RefillBuffer,
+    ByteTwoDigitsSpell,
+    NumberATextStartsWith,
+    BinaryLogarithm,
+    ScaledPower,
+    ScaledExponential,
+    ScaledSine,
+    ScaledCosine,
+    EntropyOfBytes,
+    CompareVersions,
+    HostIsDescribedBy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -594,6 +610,12 @@ pub struct NumbersRecognised {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostWord {
+    pub offset: u32,
+    pub fields: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostAnswers {
     pub scan_settings: SettingsAnswer,
     pub database_settings: SettingsAnswer,
@@ -601,6 +623,7 @@ pub struct HostAnswers {
     pub number: NumbersRecognised,
     pub number_pair: NumbersRecognised,
     pub length_no_text_has: u32,
+    pub host_words: Vec<HostWord>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -712,7 +735,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 60] = [
+const HOST_CALLS: [HostCall; 71] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -741,6 +764,17 @@ const HOST_CALLS: [HostCall; 60] = [
     HostCall::DocumentObjectBytes,
     HostCall::ChooseContentKind,
     HostCall::SwitchInput,
+    HostCall::Compute(Computation::RefillBuffer),
+    HostCall::Compute(Computation::ByteTwoDigitsSpell),
+    HostCall::Compute(Computation::NumberATextStartsWith),
+    HostCall::Compute(Computation::BinaryLogarithm),
+    HostCall::Compute(Computation::ScaledPower),
+    HostCall::Compute(Computation::ScaledExponential),
+    HostCall::Compute(Computation::ScaledSine),
+    HostCall::Compute(Computation::ScaledCosine),
+    HostCall::Compute(Computation::EntropyOfBytes),
+    HostCall::Compute(Computation::CompareVersions),
+    HostCall::Compute(Computation::HostIsDescribedBy),
     HostCall::OnSetsAndMaps(TableCall::MakeNumberSet),
     HostCall::OnSetsAndMaps(TableCall::AddToNumberSet),
     HostCall::OnSetsAndMaps(TableCall::RemoveFromNumberSet),
@@ -1678,6 +1712,13 @@ fn put_host_answers(
         fields.u32(test.recognised).u32(test.otherwise);
     }
     fields.u32(answers.length_no_text_has);
+    fields.count_of(answers.host_words.len())?;
+    for word in &answers.host_words {
+        fields.u32(word.offset).count_of(word.fields.len())?;
+        for field in &word.fields {
+            fields.u32(*field);
+        }
+    }
     Ok(())
 }
 
@@ -2037,6 +2078,7 @@ fn hook_rules_of(fields: &mut FieldReader<'_>) -> Result<HookRules, ProgramsMalf
             number: numbers_recognised_of(fields)?,
             number_pair: numbers_recognised_of(fields)?,
             length_no_text_has: fields.u32()?,
+            host_words: host_words_of(fields)?,
         },
     })
 }
@@ -2051,6 +2093,22 @@ fn settings_answer_of(fields: &mut FieldReader<'_>) -> Result<SettingsAnswer, Pr
         });
     }
     Ok(SettingsAnswer { always, in_force })
+}
+
+fn host_words_of(fields: &mut FieldReader<'_>) -> Result<Vec<HostWord>, ProgramsMalformed> {
+    let mut words = Vec::new();
+    for _ in 0..fields.count(8)? {
+        let offset = fields.u32()?;
+        let mut masks = Vec::new();
+        for _ in 0..fields.count(4)? {
+            masks.push(fields.u32()?);
+        }
+        words.push(HostWord {
+            offset,
+            fields: masks,
+        });
+    }
+    Ok(words)
 }
 
 fn numbers_recognised_of(

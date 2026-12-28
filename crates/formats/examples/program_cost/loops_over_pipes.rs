@@ -3,13 +3,13 @@ use debar_image::{
     ProgramInstruction as Instruction, SignatureProgram, Width,
 };
 
+use super::program_parts::{no_globals, program, word_argument};
+
 const TURN_AT: u32 = 0;
 const ANSWER_AT: u32 = 8;
 const LOADED_AT: u32 = 16;
 const POINTER_AT: u32 = 24;
 const CONSTANTS_AT: u32 = 32;
-
-pub const PROGRAM_BUFFER_BYTES: u64 = 16 << 20;
 
 #[derive(Clone, Copy)]
 pub enum Given {
@@ -45,11 +45,11 @@ pub fn named(kind: &str) -> Option<LoopOverPipes> {
         BytesWereRead, BytesWereWritten, FinishPipe, MakePipe, MakePipeOverInput, PointToRoom,
         PointToUnread, RoomToWrite, UnreadBytes,
     };
-    let text = vec![b'A'; 100_000];
+    let no_text = [1, 0, 0xff, 2].repeat(25_000);
     let over = |before: &[Step], repeated: &[Step]| {
         Some(LoopOverPipes {
             program: looped(before, repeated),
-            object: text.clone(),
+            object: no_text.clone(),
         })
     };
     let two_pipes = [
@@ -88,6 +88,10 @@ pub fn named(kind: &str) -> Option<LoopOverPipes> {
                 pipe(MakePipe, &[Word(4_096)]),
                 pipe(FinishPipe, &[TurnPlus(0)]),
             ],
+        ),
+        "shortest-pipes-made" => over(
+            &[],
+            &[pipe(MakePipe, &[Word(1)]), pipe(FinishPipe, &[TurnPlus(0)])],
         ),
         "long-pipes-made" => over(
             &[],
@@ -144,7 +148,7 @@ impl Loop {
                             Operand::Frame(LOADED_AT)
                         }
                     };
-                    let mut argument = super::word_argument(value, 0);
+                    let mut argument = word_argument(value, 0);
                     if matches!(given, Given::Pointer) {
                         argument.width = Width::Double;
                     }
@@ -188,8 +192,8 @@ pub fn looped(before: &[Step], repeated: &[Step]) -> SignatureProgram {
     made.add(TURN_AT, Operand::Frame(TURN_AT), one);
     made.instructions.push(Instruction::Jump { to: start });
     let constant_bytes = index_of(made.constants.len()).saturating_mul(8);
-    super::program(
-        super::no_globals(),
+    program(
+        no_globals(),
         vec![ProgramFunction {
             frame_bytes: constant_bytes.saturating_add(CONSTANTS_AT),
             constants_at: CONSTANTS_AT,

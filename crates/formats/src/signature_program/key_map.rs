@@ -14,8 +14,7 @@ const LONG_PIECE: usize = 4_096;
 const FIRST_SEGMENT_BYTES: u64 = 128;
 const SEGMENT_STATE_BYTES: u64 = 48;
 const KEY_WORK: u64 = 3;
-const ENTRY_WORK: u64 = 2;
-const PIECE_WORK: u64 = 2;
+const PIECE_WORK: u64 = 1;
 const LENDING_WORK: u64 = 4;
 const LOAN_STATE_BYTES: u64 = 3;
 const RECORD_BYTES: u64 = 20;
@@ -425,11 +424,14 @@ impl GivenKey {
             if text.is_none()
                 && let Some(end) = memchr::memchr(0, bytes)
             {
-                let (before, _) = bytes.split_at_checked(end).ok_or_else(malformed)?;
+                let (before, behind) = bytes.split_at_checked(end).ok_or_else(malformed)?;
                 let end = at.saturating_add(u32::try_from(end).map_err(|_| malformed())?);
-                text = Some((end, mixed_in(mix, before)));
+                mix = mixed_in(mix, before);
+                text = Some((end, mix));
+                mix = mixed_in(mix, behind);
+            } else {
+                mix = mixed_in(mix, bytes);
             }
-            mix = mixed_in(mix, bytes);
         }
         let (compared, kept_mix) = match text {
             None => (length, mix),
@@ -506,8 +508,7 @@ fn copy_from_the_program(
     length: u32,
     to: Block,
 ) -> Result<(), RunStop> {
-    run.charge_work(PIECE_WORK)?;
-    run.charge_bytes(ByteWork::TableWrite, u64::from(length))?;
+    run.charge_bytes(ByteWork::Copy, u64::from(length))?;
     let mut held = std::mem::take(&mut run.piece);
     let done = copied_through(&mut held, run, from, length, to);
     run.piece = held;
@@ -543,7 +544,6 @@ struct ValueRecord {
 
 impl ValueRecord {
     fn read(run: &mut Run<'_>, place: Block) -> Result<Self, RunStop> {
-        run.charge_work(ENTRY_WORK)?;
         let mut held = [0u8; 20];
         place.read(run, &mut held)?;
         let mut words = [0u32; 5];
@@ -561,7 +561,6 @@ impl ValueRecord {
     }
 
     fn write(self, run: &mut Run<'_>, place: Block) -> Result<(), RunStop> {
-        run.charge_work(ENTRY_WORK)?;
         let words = [
             self.buffer,
             self.at,
