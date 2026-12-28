@@ -252,6 +252,21 @@ pub fn headers_held(object: &dyn ObjectBytes) -> Result<HeadersHeld, InputError>
     })
 }
 
+pub fn where_its_sections_and_certificates_end(
+    object: &dyn ObjectBytes,
+) -> Result<Option<u64>, InputError> {
+    let Some(Parsed { headers, .. }) = parsed(object, SectionsBeyondTheEnd::KeptEmpty)? else {
+        return Ok(None);
+    };
+    let CertificateTableEntry { offset, size, .. } = headers.certificate_table;
+    let ends = |start: u32, length: u32| u64::from(start).saturating_add(u64::from(length));
+    Ok(section_headers(&headers)
+        .filter(|section| section.raw_bytes != 0)
+        .map(|section| ends(section.raw_pointer, section.raw_bytes))
+        .chain([u64::from(headers.header_bytes), ends(offset, size)])
+        .max())
+}
+
 fn points_to_a_new_header(object: &dyn ObjectBytes) -> Result<bool, InputError> {
     let Some(pointer) = read_within(object, NEW_HEADER_POINTER_AT, 4)? else {
         return Ok(false);

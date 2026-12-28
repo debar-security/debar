@@ -4486,13 +4486,7 @@ fn databases_beside(directory: &Path, name: &str, extra: &[(&str, String)]) -> (
 
 fn table_trusted_by_a_hash(directory: &Path, signed: &[u8]) {
     const REQUIREMENT: &str = "A Trusted Executable's Certificate Table Is Still Scanned";
-    let table_length = usize::try_from(u32::from_le_bytes(
-        signed[SECURITY_DIRECTORY_SIZE_AT..SECURITY_DIRECTORY_SIZE_AT + 4]
-            .try_into()
-            .unwrap(),
-    ))
-    .unwrap();
-    let table = &signed[signed.len() - table_length..];
+    let table = table_ending(signed);
     let table_hash = format!(
         "{}:{}",
         lowercase_hex(&md5::Md5::digest(table)),
@@ -4534,6 +4528,81 @@ fn table_trusted_by_a_hash(directory: &Path, signed: &[u8]) {
                 signed,
             );
         }
+    }
+}
+
+fn table_ending(signed: &[u8]) -> &[u8] {
+    let table_length = usize::try_from(u32::from_le_bytes(
+        signed[SECURITY_DIRECTORY_SIZE_AT..SECURITY_DIRECTORY_SIZE_AT + 4]
+            .try_into()
+            .unwrap(),
+    ))
+    .unwrap();
+    &signed[signed.len() - table_length..]
+}
+
+fn the_report_does_not_list_the_table(
+    requirement: &str,
+    case: &str,
+    directory: &Path,
+    image: &Path,
+    signed: &[u8],
+) {
+    let objects = directory.join("objects");
+    std::fs::create_dir(&objects).unwrap();
+    let table = lowercase_hex(&sha2::Sha256::digest(table_ending(signed)));
+    let records = reports(
+        directory,
+        image,
+        &[
+            "--objects",
+            objects.to_str().unwrap(),
+            VALIDITY_MOMENT_OPTION,
+            &recorded_moment(directory),
+            "--every-match",
+        ],
+        signed,
+    );
+    assert!(
+        records.iter().all(|record| record["sha256"] != table),
+        "{requirement}: {case}: the table is not listed: {records:?}"
+    );
+    assert!(
+        !objects.join(&table).exists(),
+        "{requirement}: {case}: the table is not written among the objects"
+    );
+    std::fs::remove_dir_all(&objects).unwrap();
+}
+
+fn no_report_lists_the_table(
+    requirement: &str,
+    chain: &Chain,
+    (directory, image): (&Path, &Path),
+    [clean, holding_a_payload]: [&Vec<u8>; 2],
+) {
+    let holding_an_archive = {
+        let mut signing = by_the_leaf(chain);
+        signing.unauthenticated = vec![attribute(
+            UNKNOWN_ATTRIBUTE,
+            &element(
+                OCTET_STRING,
+                &zip_archive(&[Member::stored("inner", b"a member")]),
+            ),
+        )];
+        signed_with(&[&chain.leaf, &chain.intermediate], &signing)
+    };
+    for (contents, case) in [
+        (clean, "a trusted executable"),
+        (
+            holding_a_payload,
+            "an executable whose table holds a payload",
+        ),
+        (
+            &holding_an_archive,
+            "an executable whose table holds an archive",
+        ),
+    ] {
+        the_report_does_not_list_the_table(requirement, case, directory, image, contents);
     }
 }
 
@@ -4583,6 +4652,13 @@ fn a_trusted_executables_certificate_table_is_still_scanned() {
             "{REQUIREMENT}: {case}: the certificate table's own scan reports nothing: {reported_beyond_the_executable:?}"
         );
     }
+
+    no_report_lists_the_table(
+        REQUIREMENT,
+        &chain,
+        (&directory, &compiled.image),
+        [&clean, &in_the_lists],
+    );
 
     let (regex_directory, with_a_regex) = databases_beside(
         &directory,
