@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-28T00:16:07Z",
+ "generatedAt": "2026-12-28T00:48:18Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1037,7 +1037,7 @@
    "counts": {
     "open": 17,
     "closed14d": 20,
-    "active": 3,
+    "active": 10,
     "waiting": 0
    },
    "measurement": null,
@@ -1118,9 +1118,20 @@
      "url": "https://github.com/debar-security/debar/issues/1223",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1255,
+      "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
+      "url": "https://github.com/debar-security/debar/pull/1255",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1224,
@@ -1128,9 +1139,20 @@
      "url": "https://github.com/debar-security/debar/issues/1224",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1255,
+      "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
+      "url": "https://github.com/debar-security/debar/pull/1255",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1225,
@@ -1138,9 +1160,20 @@
      "url": "https://github.com/debar-security/debar/issues/1225",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1255,
+      "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
+      "url": "https://github.com/debar-security/debar/pull/1255",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1226,
@@ -1148,9 +1181,20 @@
      "url": "https://github.com/debar-security/debar/issues/1226",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1255,
+      "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
+      "url": "https://github.com/debar-security/debar/pull/1255",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1227,
@@ -1158,9 +1202,20 @@
      "url": "https://github.com/debar-security/debar/issues/1227",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1255,
+      "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
+      "url": "https://github.com/debar-security/debar/pull/1255",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1233,
@@ -1189,9 +1244,20 @@
      "url": "https://github.com/debar-security/debar/issues/1234",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1255,
+      "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
+      "url": "https://github.com/debar-security/debar/pull/1255",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1235,
@@ -1199,9 +1265,20 @@
      "url": "https://github.com/debar-security/debar/issues/1235",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1255,
+      "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
+      "url": "https://github.com/debar-security/debar/pull/1255",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 18,
@@ -3201,7 +3278,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 209,
+    "open": 210,
     "closed14d": 4,
     "active": 13,
     "waiting": 0
@@ -5401,6 +5478,16 @@
      "number": 1249,
      "title": "A damaged MSZIP cabinet gives other content than the reference after a frame that is too long",
      "url": "https://github.com/debar-security/debar/issues/1249",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1256,
+     "title": "Scan an OLE2 stream that lacks its checksum to its last byte, beside the reference's form",
+     "url": "https://github.com/debar-security/debar/issues/1256",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
