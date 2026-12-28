@@ -23,8 +23,10 @@ const PLACES_OF_AN_EVENT_WHILE_MATCHED: u64 = 2;
 const LOGICAL_EVENT_BYTES: u64 = widened(ROOM_A_GROWN_LIST_TAKES * size_of::<LogicalEvent>());
 const HELD_BY_A_TRIGGER_BYTES: u64 =
     widened(size_of::<ProgramTrigger>() + HELD_BESIDE_EACH_ALLOCATION);
-pub const ONE_RESCAN_OF_EACH_KIND_BYTES: u64 =
-    PLACES_OF_AN_EVENT_WHILE_MATCHED * widened(ObjectKind::ALL.len()) * LOGICAL_EVENT_BYTES;
+const ANY_KIND_BESIDE_THEM: usize = 1;
+pub const ONE_RESCAN_OF_EACH_KIND_BYTES: u64 = PLACES_OF_AN_EVENT_WHILE_MATCHED
+    * widened(ObjectKind::ALL.len() + ANY_KIND_BESIDE_THEM)
+    * LOGICAL_EVENT_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectContext<'r> {
@@ -112,7 +114,7 @@ impl ProgramTrigger {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogicalEvent {
     Detection(PatternDetection),
-    Rescan(ObjectKind),
+    Rescan(KindCondition),
     ProgramTrigger(Box<ProgramTrigger>),
     IfIconsMatch {
         asked_by: SignatureOnIcons,
@@ -208,7 +210,7 @@ impl LogicalFindings {
         })
     }
 
-    pub fn rescans(&self) -> impl Iterator<Item = ObjectKind> {
+    pub fn rescans(&self) -> impl Iterator<Item = KindCondition> {
         self.events.iter().filter_map(|event| match event {
             LogicalEvent::Rescan(kind) => Some(*kind),
             LogicalEvent::Detection(_)
@@ -249,8 +251,8 @@ impl LogicalFindings {
 
     fn keep_a_rescan(
         &mut self,
-        kind: ObjectKind,
-        past_the_room: &mut BTreeSet<ObjectKind>,
+        kind: KindCondition,
+        past_the_room: &mut BTreeSet<KindCondition>,
         room: &mut RoomForFinds,
     ) {
         let rescan = LogicalEvent::Rescan(kind);

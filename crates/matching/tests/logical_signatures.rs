@@ -572,7 +572,7 @@ fn a_handler_type_asks_for_a_rescan_instead_of_a_detection_unless_already_retype
         &[single(
             b"ABCD",
             LogicalConditions {
-                handler_type: Some(ObjectKind::Pdf),
+                handler_type: Some(KindCondition::Kind(ObjectKind::Pdf)),
                 ..LogicalConditions::default()
             },
         )],
@@ -597,7 +597,10 @@ fn a_handler_type_asks_for_a_rescan_instead_of_a_detection_unless_already_retype
     };
     let first = scan(false);
     assert_eq!(first.detections().count(), 0);
-    assert_eq!(first.rescans().collect::<Vec<_>>(), [ObjectKind::Pdf]);
+    assert_eq!(
+        first.rescans().collect::<Vec<_>>(),
+        [KindCondition::Kind(ObjectKind::Pdf)]
+    );
     let again = scan(true);
     assert_eq!(again.detections().count(), 1);
     assert_eq!(again.rescans().count(), 0);

@@ -277,7 +277,10 @@ fn conditions_are_kept_with_the_signature() {
             highest: 3
         })
     );
-    assert_eq!(conditions.handler_type, Some(ObjectKind::Pdf));
+    assert_eq!(
+        conditions.handler_type,
+        Some(KindCondition::Kind(ObjectKind::Pdf))
+    );
 }
 
 #[test]

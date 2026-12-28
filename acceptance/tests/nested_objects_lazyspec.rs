@@ -227,6 +227,45 @@ fn a_handler_type_scans_the_file_again_as_that_kind() {
         ["Test.Rescanned.UNOFFICIAL"],
         "{REQUIREMENT}"
     );
+    the_handler_type_for_any_kind_has_the_kind_worked_out_again(REQUIREMENT);
+}
+
+fn the_handler_type_for_any_kind_has_the_kind_worked_out_again(requirement: &str) {
+    const OF_ANY_KIND: &str = "\
+Test.Again;Engine:51-255,Target:0,HandlerType:CL_TYPE_ANY;0;52455343414e424f4459
+Test.InZipInZip;Engine:51-255,Target:0,Intermediates:CL_TYPE_ZIP>CL_TYPE_ZIP;0;454d424544444544424f4459
+";
+    let (directory, compiled) = databases(
+        "handler-type-any",
+        &[
+            ("types.ftm", ZIP_TYPES.to_owned()),
+            ("local.ldb", OF_ANY_KIND.to_owned()),
+        ],
+    );
+    let archive = zip_archive(&[Member::stored("RESCANBODY", EMBEDDED_BODY)]);
+
+    let found = objects(&directory, &compiled.image, &archive);
+
+    let again = found
+        .iter()
+        .find(|object| object["depth"] == 1 && object["sha256"] == found[0]["sha256"])
+        .unwrap();
+    assert_eq!(again["type"], "CL_TYPE_ZIP", "{requirement}: {found:?}");
+    assert_eq!(
+        detections(again),
+        ["Test.Embedded.UNOFFICIAL", "Test.Again.UNOFFICIAL"],
+        "{requirement}"
+    );
+    let member = found
+        .iter()
+        .find(|object| object["parent"] == again["id"])
+        .unwrap();
+    assert!(
+        detections(member)
+            .iter()
+            .any(|name| *name == "Test.InZipInZip.UNOFFICIAL"),
+        "{requirement}: {found:?}"
+    );
 }
 
 #[test]

@@ -267,7 +267,7 @@ fn image(trusted: &[&[u8]]) -> Vec<u8> {
         "Test.Rescanned",
         RESCAN_BODY,
         &LogicalConditions {
-            handler_type: Some(ObjectKind::Pdf),
+            handler_type: Some(KindCondition::Kind(ObjectKind::Pdf)),
             ..LogicalConditions::default()
         },
     );

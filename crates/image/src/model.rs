@@ -416,7 +416,7 @@ pub struct LogicalConditions {
     pub file_size: Option<InclusiveRange>,
     pub entry_point: Option<InclusiveRange>,
     pub number_of_sections: Option<InclusiveRange>,
-    pub handler_type: Option<ObjectKind>,
+    pub handler_type: Option<KindCondition>,
     pub icon_groups: IconGroupNames<Vec<u8>>,
 }
 

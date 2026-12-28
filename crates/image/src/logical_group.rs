@@ -375,7 +375,7 @@ impl Parts {
         });
         let handler_type = conditions.handler_type.map_or(0, |kind| {
             present |= HAS_HANDLER_TYPE;
-            kind.code()
+            kind_code(kind)
         });
         let mut intermediates = [U16::new(0); MOST_INTERMEDIATES];
         for (slot, kind) in intermediates.iter_mut().zip(&conditions.intermediates) {
@@ -522,7 +522,7 @@ pub struct ConditionsRecord<'m> {
     pub file_size: Option<InclusiveRange>,
     pub entry_point: Option<InclusiveRange>,
     pub number_of_sections: Option<InclusiveRange>,
-    pub handler_type: Option<ObjectKind>,
+    pub handler_type: Option<KindCondition>,
     pub icon_groups: IconGroupNames<&'m [u8]>,
 }
 
@@ -779,10 +779,7 @@ impl<'m> LogicalGroup<'m> {
             handler_type: if present & HAS_HANDLER_TYPE == 0 {
                 None
             } else {
-                Some(
-                    ObjectKind::from_code(entry.handler_type.get())
-                        .ok_or(LogicalGroupMalformed::Layout)?,
-                )
+                Some(kind_of_code(entry.handler_type.get()).ok_or(LogicalGroupMalformed::Layout)?)
             },
             icon_groups,
         }))

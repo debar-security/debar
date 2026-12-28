@@ -24,9 +24,9 @@ use debar_formats::{
 };
 use debar_image::{
     ContentScannedAs, EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image,
-    ImageError, IndexedProgram, Indicator, KindView, LogicalOutcome, NameClasses, NameId,
-    ObjectKind, OffsetAction, OwnBytes, ProgramCode, ProgramIndex, ProgramKind, ProgramRules,
-    SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
+    ImageError, IndexedProgram, Indicator, KindCondition, KindView, LogicalOutcome, NameClasses,
+    NameId, ObjectKind, OffsetAction, OwnBytes, ProgramCode, ProgramIndex, ProgramKind,
+    ProgramRules, SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
     AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules,
@@ -1343,7 +1343,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         true
     }
 
-    fn rescanned(&mut self, kind: ObjectKind, bytes: Object<'o>) -> Result<Child, ScanFailure> {
+    fn rescanned(
+        &mut self,
+        scanned_as: KindCondition,
+        bytes: Object<'o>,
+    ) -> Result<Child, ScanFailure> {
         if self.nested_in_a_certificate_table() {
             return Ok(Child::Aborted);
         }
@@ -1366,7 +1370,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             tables_read: self.current().tables_read.clone(),
             ..Begins::default()
         };
-        self.scanned_once_admitted(Arrival::Retyped, Some(kind), bytes, begins)
+        let given_kind = match scanned_as {
+            KindCondition::AnyKind => None,
+            KindCondition::Kind(kind) => Some(kind),
+        };
+        self.scanned_once_admitted(Arrival::Retyped, given_kind, bytes, begins)
     }
 
     fn scanned_once_admitted(
@@ -6574,9 +6582,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         Flow::Abort => Child::Aborted,
                     }
                 }
-                LogicalEvent::Rescan(kind) => {
+                LogicalEvent::Rescan(scanned_as) => {
                     let _room = self.room_for_the_icons_kept(&mut icons);
-                    self.rescanned(kind, bytes.clone())?
+                    self.rescanned(scanned_as, bytes.clone())?
                 }
                 LogicalEvent::ProgramTrigger(trigger) => {
                     let _room = self.room_for_the_icons_kept(&mut icons);

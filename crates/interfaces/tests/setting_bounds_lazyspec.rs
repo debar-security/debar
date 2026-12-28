@@ -81,13 +81,14 @@ use debar_image::{
     ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, FoundAtAnOffset,
     FoundBy, Greed, GroupMalformed, HashPurpose, HashSignature, HashedSize, HeldStarts, HookRules,
     Hosts, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image,
-    ImageBuilder, Indicator, KindDescription, KindsMalformed, LogicalConditions, LogicalOutcome,
-    LogicalSignature, LookDirection, MacroGroup, MacroSubsignature, MagicTable, MaskedByte,
-    MatchingCounts, NameClasses, ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules,
-    RecognitionRank, RegularExpressionSubsignature, SectionKind, SectionRecord, SignatureGroup,
-    SignatureProgram, SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition,
-    TypeFinding, TypingRules, ValueComparison, WithItsOptionsSwitchedOff, X86InstructionRecord,
+    ImageBuilder, Indicator, KindCondition, KindDescription, KindsMalformed, LogicalConditions,
+    LogicalOutcome, LogicalSignature, LookDirection, MacroGroup, MacroSubsignature, MagicTable,
+    MaskedByte, MatchingCounts, NameClasses, ObjectKind, OffsetsRecorded, OwnBytes, Pattern,
+    PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramKind,
+    ProgramRules, RecognitionRank, RegularExpressionSubsignature, SectionKind, SectionRecord,
+    SignatureGroup, SignatureProgram, SignatureProgramId, Subsignature, TextNormalisation,
+    TreeRepetition, TypeFinding, TypingRules, ValueComparison, WithItsOptionsSwitchedOff,
+    X86InstructionRecord,
 };
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
@@ -5264,7 +5265,7 @@ fn icon_image_with(
                 expression: &leaf(0),
                 subsignatures: &[content(b"MZ")],
                 conditions: &LogicalConditions {
-                    handler_type: Some(kind),
+                    handler_type: Some(KindCondition::Kind(kind)),
                     ..LogicalConditions::default()
                 },
             })
@@ -5838,7 +5839,7 @@ fn image_of_two_signatures_like_one_icon(
         ..LogicalConditions::default()
     };
     let rescan_conditions = LogicalConditions {
-        handler_type: Some(ObjectKind::WindowsExecutable),
+        handler_type: Some(KindCondition::Kind(ObjectKind::WindowsExecutable)),
         ..LogicalConditions::default()
     };
     let mut signatures = vec![(FIRST_LIKE_THE_ICON, &icon_conditions)];

@@ -3,8 +3,8 @@ use std::fmt;
 
 use debar_image::{
     ByteBeside, ByteSet, ContentSubsignature, ContextTest, Expression, IconGroup, InclusiveRange,
-    Indicator, KindCondition, LogicalConditions, MaskedByte, ObjectKind, Pattern, PatternElement,
-    Placement, Subsignature,
+    Indicator, KindCondition, LogicalConditions, MaskedByte, Pattern, PatternElement, Placement,
+    Subsignature,
 };
 
 use crate::FUNCTIONALITY_LEVEL;
@@ -465,10 +465,7 @@ fn read_description(field: &[u8]) -> Result<Option<Description>, MalformedLogica
                 let Some(kind) = kind_condition(value) else {
                     return Ok(None);
                 };
-                conditions.handler_type = Some(match kind {
-                    KindCondition::AnyKind => ObjectKind::Untyped,
-                    KindCondition::Kind(kind) => kind,
-                });
+                conditions.handler_type = Some(kind);
             }
             Attribute::Intermediates => {
                 let mut kinds = Vec::new();

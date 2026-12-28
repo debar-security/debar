@@ -39,6 +39,7 @@ Which objects a scan finds inside a file, or makes of it again as another kind, 
 
 - A logical signature with a handler type that holds makes the file an object again, one level deeper, of that kind, with the same bytes.
 - The signature is reported on that object, not on the file.
+- The handler type for any kind has the kind of that object worked out again, as for any other file, and it is opened as that kind.
 
 ## A Raw-Only Scan Finds No Object Inside Another, Yet A Handler Type Still Scans The File Again
 
