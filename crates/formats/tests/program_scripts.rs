@@ -98,6 +98,27 @@ fn ran_within(object: &[u8], steps: &[Step], bounds: ProgramBounds, scripts: Scr
     )
 }
 
+fn ran_with_decoder_memory(object: &[u8], steps: &[Step], bytes: u64) -> Ran {
+    ran(
+        steps,
+        object,
+        RunsWithin {
+            buffers: &ProgramBuffersInMemory::bounded_by(None),
+            bounds: BOUNDS,
+            decoder_memory: DecoderMemory::of_its_own(bytes),
+            scripts: ScriptsOfARun::default(),
+        },
+    )
+}
+
+fn ran_with_script_memory(object: &[u8], steps: &[Step], bytes: u64) -> Ran {
+    let scripts = ScriptsOfARun {
+        most_held: Some(bytes),
+        most_decoded_bytes_of_one: None,
+    };
+    ran_within(object, steps, BOUNDS, scripts)
+}
+
 fn finished_over(object: &[u8], steps: &[Step]) -> Ran {
     let ran = ran_within(object, steps, BOUNDS, ScriptsOfARun::default());
     assert!(is_finished(&ran.run.end), "{:?}", ran.run.end);
@@ -320,6 +341,23 @@ fn the_pieces_debar_reads_a_pipe_in_do_not_show_in_the_text() {
 }
 
 #[test]
+fn a_quote_behind_a_backslash_does_not_end_its_string_wherever_a_piece_ends() {
+    const PIECE: usize = 4_096;
+    let behind = "b".repeat(PIECE / 4);
+    for (written, read) in [(r"\'", "'"), (r"\\'", r"\'")] {
+        for before in PIECE - 20..PIECE + 4 {
+            let content = "a".repeat(before);
+            let script = format!("'{content}{written}{behind}';c;");
+            assert_eq!(
+                normalised(script.as_bytes()),
+                format!("<script>\"{content}{read}{behind}\";c;</script>"),
+                "{written} behind {before} bytes"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_ends_of_what_a_program_offers_show_in_the_text() {
     assert_eq!(
         normalised_in_pieces(&[b"a=1;=", b"=b;"]),
@@ -439,11 +477,7 @@ fn a_script_past_the_memory_for_scripts_is_left_out_and_the_others_are_not() {
         finish(0),
         finish(1),
     ];
-    let scripts = ScriptsOfARun {
-        most_held: Some(16 << 10),
-        most_decoded_bytes_of_one: None,
-    };
-    let ran = ran_within(&object, &steps, BOUNDS, scripts);
+    let ran = ran_with_script_memory(&object, &steps, 16 << 10);
     assert!(is_finished(&ran.run.end));
     assert_eq!(words(&ran.answers), [0, 1, 0, 1, 0, 0, 0, 0]);
     assert_eq!(text_of(&ran), "<script>z;</script>");
@@ -453,34 +487,93 @@ fn a_script_past_the_memory_for_scripts_is_left_out_and_the_others_are_not() {
 #[test]
 fn scripts_held_open_together_share_one_bound() {
     let object = b"abc;".repeat(100);
-    let held = |scripts: usize, memory: DecoderMemory| {
+    let held = |scripts: usize| {
         let steps: Vec<Step> = (0..scripts)
             .flat_map(|script| {
                 let script = count(script);
                 [over_the_input(0), begin(script), read(script)]
             })
             .collect();
-        ran(
-            &steps,
-            &object,
-            RunsWithin {
-                buffers: &ProgramBuffersInMemory::bounded_by(None),
-                bounds: BOUNDS,
-                decoder_memory: memory,
-                scripts: ScriptsOfARun::default(),
-            },
-        )
-        .content
-        .limits_of_scripts
+        ran_with_decoder_memory(&object, &steps, 64 << 10)
+            .content
+            .limits_of_scripts
     };
-    assert_eq!(held(1, DecoderMemory::of_its_own(64 << 10)), []);
-    let reached = held(200, DecoderMemory::of_its_own(64 << 10));
+    assert_eq!(held(1), []);
+    let reached = held(200);
     assert_ne!(reached, []);
     assert!(
         reached
             .iter()
             .all(|limit| *limit == Limit::LargestDecoderHistory)
     );
+}
+
+fn names(count: usize) -> String {
+    let names: Vec<String> = (0..count).map(|name| format!("name{name};")).collect();
+    names.concat()
+}
+
+#[test]
+fn a_script_past_the_memory_for_scripts_when_it_is_finished_is_left_out_and_that_is_told() {
+    const ENOUGH_FOR_IT_ALONE: u64 = 60 << 10;
+    const ENOUGH_TO_READ_IT: u64 = 28 << 10;
+    let unpacked = names(500);
+    let object = format!("eval('{unpacked}');");
+    let alone = [over_the_input(0), begin(0), read(0), finish(0)];
+    let beside_another = [
+        over_the_input(0),
+        begin(0),
+        read(0),
+        over_the_input(0),
+        begin(1),
+        read(1),
+        finish(0),
+    ];
+    let whole = format!("<script>{unpacked}</script>");
+    for (steps, memory, text, limits) in [
+        (&alone[..], ENOUGH_FOR_IT_ALONE, whole.as_str(), &[][..]),
+        (&alone[..3], ENOUGH_TO_READ_IT, "", &[]),
+        (&alone, ENOUGH_TO_READ_IT, "", &[Limit::ScriptMemory]),
+        (&beside_another[..6], ENOUGH_FOR_IT_ALONE, "", &[]),
+        (
+            &beside_another,
+            ENOUGH_FOR_IT_ALONE,
+            "",
+            &[Limit::ScriptMemory],
+        ),
+    ] {
+        let ran = ran_with_script_memory(object.as_bytes(), steps, memory);
+        assert_eq!(text_of(&ran), text);
+        assert_eq!(ran.content.limits_of_scripts, limits, "{memory} bytes");
+    }
+}
+
+#[test]
+fn text_past_the_memory_for_decoders_is_left_out_and_the_text_before_it_is_kept() {
+    const ENOUGH_FOR_TWO_PIECES: u64 = 180 << 10;
+    const TWO_PIECES: usize = 128 << 10;
+    let script = [&[b'a'; MOST_OFFERED - 1][..], b";"].concat();
+    let finished = |scripts: usize| {
+        let steps = repeated(scripts, |script| {
+            vec![
+                over_the_input(0),
+                begin(script + 1),
+                read(script),
+                finish(script),
+            ]
+        });
+        ran_with_decoder_memory(&script, &steps, ENOUGH_FOR_TWO_PIECES)
+    };
+    let within = finished(15);
+    assert_eq!(within.content.limits_of_scripts, []);
+    let past = finished(20);
+    assert!(is_finished(&past.run.end));
+    assert_eq!(
+        past.content.limits_of_scripts,
+        [Limit::LargestDecoderHistory]
+    );
+    assert_eq!(past.content.scripts.len(), TWO_PIECES);
+    assert!(past.content.scripts.starts_with(&within.content.scripts));
 }
 
 #[test]
@@ -566,4 +659,53 @@ fn work_grows_with_what_the_scripts_read_and_no_faster() {
         twice * 10 >= some * 19 && twice * 10 <= some * 21,
         "{some} {twice}"
     );
+}
+
+#[test]
+fn what_each_call_on_a_script_takes_is_charged_as_recorded() {
+    const LONG: usize = 8_190;
+    let object = [&[b' '; LONG][..], b"a;"].concat();
+    let recorded = [
+        ("a pipe over all of the object", over_the_input(0), 9),
+        ("a pipe over its end", over_the_input(count(LONG)), 4),
+        ("the first script begun", begin(0), 44),
+        ("another script begun", begin(1), 4),
+        ("a script there is none of", read(9), 4),
+        ("two pieces read", read(0), 13_084),
+        ("two bytes read", read(1), 139),
+        ("a script finished", finish(1), 32),
+        ("a script begun after others", begin(1), 4),
+        ("a script finished with nothing read", finish(2), 127),
+    ];
+    let steps: Vec<Step> = recorded.iter().map(|(_, step, _)| step.clone()).collect();
+    let mut before = finished_over(&object, &[]).run.work;
+    let measured: Vec<(&str, u64)> = recorded
+        .iter()
+        .enumerate()
+        .map(|(at, (named, _, _))| {
+            let work = finished_over(&object, &steps[..=at]).run.work;
+            (*named, work - std::mem::replace(&mut before, work))
+        })
+        .collect();
+    let recorded: Vec<(&str, u64)> = recorded
+        .iter()
+        .map(|(named, _, units)| (*named, *units))
+        .collect();
+    assert_eq!(measured, recorded);
+}
+
+#[test]
+fn work_on_a_script_whose_text_is_not_kept_is_counted_when_the_run_ends() {
+    const TOO_LITTLE_FOR_TEXT: u64 = 32 << 10;
+    const LEAST_FOR_A_SCRIPT: u64 = 100;
+    let steps = [over_the_input(0), begin(0), begin(0), finish(0), finish(1)];
+    let work = |steps: &[Step]| {
+        let ran = ran_with_decoder_memory(b"a;", steps, TOO_LITTLE_FOR_TEXT);
+        assert_eq!(
+            ran.content.limits_of_scripts,
+            [Limit::LargestDecoderHistory]
+        );
+        ran.run.work
+    };
+    assert!(work(&steps) >= work(&steps[..4]) + LEAST_FOR_A_SCRIPT);
 }

@@ -171,3 +171,59 @@ impl<'r> WorkOfARun<'r> {
         self.charge.meter.charge_within_the_budget(owed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::{ScanStop, StopReason};
+
+    use super::*;
+
+    const MOST: u64 = 100;
+
+    fn charging(meter: &WorkMeter) -> WorkOfARun<'_> {
+        let charge = ScanTimeCharge {
+            meter,
+            units_for_program_work: 2,
+        };
+        WorkOfARun::bounded_by(MOST, charge)
+    }
+
+    #[test]
+    fn work_done_elsewhere_between_two_calls_is_not_allowed_to_the_second() {
+        let meter = WorkMeter::unlimited();
+        let mut work = charging(&meter);
+        let mut counted = work.counted_as_scan_work();
+        counted.meter.charge(20);
+        assert!(work.settle(&mut counted).is_ok());
+        assert!(work.charge(60).is_ok());
+
+        work.allow_what_is_left(&mut counted);
+
+        assert_eq!(work.left(), 30);
+        assert_eq!(counted.meter.left(), Some(60));
+        counted.meter.charge(10);
+        assert!(work.settle(&mut counted).is_ok());
+        assert_eq!(work.left(), 25);
+    }
+
+    #[test]
+    fn a_scan_stopped_inside_a_script_ends_the_run_as_stopped_and_not_for_its_work() {
+        const PAST_THE_NEXT_LOOK_AT_THE_STOP: u64 = 8_192;
+        let stop = ScanStop::new();
+        let meter = WorkMeter::stopped_by(None, Some(stop.clone()));
+        let mut work = charging(&meter);
+        let mut counted = work.counted_as_scan_work();
+        stop.request(StopReason::ShuttingDown);
+        assert!(
+            counted
+                .meter
+                .charge_within_the_budget(PAST_THE_NEXT_LOOK_AT_THE_STOP)
+                .is_err()
+        );
+
+        let settled = work.settle(&mut counted);
+
+        assert!(matches!(settled, Err(RunStop::Input(_))));
+        assert_eq!(meter.stopped_for(), Some(StopReason::ShuttingDown));
+    }
+}
