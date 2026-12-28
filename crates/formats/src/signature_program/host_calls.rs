@@ -22,7 +22,7 @@ use super::{
 };
 
 pub use pipes::Pipes;
-pub use scripts::Scripts;
+pub use scripts::{FinishedScripts, Scripts};
 pub use sets_and_maps::SetsAndMaps;
 
 const FAILED: u32 = u32::MAX;

@@ -22,6 +22,7 @@ use crate::decoder_history::DecoderMemory;
 use crate::limits::Limit;
 use crate::program_buffers::{ProgramBuffers, ProgramBuffersInMemory};
 use crate::program_content::{ContentCollected, ProgramContent, ScanEnded};
+pub use crate::signature_program::host_calls::FinishedScripts;
 use memory::{Memory, Pointer, TextPiece, room_in, write_value};
 use work_of_a_run::{ByteWork, WorkOfARun};
 
@@ -296,7 +297,12 @@ pub fn run_program_charged(
     if let Some(first) = run.memory.first_buffer() {
         buffers.free_from(first);
     }
+    let scripts_settled = run.scripts.settle_what_is_owed(&mut run.work);
+    let ended = ended.and_then(|end| scripts_settled.map(|()| end));
     let settled = run.work.charge_what_is_left();
+    if let Some(finished) = run.scripts.finished() {
+        run.content.scripts_finished(finished);
+    }
     let end = match (ended, settled) {
         (Err(RunStop::Input(error)), _) => return Err(RunFailure::Input(*error)),
         (Err(RunStop::Store(fault)), _) => return Err(RunFailure::Store(*fault)),

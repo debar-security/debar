@@ -3,6 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::byte_store::StoreError;
 use crate::limits::Limit;
+use crate::signature_program::FinishedScripts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScanEnded;
@@ -43,11 +44,9 @@ pub trait ProgramContent {
 
     fn admits_one_more_finished_script(&mut self) -> Result<Admitted, ScanEnded>;
 
-    fn write_scripts(&mut self, normalised: &[u8]) -> Result<(), StoreError>;
-
-    fn leave_out_the_scripts(&mut self);
-
     fn a_script_reached(&mut self, limit: Limit) -> Result<(), ScanEnded>;
+
+    fn scripts_finished(&mut self, scripts: FinishedScripts);
 }
 
 #[derive(Debug, Default)]
@@ -126,17 +125,12 @@ impl ProgramContent for ContentCollected {
         Ok(Admitted::Yes)
     }
 
-    fn write_scripts(&mut self, normalised: &[u8]) -> Result<(), StoreError> {
-        self.scripts.extend_from_slice(normalised);
-        Ok(())
-    }
-
-    fn leave_out_the_scripts(&mut self) {
-        self.scripts.clear();
-    }
-
     fn a_script_reached(&mut self, limit: Limit) -> Result<(), ScanEnded> {
         self.limits_of_scripts.push(limit);
         Ok(())
+    }
+
+    fn scripts_finished(&mut self, scripts: FinishedScripts) {
+        self.scripts = scripts.into_pieces().concat();
     }
 }

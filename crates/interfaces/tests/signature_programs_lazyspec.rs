@@ -6193,7 +6193,16 @@ fn passing_scripts_on(from: usize, scripts: u32, finished: u32, then: ThenIt) ->
 }
 
 fn image_passing_scripts_on(program: ProgramBody, starts_at: &[u8]) -> Vec<u8> {
+    image_passing_scripts_on_beside(program, starts_at, |_| {})
+}
+
+fn image_passing_scripts_on_beside(
+    program: ProgramBody,
+    starts_at: &[u8],
+    beside: impl FnOnce(&mut ImageBuilder),
+) -> Vec<u8> {
     let mut builder = builder_with_kinds();
+    beside(&mut builder);
     builder.set_program_rules(rules());
     for (kind, group) in [(ObjectKind::Html, PAGES), (ObjectKind::Text, TEXTS)] {
         builder.describe_object_kind(
@@ -6292,10 +6301,70 @@ fn what_the_scripts_a_program_normalises_show_is_matched_as_a_pages_scripts_are(
             scanned.native_line()
         );
     }
+    a_run_may_write_content_beside_its_scripts(requirement);
     a_scan_that_stops_at_the_first_detection_tells_one(requirement);
     scripts_count_against_the_limits_of_a_scan(requirement);
     a_script_a_run_holds_past_its_memory_is_left_out_and_named(requirement);
     a_program_whose_scripts_start_it_again_stops_at_the_depth_and_the_objects(requirement);
+}
+
+fn a_run_may_write_content_beside_its_scripts(requirement: &str) {
+    for handed_back in [false, true] {
+        let mut program = passing_scripts_on(SCRIPTED_MARK.len(), 1, 1, ThenIt::Ends);
+        let function = &mut program.functions[0];
+        let write = I::Host {
+            call: HostCall::WriteContent,
+            width: Width::Word,
+            destination: 8,
+            arguments: ArgumentRange { first: 0, count: 2 },
+        };
+        let hand_back = I::Host {
+            call: HostCall::HandBackContent,
+            width: Width::Word,
+            destination: 8,
+            arguments: ArgumentRange { first: 1, count: 1 },
+        };
+        function.instructions.insert(0, write);
+        if handed_back {
+            function.instructions.insert(3, hand_back);
+            let last = function.instructions.len() - 1;
+            function.instructions.splice(last..last, [write, hand_back]);
+        }
+        let image = image_passing_scripts_on_beside(program, SCRIPTED_MARK, |builder| {
+            builder
+                .add_pattern_signature(&PatternSignature {
+                    group: GENERIC,
+                    category: Category::Malware,
+                    placement: Placement::Anywhere,
+                    report_rank: 0,
+                    pattern: &exact(SCRIPTED_NAME.as_bytes()),
+                    outcome: PatternOutcome::Detection {
+                        name: ORDINARY_NAME,
+                        indicator: Indicator::Strong,
+                    },
+                })
+                .unwrap();
+        });
+        let scanned = Scanned::under(
+            &Image::open(&image).unwrap(),
+            &file_passing_on(SCRIPT_TEXT),
+            &every_match(),
+        );
+        let mut names = vec![
+            ORDINARY_NAME,
+            NAMED_ON_THE_SCRIPT,
+            SEEN_IN_A_PAGE,
+            SEEN_IN_A_TEXT,
+            SEEN_IN_ANYTHING,
+        ];
+        names.sort_unstable();
+        assert_eq!(
+            names_in_order(&scanned),
+            names,
+            "{requirement}: handed back {handed_back}: {}",
+            scanned.native_line()
+        );
+    }
 }
 
 fn a_scan_that_stops_at_the_first_detection_tells_one(requirement: &str) {

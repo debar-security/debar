@@ -81,7 +81,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 - When the run has ended, however it ended, that text is matched as a web page's normalised scripts are: as a page, then as text. What is found there is reported beside the name the run chose, if any.
 - Programs whose trigger matches there run on that text, the one that made it among them, down to `limits.depth`.
 - Each script finished counts against `limits.objects`. What a script reads and the text it is written to are admitted within `limits.file-size` and `limits.scan-size` as content a run writes is; what they refuse is not matched, and the limit is named.
-- The scripts a run holds open share `memory.picture-or-script`, and `memory.decoder` with every decoder at work. A script past either is left out, the limit is named and the run goes on.
+- The scripts a run holds open share `memory.picture-or-script`; they and the text of those it finished share `memory.decoder` with every decoder at work. A script past either is left out, the limit is named and the run goes on.
 
 ## What A Signature Program Writes Is Scanned As An Object Inside Its Own
 

@@ -147,7 +147,7 @@ impl<'r> WorkOfARun<'r> {
             .saturating_sub(counted.settled)
             .div_ceil(UNITS_OF_SCAN_WORK_IN_ONE_OF_PROGRAM_WORK);
         counted.settled = spent;
-        if !counted.meter.ran_out() {
+        if !counted.meter.ran_out() && owed <= self.left() {
             return self.charge(owed);
         }
         if counted.meter.stopped_for().is_some() {

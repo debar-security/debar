@@ -3,20 +3,20 @@ use debar_formats::{
     AuxiliaryContentKept, BoundedMemory, ByteStore, CharacterReferences, ChargedList, ChargedRoom,
     ContainerEntry, ContentBeingScanned, ContentSwitches, ContextOfTheObject, Decoded,
     DecoderHistoryHeld, DecoderMemory, EncodedDataInAText, EncodedText, ExecutableFacts,
-    ExtentFound, Fact, FileSystemVolume, FormatModule, GrowingRoom, HandedBack, HeaderCheck,
-    HookPoints, ImportsDigested, ImportsWanted, ItsMember, JudgedBytesInNoMember, LeftByASwitch,
-    LeftOutOfAFind, Limit, LinesRead, LinksInMail, ListedMember, LzwStreams, MembersReadInside,
-    MessagesOpened, ModuleContext, ModuleError, ModuleOutput, NormalisedText, Object, ObjectOrigin,
-    ObjectWindow, ObjectWindows, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PartitionTablesOpened, PictureFingerprint, PlacesHandedOn, PlacesOnceDecoded,
-    ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
-    Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RoomAsked,
-    RoomForVersionInformation, RoomToMatchAlone, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded,
-    ScanRoom, ScanTimeCharge, ScannedFor, ScriptsOfARun, Settled, Settlement, SignatureTrust,
-    SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan, TextsFoundToBePages,
-    TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat, Unpacker,
-    UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint,
-    bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
+    ExtentFound, Fact, FileSystemVolume, FinishedScripts, FormatModule, GrowingRoom, HandedBack,
+    HeaderCheck, HookPoints, ImportsDigested, ImportsWanted, ItsMember, JudgedBytesInNoMember,
+    LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail, ListedMember, LzwStreams,
+    MembersReadInside, MessagesOpened, ModuleContext, ModuleError, ModuleOutput, NormalisedText,
+    Object, ObjectOrigin, ObjectWindow, ObjectWindows, PageScripts, Part, PartBytes, PartOutcome,
+    PartRole, PartSource, PartitionTablesOpened, PictureFingerprint, PlacesHandedOn,
+    PlacesOnceDecoded, ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost,
+    ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable,
+    RoomAsked, RoomForVersionInformation, RoomToMatchAlone, RunEnd, RunFailure, SUBSIGNATURE_FACTS,
+    ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, ScriptsOfARun, Settled, Settlement,
+    SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
+    TextsFoundToBePages, TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat,
+    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAVolumeIsSought,
+    WhyNoFingerprint, bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
     fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
     links_in, office_document_in_xml, program_executable_facts, recognised_picture,
     released_unfinished, run_program_charged, stands_unopened, unopened_format,
@@ -4930,7 +4930,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Err(RunFailure::Store(fault)) => Err(ScanFailure::Store(fault)),
         };
         scan_work.stopped_as(program_work.meter());
-        let scripts = content.scripts_finished();
+        let scripts = content.scripts.take();
         let scan_ended = content.scanned_what_is_left(&end);
         Ok(EndOfARun {
             end: end?,
@@ -5006,7 +5006,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return self.limit_reached(Limit::ScanTime).map(ended);
         }
         let flow = match run.scripts {
-            Some(scripts) if flow == Flow::Continue => self.scripts_scanned_as_a_pages(&scripts)?,
+            Some(scripts) if flow == Flow::Continue => self.scripts_scanned_as_a_pages(scripts)?,
             Some(_) | None => flow,
         };
         Ok(ProgramEnded { flow, result })
@@ -5014,12 +5014,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn scripts_scanned_as_a_pages(
         &mut self,
-        scripts: &Rc<dyn ObjectBytes>,
+        scripts: FinishedScripts,
     ) -> Result<Flow, ScanFailure> {
+        let scripts = match scripts.moved_to(self.store()) {
+            Ok(scripts) => scripts,
+            Err(StoreError::Refused(limit)) => return Ok(self.limit_reached_silently(limit)),
+            Err(StoreError::Fault(fault)) => return Err(ScanFailure::Store(fault)),
+        };
         let room = self.ledger.room_of_a_module_run();
         for matched_as in [ObjectKind::Html, ObjectKind::Text] {
             let view = Part {
-                bytes: PartBytes::Kept(Rc::clone(scripts)),
+                bytes: PartBytes::Kept(Rc::clone(&scripts)),
                 role: PartRole::View {
                     matched_as,
                     of: ViewOf::TheObject,
@@ -7887,7 +7892,7 @@ struct EndOfARun {
     named_before_its_fault: Option<Vec<u8>>,
     scan_ended: bool,
     allowance: RunAllowance,
-    scripts: Option<Rc<dyn ObjectBytes>>,
+    scripts: Option<FinishedScripts>,
 }
 
 struct ProgramEnded {
@@ -7902,7 +7907,7 @@ struct ContentOfARun<'c, 'i, 'm, 's, 'r, 'o, 'b> {
     is_read: bool,
     read_since_handed_back: Option<Rc<dyn ObjectBytes>>,
     scanned_as: ContentScannedAs,
-    scripts: Option<Box<dyn Production>>,
+    scripts: Option<FinishedScripts>,
     state_held_by_others: u64,
     ended: Option<Result<(), ScanFailure>>,
 }
@@ -8003,10 +8008,6 @@ impl ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
         self.past(limit)
     }
 
-    fn scripts_finished(&mut self) -> Option<Rc<dyn ObjectBytes>> {
-        self.scripts.take().map(Production::finished)
-    }
-
     fn scanned_what_is_left(
         mut self,
         run: &Result<RunEnd, ScanFailure>,
@@ -8091,24 +8092,13 @@ impl ProgramContent for ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
         self.after(admitted)
     }
 
-    fn write_scripts(&mut self, normalised: &[u8]) -> Result<(), StoreError> {
-        let scripts = match &mut self.scripts {
-            Some(scripts) => scripts,
-            None => self.scripts.insert(self.scan.store().produce()?),
-        };
-        self.scan_work
-            .charging_itself_while(|| scripts.write(normalised))
-    }
-
-    fn leave_out_the_scripts(&mut self) {
-        if let Some(scripts) = self.scripts.take() {
-            released_unfinished(scripts);
-        }
-    }
-
     fn a_script_reached(&mut self, limit: Limit) -> Result<(), ScanEnded> {
         let flow = self.scan.limit_reached_silently(limit);
         self.after(Ok((flow == Flow::Continue).then_some(())))
+    }
+
+    fn scripts_finished(&mut self, scripts: FinishedScripts) {
+        self.scripts = Some(scripts);
     }
 }
 

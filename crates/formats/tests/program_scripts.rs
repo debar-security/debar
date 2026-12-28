@@ -499,9 +499,34 @@ fn a_run_out_of_work_in_its_scripts_ends_there_and_keeps_what_was_finished() {
     let bounds = ProgramBounds { work, ..BOUNDS };
     let cut = ran_within(&script, &steps, bounds, ScriptsOfARun::default());
     assert_eq!(cut.run.end, RunEnd::LimitReached(ProgramLimit::Work));
-    assert!(cut.run.work <= work);
+    assert_all_was_counted(&cut, work);
     let scripts = text_of(&cut).matches("</script>").count();
     assert!((10..50).contains(&scripts), "{scripts}");
+}
+
+const MOST_LEFT_BY_A_CHARGE_THAT_DID_NOT_FIT: u64 = 64;
+
+fn assert_all_was_counted(cut: &Ran, work: u64) {
+    assert!(
+        cut.run.work <= work && work - cut.run.work <= MOST_LEFT_BY_A_CHARGE_THAT_DID_NOT_FIT,
+        "{} of {work}",
+        cut.run.work
+    );
+}
+
+#[test]
+fn a_run_that_ends_inside_a_script_counts_all_the_work_it_had() {
+    let script = b"eval('a=1;b(2);');dF('%61%620');first=second;".repeat(180);
+    let steps = [over_the_input(0), begin(0), read(0), finish(0)];
+    let whole = finished_over(&script, &steps).run.work;
+    for tenth in 1..10 {
+        let work = whole * tenth / 10;
+        let bounds = ProgramBounds { work, ..BOUNDS };
+        let cut = ran_within(&script, &steps, bounds, ScriptsOfARun::default());
+        assert_eq!(cut.run.end, RunEnd::LimitReached(ProgramLimit::Work));
+        assert_all_was_counted(&cut, work);
+        assert_eq!(text_of(&cut).matches("</script>").count(), 0);
+    }
 }
 
 #[test]
