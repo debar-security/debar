@@ -299,6 +299,7 @@ fn scan_stopped_by(
     };
     let extra_work = ExtraWork::allowing(
         settings.limits.extra_content.longest_added_scan,
+        settings.limits.longest_scan.map(ScanTime::share_kept_apart),
         stop.cloned(),
     );
     let extra_kept = KeptBytes::new(
@@ -2135,10 +2136,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             memory: &memory,
             work: self.work_beyond_the_reference(),
         };
-        let windows = match recognised.behind_the_ends_of(kind, ends_of_the_first, &bytes, opened) {
+        let windows = match recognised.behind_the_ends_of(
+            kind,
+            ends_of_the_first,
+            &bytes,
+            opened,
+            self.extra_work,
+        ) {
             Ok(windows) => windows,
             Err(failure) => {
-                self.left_out_of_the_queue(self.extra_content_left_out_by(failure)?, parent);
+                let limit = self.what_a_look_left_out_by(failure)?;
+                self.left_out_of_the_queue(limit, parent);
                 return Ok(Flow::Continue);
             }
         };
@@ -5969,6 +5977,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Content::Extra => self.ledger.shared_work(),
             Content::Required => self.extra_work.meter(),
         }
+    }
+
+    fn what_a_look_left_out_by(&self, failure: ScanFailure) -> Result<Limit, ScanFailure> {
+        if !failure.is_work_spent() || self.content == Content::Extra {
+            return self.extra_content_left_out_by(failure);
+        }
+        if self.ledger.shared_work().ran_out() {
+            return Err(failure);
+        }
+        if self.extra_work.looks_past_it_ran_out() {
+            return Ok(Limit::ScanTime);
+        }
+        self.extra_content_left_out_by(failure)
     }
 
     fn extra_content_left_out_by(&self, failure: ScanFailure) -> Result<Limit, ScanFailure> {

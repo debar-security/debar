@@ -89,7 +89,7 @@ impl Ledger {
     }
 
     pub(crate) fn for_what_is_matched_alone(limits: &Limits, stop: Option<&ScanStop>) -> Self {
-        let its_share = |allowed: Option<ScanTime>| allowed.map(ScanTime::share_for_macros);
+        let its_share = |allowed: Option<ScanTime>| allowed.map(ScanTime::share_kept_apart);
         Self {
             charged: ChargedWork::WhatIsMatchedAlone,
             ..Self::new(

@@ -34,6 +34,30 @@ const BYTES_OF_A_TAR_RECORD: usize = 10_240;
 const BLANKS_BETWEEN_TWO_ARCHIVES: usize = 1 << 20;
 const BYTES_BEHIND_A_PROGRAM: usize = 1 << 20;
 const UNITS_TO_HAND_EXTRA_CONTENT_ON: u64 = 200;
+const FORMATS_WHOSE_BYTES_BEHIND_THEM_ARE_READ_AS_AN_INSTALLERS: [&str; 3] =
+    ["embedded", "executable", "packed_executable"];
+const FORMATS_CLEAN_WITH_WORDS_BEHIND_THEM: [&str; 18] = [
+    "7z",
+    "bzip2",
+    "cpio",
+    "gzip",
+    "html",
+    "mach_o_universal",
+    "ooxml",
+    "others",
+    "own_signatures",
+    "pdf",
+    "pictures",
+    "plain_text",
+    "rar",
+    "rtf",
+    "script",
+    "xml_documents",
+    "xz",
+    "zip",
+];
+const WORDS: &[u8] = b"\nplain words behind the end\n";
+const WORDS_PAST_THE_FIRST_BYTES: usize = 300;
 const HEADERS: &str =
     "From: a@example.org\nTo: b@example.org\nSubject: a file\nMIME-Version: 1.0\n";
 const SEVERAL_PARTS: &str = "Content-Type: multipart/mixed; boundary=\"part\"\n\n";
@@ -60,6 +84,11 @@ fn seeds() -> Vec<(String, Vec<u8>)> {
         .into_iter()
         .filter(|(path, _)| path.contains('/'))
         .collect()
+}
+
+fn format_of(seed: &str) -> String {
+    let (format, _) = seed.split_once('/').unwrap();
+    format.to_owned()
 }
 
 fn image() -> Vec<u8> {
@@ -397,7 +426,6 @@ fn what_stands_behind_an_end_is_never_paid_by_the_required_work() {
     for (name, file) in documents_with_content_behind_their_end() {
         let without = Scanned::within(&image, &file, &with_extra_content_work(&limits, 0));
         let with = Scanned::within(&image, &file, &limits);
-        assert!(without.names_the_work_of_extra_content(), "{name}");
         assert!(!with.names_the_work_of_extra_content(), "{name}");
         assert!(
             with.required_work()
@@ -472,6 +500,89 @@ fn a_file_with_no_extra_content_never_names_its_work_however_little_it_has() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn words_behind_an_end_leave_a_file_clean_however_little_work_extra_content_has() {
+    let image = image();
+    let image = Image::open(&image).unwrap();
+    let limits = Limits::default();
+    let mut clean = BTreeSet::new();
+    for (name, seed) in seeds() {
+        let alone = Scanned::within(&image, &seed, &with_extra_content_work(&limits, 0));
+        let is_clean_alone = !alone.names_the_work_of_extra_content();
+        for words in [WORDS, &WORDS.repeat(WORDS_PAST_THE_FIRST_BYTES)] {
+            let file = [seed.as_slice(), words].concat();
+            leaves_no_extra_content_out_in_silence(&image, &name, &file, &limits, |whole| {
+                Box::new(steps_up_to(whole))
+            });
+            let whole = Scanned::within(&image, &file, &limits);
+            let nothing_is_left = is_clean_alone
+                && whole.objects.extra.is_empty()
+                && !FORMATS_WHOSE_BYTES_BEHIND_THEM_ARE_READ_AS_AN_INSTALLERS
+                    .contains(&format_of(&name).as_str());
+            if nothing_is_left {
+                clean.insert(format_of(&name));
+            }
+            for work in steps_up_to(whole.report.work_spent_on_extra_content) {
+                let limits = with_extra_content_work(&limits, work);
+                let followed = Scanned::within(&image, &file, &limits);
+                assert!(
+                    !nothing_is_left || !followed.names_the_work_of_extra_content(),
+                    "{name} at {work}: {:?}",
+                    followed.report.limits
+                );
+            }
+        }
+    }
+    let clean: Vec<_> = clean.iter().map(String::as_str).collect();
+    assert_eq!(clean, FORMATS_CLEAN_WITH_WORDS_BEHIND_THEM);
+}
+
+#[test]
+fn a_look_behind_an_end_the_scans_share_does_not_pay_names_the_scans_work() {
+    let image = image();
+    let image = Image::open(&image).unwrap();
+    let seed = seed("zip/info_zip_stored.zip");
+    let file = [seed.as_slice(), &WORDS.repeat(WORDS_PAST_THE_FIRST_BYTES)].concat();
+    let without_extra_work = with_extra_content_work(&Limits::default(), 0);
+    let whole = Scanned::within(&image, &file, &without_extra_work);
+    let of_the_look = whole.report.work_spent_on_extra_content;
+    let share_that_pays = of_the_look.saturating_mul(SHARES_OF_THE_SCANS_WORK_KEPT_APART);
+    let required = whole.required_work();
+    assert!(required < share_that_pays);
+    let mut refused = 0;
+    for work in steps_up_to(share_that_pays) {
+        let limits = Limits {
+            longest_scan: Some(ScanTime::of_work(work)),
+            ..without_extra_work
+        };
+        let scanned = Scanned::within(&image, &file, &limits);
+        assert!(
+            scanned.names(Limit::ScanTime) || scanned.holds_all_that_is_in(&whole),
+            "{work}: {:?}",
+            scanned.report.limits
+        );
+        if work > required {
+            assert_eq!(scanned.objects.required, whole.objects.required, "{work}");
+            refused += usize::from(scanned.names(Limit::ScanTime));
+        }
+    }
+    assert!(refused > 0);
+}
+
+#[test]
+fn an_archive_behind_an_end_is_held_or_named_however_little_work_extra_content_has() {
+    let image = image();
+    let image = Image::open(&image).unwrap();
+    let limits = Limits::default();
+    let archive = seed("zip/info_zip_stored.zip");
+    for (name, seed) in seeds() {
+        let file = [seed.as_slice(), &archive].concat();
+        leaves_no_extra_content_out_in_silence(&image, &name, &file, &limits, |whole| {
+            Box::new(steps_up_to(whole))
+        });
     }
 }
 

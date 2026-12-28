@@ -10,6 +10,7 @@ use debar_image::{Image, ObjectKind};
 use debar_matching::{MatchingBounds, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes as _};
 
+use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
 use crate::not_scanned::kind_left_unopened;
 use crate::opened_stretches::OpenedInOrder;
@@ -111,23 +112,53 @@ impl Recognised<'_, '_, '_, '_> {
         ends_of_the_first: EndsOfAnObject,
         object: &Object<'_>,
         opened: &OpenedInOrder,
+        extra_work: &ExtraWork,
     ) -> Result<Vec<ObjectWindow>, ScanFailure> {
-        let read_apart = object.clone().metered_by(self.work.clone());
-        let mut object = object;
         let mut ends = BTreeSet::from_iter(ends_of_the_first(object, self.memory)?);
-        let mut asked = BTreeSet::new();
+        let Some(first_end) = ends.iter().copied().find(|end| *end > 0) else {
+            return Ok(Vec::new());
+        };
+        let Some(behind_the_first) = behind_the_blanks(object, first_end)? else {
+            return Ok(Vec::new());
+        };
+        ends.retain(|end| *end >= first_end);
+        extra_work.of_a_look(|work| {
+            let looking = Recognised {
+                image: self.image,
+                modules: self.modules,
+                matching: self.matching,
+                memory: self.memory,
+                work,
+            };
+            looking.behind_each_of(kind, ends.clone(), behind_the_first, object, opened)
+        })
+    }
+
+    fn behind_each_of(
+        &self,
+        kind: ObjectKind,
+        mut ends: BTreeSet<u64>,
+        behind_the_first: BehindTheBlanks,
+        object: &Object<'_>,
+        opened: &OpenedInOrder,
+    ) -> Result<Vec<ObjectWindow>, ScanFailure> {
+        let object = &object.clone().metered_by(self.work.clone());
+        let mut behind_the_first = Some(behind_the_first);
+        let mut asked = BTreeSet::from([kind]);
         let mut known = BTreeMap::new();
         let mut blanks_passed_up_to = 0;
         while let Some(end) = ends.pop_first() {
             if end <= blanks_passed_up_to {
                 continue;
             }
-            let Some(blanks) = behind_the_blanks(object, end)? else {
-                break;
+            let blanks = match behind_the_first.take() {
+                Some(blanks) => blanks,
+                None => match behind_the_blanks(object, end)? {
+                    Some(blanks) => blanks,
+                    None => break,
+                },
             };
-            object = &read_apart;
             blanks_passed_up_to = blanks.first_other_byte_at;
-            asked.insert(kind);
             for window in starts_among_the_blanks(object, end, blanks)? {
                 match opened.end_of_the_one_opened_at(window.offset) {
                     Some(opened_until) => {
