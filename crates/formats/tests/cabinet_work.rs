@@ -88,6 +88,7 @@ const HELD_FOR_THE_CATALOGUE_AND_ITS_STATE: usize = 8 * 1024;
 const MALFORMED_FINAL_DEFLATE_BLOCK: u8 = 0b111;
 const LARGEST_FILE_END: u32 = 32_768 * 65_535;
 const FOLDER_INPUT_RUN_BYTES: usize = 4096;
+const STORED_BLOCK_HEADER_BYTES: usize = 5;
 const LONGEST_FILE_READ_FROM_ONE_BLOCK: usize = 4 * BLOCK_DATA_BYTES;
 
 struct Member {
@@ -2022,7 +2023,10 @@ fn after_a_failed_mszip_block_the_next_is_looked_for_from_the_run_of_input_it_fa
     let in_the_first_run = whole_mszip_block(b"in the run the failed block began in")?;
     let in_the_second_run = whole_mszip_block(b"in the run it failed in")?;
     let mut decoded_over = in_the_first_run;
-    decoded_over.resize(FOLDER_INPUT_RUN_BYTES, b'.');
+    decoded_over.resize(
+        FOLDER_INPUT_RUN_BYTES - MSZIP_MARK.len() - STORED_BLOCK_HEADER_BYTES,
+        b'.',
+    );
     decoded_over.extend_from_slice(&in_the_second_run);
     let after = whole_mszip_block(b"after it")?;
     let failed = [
@@ -2062,6 +2066,7 @@ fn block_coding_a_with_unused_codes_of(literal: u32, distance: u32) -> DeflateBi
         [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1];
     const RUN_OF_ZEROS: u32 = 18;
     const SHORTEST_RUN_OF_ZEROS: u32 = 11;
+    const RUNS_OF_ZEROS_THAT_READ_AS_THE_MARK: [u32; 2] = [44, 29];
     let mut lengths_coded = [1, distance, literal, RUN_OF_ZEROS];
     lengths_coded.sort_unstable();
     let mut bits = DeflateBits::default();
@@ -2087,8 +2092,18 @@ fn block_coding_a_with_unused_codes_of(literal: u32, distance: u32) -> DeflateBi
     zeros(&mut bits, u32::from(b'A'));
     coded(&mut bits, 1);
     coded(&mut bits, literal);
-    zeros(&mut bits, 138);
-    zeros(&mut bits, 256 - 138 - u32::from(b'C'));
+    let mut zeros_left = 256 - u32::from(b'C');
+    while bits.used % 8 != 7 {
+        zeros(&mut bits, SHORTEST_RUN_OF_ZEROS);
+        zeros_left -= SHORTEST_RUN_OF_ZEROS;
+    }
+    let mark_at = bits.bytes.len();
+    for count in RUNS_OF_ZEROS_THAT_READ_AS_THE_MARK {
+        zeros(&mut bits, count);
+        zeros_left -= count;
+    }
+    zeros(&mut bits, zeros_left);
+    assert_eq!(bits.bytes.get(mark_at..mark_at + 2), Some(MSZIP_MARK));
     for length in [1, 1, 1, distance] {
         coded(&mut bits, length);
     }
@@ -2160,8 +2175,46 @@ fn after_a_failed_mszip_block_the_next_is_looked_for_past_the_last_code_lengths_
     Ok(())
 }
 
+#[test]
+fn after_an_mszip_block_failed_in_its_code_lengths_the_next_is_looked_for_past_what_came_before_them()
+-> Outcome {
+    let before_the_lengths = whole_mszip_block(b"before the code lengths")?;
+    let after = whole_mszip_block(b"after them")?;
+    let every_length_of_one_bit = {
+        let mut bits = DeflateBits::default();
+        let dynamic_block = 0b100;
+        numbered(&mut bits, dynamic_block, 3);
+        numbered(&mut bits, 0, 5 + 5);
+        numbered(&mut bits, 19 - 4, 4);
+        for _ in 0..19 {
+            numbered(&mut bits, 1, 3);
+        }
+        bits.bytes
+    };
+    let failed = [
+        MSZIP_MARK,
+        &stored_deflate_block(false, &before_the_lengths)?,
+        &every_length_of_one_bit,
+    ]
+    .concat();
+
+    let file = mszip_file_of([failed, after].concat())?;
+
+    let expected = [
+        filled_to_a_frame(&before_the_lengths),
+        b"after them".to_vec(),
+    ]
+    .concat();
+    assert!(
+        file == expected,
+        "the block before the code lengths is not decoded, {} bytes in all",
+        file.len()
+    );
+    Ok(())
+}
+
 fn runs_of_blocks_each_decoded_to_the_end_of_its_run(runs: usize) -> (Vec<u8>, usize) {
-    let marked_header_bytes = MSZIP_MARK.len() + 5;
+    let marked_header_bytes = MSZIP_MARK.len() + STORED_BLOCK_HEADER_BYTES;
     let ends_at = FOLDER_INPUT_RUN_BYTES - 1;
     let mut run = Vec::new();
     while let Some(left) = ends_at.checked_sub(run.len() + marked_header_bytes) {
