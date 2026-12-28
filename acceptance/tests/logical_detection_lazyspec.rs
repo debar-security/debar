@@ -756,6 +756,7 @@ const FORMS_OF_REGULAR_EXPRESSIONS: &[Form] = &[
     (r"(?!x?(?>y|())x)[xz]12", "", b"z12", b"x12"),
     (r"(?!x?(z|)(y)?+x)x12", "", b"x12", b"x1"),
     (r"q(\S+)\hz(?1)?", "", b"qx\xa0z", b"qxyz"),
+    (r"q(\S+)\hz(?2)?(?(DEFINE)(x))", "", b"qx\xa0z", b"qxyz"),
     (r"(*NO_AUTO_POSSESS)x?(y)?+x12", "", b"x12", b"x13"),
     (r"(?!\S+\h)q\xa0()", "", b"q\xa0", b"q "),
     (r"(?!.+\R)q\x85z", "", b"q\x85z", b"q\nz"),

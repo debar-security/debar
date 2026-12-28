@@ -1314,6 +1314,7 @@ fn what_the_turns_of_a_possessive_group_captured_is_kept_once() {
         reference(4),
         bytes(b"b"),
     ]);
+    let loops = alternation(vec![loops, bytes(b"z")]);
     let turns = b"a".repeat(80_000);
     assert_eq!(
         found(&loops, &[turns.as_slice(), b"ab"].concat()),
