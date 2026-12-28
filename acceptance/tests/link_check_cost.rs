@@ -11,6 +11,7 @@ use serde_json::Value;
 const FILE_TYPES: &[u8] = b"0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n";
 const ONE_SIGNATURE: &[u8] = b"Own.Mark:0:*:5a5a5a51\n";
 const MONITORED: &[u8] = b"H:bank.com\n";
+const READING_SWITCHED_OFF: (&str, &[u8]) = ("own.cfg", b"PHISHING:0x2\n");
 const ALLOWED: &[u8] =
     b"M:mailer.net:www.bank.com\nX:.+\\.fine\\.com([/?].*)?:.+\\.bank\\.com([/?].*)?\n";
 const TEXT_IN_A_PART: usize = 60_000;
@@ -108,7 +109,7 @@ fn checking_links_is_charged_what_it_costs() {
         "checking",
         &[("own.pdb", MONITORED), ("own.wdb", ALLOWED)],
     );
-    let not_checking = image_of(&directory, "not-checking", &[]);
+    let not_checking = image_of(&directory, "not-checking", &[READING_SWITCHED_OFF]);
     let calibrated = LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK..=MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK;
     let long_address = "a".repeat(900);
     let mut mischarged = Vec::new();
@@ -161,6 +162,50 @@ fn checking_links_is_charged_what_it_costs() {
         write_file(&message, &message_filled_with(&before, &piece)).unwrap();
         let (instructions, units) = measured(&checking, &message, &directory);
         let (without, units_without) = measured(&not_checking, &message, &directory);
+        let per_unit =
+            instructions.saturating_sub(without) / units.saturating_sub(units_without).max(1);
+        println!("{what}: {per_unit} instructions a unit of work");
+        if !calibrated.contains(&per_unit) {
+            mischarged.push(format!("{what}: {per_unit}"));
+        }
+    }
+    assert!(
+        mischarged.is_empty(),
+        "instructions a unit of work outside {calibrated:?}: {mischarged:?}"
+    );
+}
+
+#[test]
+fn reading_a_text_for_its_style_alone_is_charged_what_it_costs() {
+    let directory = scratch_directory("style-of-a-text-cost").unwrap();
+    let reading = image_of(&directory, "reading", &[]);
+    let not_reading = image_of(&directory, "not-reading", &[READING_SWITCHED_OFF]);
+    let calibrated = LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK..=MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK;
+    let mut mischarged = Vec::new();
+    for (what, piece) in [
+        ("words", "word word word word word word word".to_owned()),
+        ("tags", "<b>x</b><i>y</i>".to_owned()),
+        (
+            "links",
+            "<a href=http://a.co>www.unlisted.com</a>".to_owned(),
+        ),
+        ("a style with no data", "<style>a{b:c}</style>".to_owned()),
+        (
+            "small images",
+            "<style>a{b:url(data:image/gif;base64,R0lGODlhAQABAAAAADs=)}</style>".to_owned(),
+        ),
+        (
+            "one large image",
+            format!(
+                "<style>a{{b:url(data:image/gif;base64,{})}}</style>",
+                "QUJD".repeat(TEXT_IN_A_PART / 4)
+            ),
+        ),
+    ] {
+        let message = directory.join("message");
+        write_file(&message, &message_filled_with("", &piece)).unwrap();
+        let (instructions, units) = measured(&reading, &message, &directory);
+        let (without, units_without) = measured(&not_reading, &message, &directory);
         let per_unit =
             instructions.saturating_sub(without) / units.saturating_sub(units_without).max(1);
         println!("{what}: {per_unit} instructions a unit of work");

@@ -19,6 +19,12 @@ What signatures for text, and signatures for any kind of file, see of a text fil
 
 - A hash signature listing the normalised text's hash and size is reported on the text file.
 
+## A Database That Trusts The Normalised Text Drops What Is Found There Only Where It Is Hashed
+
+- Where a database lists the hash of a text's normalised text as a false positive, and not the text's own, what signatures find in the normalised text is not reported as long as a loaded signature for text places a body from the end of the file (`EOF-`), or starts a signature program. A potentially unwanted signature counts only where such signatures are asked for.
+- With no such signature loaded, everything found in the normalised text is reported.
+- What is found in the text's own bytes is reported in both cases, and nothing is reported where the text's own hash is listed.
+
 ## Whitespace Starts Afresh Every 131,072 Bytes Plus The Longest Part Of A Signature For Text
 
 - The run of whitespace in progress ends after every 131,072 bytes of text, plus the length of the longest part of any signature for text, so a run across that point is written as two spaces.

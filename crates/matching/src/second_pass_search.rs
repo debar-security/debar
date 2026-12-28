@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use debar_image::{
     AnchorBytes, AnchorCase, AnchoredProgram, Displacement, GroupMalformed, LONG_ANCHOR_LENGTH,
     LogicalGroup, LogicalSignatureId, MatchingPass, PatternGroup, PatternSignatureId, ProgramId,
@@ -44,7 +46,7 @@ impl Entry {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AnchorLength {
     Short,
     Long,
@@ -96,17 +98,13 @@ impl SearchedAnchor {
         }
     }
 
-    fn search_order(&self, bucket_bits: u32) -> (u32, u16, u8, AnchorLength) {
-        let case = match self.case {
-            AnchorCase::Exact => 0,
-            AnchorCase::Folded => 1,
-        };
-        (
-            bucket_of(self.lowered_prefix, bucket_bits),
-            self.lowered_prefix,
-            case,
-            self.length,
-        )
+    const fn order_among_those_of_its_prefix(&self) -> u8 {
+        match (self.case, self.length) {
+            (AnchorCase::Exact, AnchorLength::Short) => 0,
+            (AnchorCase::Exact, AnchorLength::Long) => 1,
+            (AnchorCase::Folded, AnchorLength::Short) => 2,
+            (AnchorCase::Folded, AnchorLength::Long) => 3,
+        }
     }
 
     fn found_in(&self, window: &Window) -> bool {
@@ -153,6 +151,57 @@ impl Window {
     fn lowered_prefix(&self) -> u16 {
         let [first, second, _, _] = self.lowered.to_le_bytes();
         u16::from_le_bytes([first, second])
+    }
+}
+
+fn within([first, end]: [u32; 2]) -> Range<usize> {
+    let place = |bound| usize::try_from(bound).unwrap_or(usize::MAX);
+    place(first)..place(end)
+}
+
+struct Buckets {
+    starts: Vec<u32>,
+    anchors: Vec<SearchedAnchor>,
+}
+
+impl Buckets {
+    fn holding(anchors: &[SearchedAnchor], bucket_bits: u32) -> Self {
+        let bucket = |anchor: &SearchedAnchor| {
+            usize::try_from(bucket_of(anchor.lowered_prefix, bucket_bits)).unwrap_or(usize::MAX)
+        };
+        let buckets = 1usize.checked_shl(bucket_bits).unwrap_or(0);
+        let mut starts = vec![0u32; buckets.saturating_add(1)];
+        for anchor in anchors {
+            if let Some(held) = starts.get_mut(bucket(anchor)) {
+                *held = held.saturating_add(1);
+            }
+        }
+        let mut end = 0u32;
+        for start in &mut starts {
+            end = end.saturating_add(*start);
+            *start = end;
+        }
+        let mut placed = anchors.to_vec();
+        for anchor in anchors.iter().rev() {
+            if let Some(start) = starts.get_mut(bucket(anchor)) {
+                *start = start.saturating_sub(1);
+                let place = usize::try_from(*start).unwrap_or(usize::MAX);
+                if let Some(place) = placed.get_mut(place) {
+                    *place = *anchor;
+                }
+            }
+        }
+        for bounds in starts.array_windows() {
+            if let Some(bucket) = placed.get_mut(within(*bounds))
+                && bucket.len() > 1
+            {
+                bucket.sort_by_key(SearchedAnchor::order_among_those_of_its_prefix);
+            }
+        }
+        Self {
+            starts,
+            anchors: placed,
+        }
     }
 }
 
@@ -263,10 +312,12 @@ impl SecondPassSearch {
                 }
             }
         }
-        anchors.shrink_to_fit();
         everywhere.shrink_to_fit();
         let bucket_bits = bucket_bits_for(anchors.len());
-        anchors.sort_by_key(|anchor| anchor.search_order(bucket_bits));
+        let Buckets {
+            starts: bucket_starts,
+            anchors,
+        } = Buckets::holding(&anchors, bucket_bits);
         let mut prefixes = Box::new([0; PREFIX_FILTER_WORDS]);
         for anchor in &anchors {
             for window in anchor.prefix_variants() {
@@ -274,21 +325,6 @@ impl SecondPassSearch {
                     *word |= 1 << (window & 63);
                 }
             }
-        }
-        let mut placed = anchors
-            .iter()
-            .map(|anchor| bucket_of(anchor.lowered_prefix, bucket_bits))
-            .enumerate()
-            .peekable();
-        let buckets = 0..=1u32 << bucket_bits;
-        let mut bucket_starts = Vec::with_capacity(buckets.clone().count());
-        for bucket in buckets {
-            while placed
-                .next_if(|(_, placed_in)| *placed_in < bucket)
-                .is_some()
-            {}
-            let first = placed.peek().map_or(anchors.len(), |(index, _)| *index);
-            bucket_starts.push(u32::try_from(first).unwrap_or(u32::MAX));
         }
         Ok(Some(Self {
             prefixes,
@@ -396,9 +432,7 @@ impl SecondPassSearch {
         let (Some(first), Some(end)) = (first, end) else {
             return 0;
         };
-        let in_bucket = usize::try_from(*first).unwrap_or(usize::MAX)
-            ..usize::try_from(*end).unwrap_or(usize::MAX);
-        let bucket = self.anchors.get(in_bucket).unwrap_or_default();
+        let bucket = self.anchors.get(within([*first, *end])).unwrap_or_default();
         hits.extend(
             bucket
                 .iter()
@@ -425,5 +459,63 @@ impl SecondPassSearch {
                     .capacity()
                     .saturating_mul(std::mem::size_of::<Entry>()),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bucket_holds_each_anchor_of_its_prefixes_once_exact_and_short_ones_first() {
+        let anchors: Vec<SearchedAnchor> = (0..600u32)
+            .map(|number| {
+                let [first, second, ..] = (number % 37 * 211).to_le_bytes();
+                let length = if number % 3 == 0 {
+                    AnchorLength::Long
+                } else {
+                    AnchorLength::Short
+                };
+                let case = if number % 5 < 2 {
+                    AnchorCase::Folded
+                } else {
+                    AnchorCase::Exact
+                };
+                let entry = Entry {
+                    group: 0,
+                    program: ProgramId(number),
+                    displacement: Displacement {
+                        nearest: 0,
+                        farthest: 0,
+                    },
+                };
+                SearchedAnchor::new([first, second, 1, 2], length, case, entry)
+            })
+            .collect();
+
+        for (count, bucket_bits) in [(600, 1), (600, 3), (600, 10), (60, 10)] {
+            let anchors = &anchors[..count];
+            let buckets = Buckets::holding(anchors, bucket_bits);
+            assert_eq!(buckets.starts.len(), (1 << bucket_bits) + 1);
+            for (bucket, bounds) in (0u32..).zip(buckets.starts.array_windows()) {
+                let held = &buckets.anchors[within(*bounds)];
+                let mut expected: Vec<_> = anchors
+                    .iter()
+                    .filter(|anchor| bucket_of(anchor.lowered_prefix, bucket_bits) == bucket)
+                    .collect();
+                expected.sort_by_key(|anchor| {
+                    (
+                        anchor.case == AnchorCase::Folded,
+                        anchor.length == AnchorLength::Long,
+                        anchor.entry.program.0,
+                    )
+                });
+                let programs = |anchor: &SearchedAnchor| anchor.entry.program.0;
+                assert_eq!(
+                    held.iter().map(programs).collect::<Vec<_>>(),
+                    expected.into_iter().map(programs).collect::<Vec<_>>()
+                );
+            }
+        }
     }
 }
