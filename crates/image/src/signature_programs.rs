@@ -492,7 +492,7 @@ impl ContentKinds {
         if number > self.last_number {
             return None;
         }
-        let of_a_kind_without_a_name = ContentScannedAs::Given(ObjectKind::Untyped);
+        let of_a_kind_without_a_name = ContentScannedAs::Given(ObjectKind::WithoutAName);
         Some(
             self.by_ascending_number
                 .binary_search_by_key(&number, |(number, _)| *number)

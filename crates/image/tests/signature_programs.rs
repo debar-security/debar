@@ -1070,7 +1070,7 @@ fn a_kind_a_program_chooses_is_the_one_its_number_names_or_the_kind_without_a_na
     let section = build_program_section(&rules(), &[returning_operand(Operand::Zero)]).unwrap();
     let programs = SignaturePrograms::read(&section).unwrap();
     let kinds = &programs.rules().hooks.content_kinds;
-    let without_a_name = Some(ContentScannedAs::Given(ObjectKind::Untyped));
+    let without_a_name = Some(ContentScannedAs::Given(ObjectKind::WithoutAName));
     for (number, scanned_as) in [
         (0, Some(ContentScannedAs::WhatItIsRecognisedAs)),
         (1, without_a_name),

@@ -99,6 +99,7 @@ crate::listed_enum! {
         BinHexDataInAText,
         EncodedScriptInAText,
         BtrfsVolume,
+        WithoutAName,
     }
 }
 

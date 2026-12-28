@@ -138,19 +138,13 @@ struct ObjectRecord {
     parent: Option<LayerId>,
     depth: u32,
     kind: Option<ObjectKind>,
+    is_reached: bool,
     size: u64,
     sha256: Result<String, ComparisonReportError>,
 }
 
-impl ObjectRecord {
-    fn is_reached(&self) -> bool {
-        is_reached(self.parent, self.kind)
-    }
-}
-
-fn is_reached(parent: Option<LayerId>, kind: Option<ObjectKind>) -> bool {
-    let is_raw_data_of_its_parent = kind == Some(ObjectKind::Untyped);
-    parent.is_none() || kind.is_some() && !is_raw_data_of_its_parent
+fn is_reached(object: &FinishedObject<'_>) -> bool {
+    object.parent.is_none() || object.kind.is_some() && object.is_an_object_of_its_own
 }
 
 struct PlaceInTheReport {
@@ -182,7 +176,7 @@ impl ObjectRecords<'_> {
         let mut looking_at = Some(self.object_holding(layer));
         while let Some(layer) = looking_at {
             let record = self.record_of(layer)?;
-            if record.is_reached() {
+            if record.is_reached {
                 return Some(layer);
             }
             looking_at = record.parent;
@@ -198,7 +192,7 @@ impl ObjectRecords<'_> {
         while let Some(left_out) = place
             .parent
             .and_then(|parent| self.record_of(parent))
-            .filter(|parent| !parent.is_reached())
+            .filter(|parent| !parent.is_reached)
         {
             place.parent = left_out.parent;
             place.depth = place.depth.saturating_sub(1);
@@ -222,7 +216,7 @@ impl ObjectObserver for ObjectRecords<'_> {
 
     fn object_finished(&mut self, object: &FinishedObject<'_>) {
         let sha256 = match self.objects_directory {
-            Some(directory) if is_reached(object.parent, object.kind) => {
+            Some(directory) if is_reached(object) => {
                 write_object_named_by_sha256(object.bytes, directory)
             }
             _ => sha256_of(object.bytes, |_| Ok(())),
@@ -232,6 +226,7 @@ impl ObjectObserver for ObjectRecords<'_> {
             parent: object.parent.map(|parent| self.object_holding(parent)),
             depth: object.depth,
             kind: object.kind,
+            is_reached: is_reached(object),
             size: object.bytes.length(),
             sha256,
         });
@@ -291,11 +286,14 @@ fn report_lines(
     let reached: Vec<PlaceInTheReport> = records
         .objects
         .iter()
-        .filter(|record| record.is_reached())
+        .filter(|record| record.is_reached)
         .map(|record| records.place_in_the_report(record))
         .collect();
     let mut lines = String::new();
-    let listed = records.objects.into_iter().filter(ObjectRecord::is_reached);
+    let listed = records
+        .objects
+        .into_iter()
+        .filter(|record| record.is_reached);
     for (record, place) in listed.zip(reached) {
         let detections: Vec<&str> = scanned
             .reported
@@ -306,6 +304,7 @@ fn report_lines(
             .collect();
         let type_name = record
             .kind
+            .filter(|kind| *kind != ObjectKind::WithoutAName)
             .map(|kind| format_name(image, kind))
             .transpose()?;
         let mut line = json!({

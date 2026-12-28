@@ -476,7 +476,7 @@ impl ObjectObserver for WithinTheLimits {
     fn object_finished(&mut self, object: &FinishedObject<'_>) {
         self.planted_and_not_seen
             .retain(|planted| !holds(object, planted));
-        if object.kind != Some(ObjectKind::Untyped) {
+        if object.is_an_object_of_its_own {
             self.of_the_files.object_finished(object);
             return;
         }

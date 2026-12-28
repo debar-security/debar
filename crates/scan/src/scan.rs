@@ -116,6 +116,7 @@ pub struct FinishedObject<'o> {
     pub parent: Option<LayerId>,
     pub depth: u32,
     pub kind: Option<ObjectKind>,
+    pub is_an_object_of_its_own: bool,
     pub found_by: FoundBy,
     pub cacheable: bool,
     pub bytes: &'o dyn ObjectBytes,
@@ -242,6 +243,7 @@ fn arrival_beyond_the_reference(role: PartRole) -> Option<(Arrival, Option<Objec
             found_by: FoundBy::TheReference,
             ..
         }
+        | PartRole::RawDataOfTheObject
         | PartRole::ChildAnotherPartOpensAs { .. }
         | PartRole::ReadingOfOtherParts { .. }
         | PartRole::NormalisedChild
@@ -1588,7 +1590,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.last_part_scanned = popped.and_then(|popped| {
             let search = (matches!(
                 popped.arrival,
-                Arrival::Part | Arrival::PartAnotherOpensAs(_)
+                Arrival::Part | Arrival::RawDataOfItsParent | Arrival::PartAnotherOpensAs(_)
             ) && popped.own_bytes_pass == OwnBytesPass::Finished)
                 .then_some(popped.own_bytes_search)
                 .flatten()?;
@@ -1851,8 +1853,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if length <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(Flow::Continue);
         }
-        let is_no_file_of_its_own = given_kind == Some(ObjectKind::Untyped);
-        if !is_no_file_of_its_own && let Err(limit) = self.ledger.count(length) {
+        if self.current().arrival.is_an_object_of_its_own()
+            && let Err(limit) = self.ledger.count(length)
+        {
             return self.limit_reached(limit);
         }
         let (kind, first_bytes) = if let Some(kind) = given_kind {
@@ -2717,6 +2720,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let child = if matches!(
             part.role,
             PartRole::Child { .. }
+                | PartRole::RawDataOfTheObject
                 | PartRole::OwnBytesOnlyBeyondTheReference
                 | PartRole::ChildAnotherPartOpensAs { .. }
                 | PartRole::ReadingOfOtherParts { .. }
@@ -3132,6 +3136,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             && matches!(
                 part.role,
                 PartRole::Child { .. }
+                    | PartRole::RawDataOfTheObject
                     | PartRole::OwnBytesOnlyBeyondTheReference
                     | PartRole::ChildAnotherPartOpensAs { .. }
                     | PartRole::ReadingOfOtherParts { .. }
@@ -3490,6 +3495,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let its_own_windows = windows_a_part_names(&part.bytes);
         let carried = match part.role {
             PartRole::Child { .. }
+            | PartRole::RawDataOfTheObject
             | PartRole::ChildAnotherPartOpensAs { .. }
             | PartRole::ReadingOfOtherParts { .. } => its_own_windows.as_slice(),
             PartRole::OwnBytesOnlyBeyondTheReference
@@ -3561,7 +3567,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             _ => its_own_windows,
         };
         match part.role {
-            PartRole::Child { .. } | PartRole::ChildAnotherPartOpensAs { .. } => {
+            PartRole::Child { .. }
+            | PartRole::RawDataOfTheObject
+            | PartRole::ChildAnotherPartOpensAs { .. } => {
                 places.read_from = PlaceInAContainer::read_from(container, windows);
             }
             PartRole::ReadingOfOtherParts { .. } => {
@@ -3790,69 +3798,58 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Err(limit) => return Ok(self.refused_silently(limit)),
         };
         let held = (produced > 0).then(|| ChargedRoom::charged_to(self.held(), produced));
-        match part.role {
-            PartRole::Child { kind, found_by } => self.found_child(
-                found_by,
-                FoundChild {
-                    arrival: Arrival::Part,
-                    kind,
-                    bytes,
-                    held,
-                    begins: places.begins,
-                },
-            ),
-            PartRole::ReadingOfOtherParts { kind } => self.found_child(
+        let begins = places.begins;
+        let (found_by, arrival, kind, begins) = match part.role {
+            PartRole::Child { kind, found_by } => (found_by, Arrival::Part, kind, begins),
+            PartRole::RawDataOfTheObject => (
                 FoundBy::TheReference,
-                FoundChild {
-                    arrival: Arrival::Part,
-                    kind,
-                    bytes,
-                    held,
-                    begins: places.begins,
-                },
+                Arrival::RawDataOfItsParent,
+                Some(ObjectKind::Untyped),
+                begins,
             ),
-            PartRole::OwnBytesOnlyBeyondTheReference => self.found_child(
+            PartRole::ReadingOfOtherParts { kind } => {
+                (FoundBy::TheReference, Arrival::Part, kind, begins)
+            }
+            PartRole::OwnBytesOnlyBeyondTheReference => (
                 FoundBy::DebarAlone,
-                FoundChild {
-                    arrival: Arrival::OwnBytesOnly,
-                    kind: Some(ObjectKind::BinaryData),
-                    bytes,
-                    held,
-                    begins: places.begins.with_its_tables_alone(),
-                },
+                Arrival::OwnBytesOnly,
+                Some(ObjectKind::BinaryData),
+                begins.with_its_tables_alone(),
             ),
-            PartRole::ChildAnotherPartOpensAs { format } => self.found_child(
+            PartRole::ChildAnotherPartOpensAs { format } => (
                 FoundBy::TheReference,
-                FoundChild {
-                    arrival: Arrival::PartAnotherOpensAs(format),
-                    kind: None,
-                    bytes,
-                    held,
-                    begins: places.begins.with_its_tables_alone(),
-                },
+                Arrival::PartAnotherOpensAs(format),
+                None,
+                begins.with_its_tables_alone(),
             ),
-            PartRole::NormalisedChild => self.found_child(
+            PartRole::NormalisedChild => (
                 FoundBy::TheReference,
-                FoundChild {
-                    arrival: Arrival::NormalisedPart,
-                    kind: None,
-                    bytes,
-                    held,
-                    begins: places.begins.with_its_tables_alone(),
-                },
+                Arrival::NormalisedPart,
+                None,
+                begins.with_its_tables_alone(),
             ),
             PartRole::AnotherForm { read_as } => {
                 let child = self.scan_in_another_form(read_as, bytes);
                 drop(held);
-                child
+                return child;
             }
             PartRole::View { matched_as, of } => {
                 let child = self.scan_view(matched_as, of, bytes, room);
                 drop(held);
-                child
+                return child;
             }
-            PartRole::MatchedAlone { kind } => self.scan_alone(kind, bytes),
-        }
+            PartRole::MatchedAlone { kind } => return self.scan_alone(kind, bytes),
+        };
+        self.found_child(
+            found_by,
+            FoundChild {
+                arrival,
+                kind,
+                bytes,
+                held,
+                begins,
+            },
+        )
     }
 
     fn refused_before_its_bytes(
@@ -3863,6 +3860,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Option<Child>, ScanFailure> {
         match role {
             PartRole::Child { .. }
+            | PartRole::RawDataOfTheObject
             | PartRole::OwnBytesOnlyBeyondTheReference
             | PartRole::ChildAnotherPartOpensAs { .. }
             | PartRole::ReadingOfOtherParts { .. }
@@ -7346,6 +7344,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 parent: layer.parent,
                 depth: layer.depth,
                 kind: layer.kind,
+                is_an_object_of_its_own: layer.arrival.is_an_object_of_its_own(),
                 found_by,
                 cacheable: !layer.do_not_cache,
                 bytes: &layer.bytes,
@@ -7612,6 +7611,7 @@ enum PictureSwitch {
     AndTheKind(EngineFeature),
 }
 
+#[allow(clippy::too_many_lines)]
 const fn picture_kind_switch(kind: ObjectKind) -> Option<PictureSwitch> {
     match kind {
         ObjectKind::Graphics => Some(PictureSwitch::FingerprintsOnly),
@@ -7620,6 +7620,7 @@ const fn picture_kind_switch(kind: ObjectKind) -> Option<PictureSwitch> {
         ObjectKind::Jpeg => Some(PictureSwitch::AndTheKind(EngineFeature::OtherJpeg)),
         ObjectKind::Tiff => Some(PictureSwitch::AndTheKind(EngineFeature::OtherTiff)),
         ObjectKind::Untyped
+        | ObjectKind::WithoutAName
         | ObjectKind::Text
         | ObjectKind::TextUtf8
         | ObjectKind::TextUtf16LittleEndian

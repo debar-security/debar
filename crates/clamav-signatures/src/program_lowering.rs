@@ -2232,8 +2232,8 @@ mod tests {
         let kinds = program_rules().hooks.content_kinds;
         for (number, scanned_as) in [
             (0, Some(ContentScannedAs::WhatItIsRecognisedAs)),
-            (1, Some(ContentScannedAs::Given(ObjectKind::Untyped))),
-            (499, Some(ContentScannedAs::Given(ObjectKind::Untyped))),
+            (1, Some(ContentScannedAs::Given(ObjectKind::WithoutAName))),
+            (499, Some(ContentScannedAs::Given(ObjectKind::WithoutAName))),
             (500, Some(ContentScannedAs::Given(ObjectKind::Text))),
             (505, Some(ContentScannedAs::Nothing)),
             (507, Some(ContentScannedAs::Given(ObjectKind::Elf))),
