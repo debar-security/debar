@@ -1689,6 +1689,12 @@ fn names_give_way_whatever_the_room(file: &[u8], settings: impl Fn() -> Settings
             parts_and_texts(&without_names),
             "within {memory} bytes"
         );
+        if parts_and_texts(&without_names) != parts_and_texts(&whole) {
+            assert!(
+                without_names.named(Limit::RegeneratedReadingMemory),
+                "within {memory} bytes"
+            );
+        }
         if with_names.names < every_name {
             only_the_names_were_left_out |=
                 parts_and_texts(&without_names) == parts_and_texts(&whole);

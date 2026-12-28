@@ -493,8 +493,9 @@ mod tests {
             })
             .collect();
 
-        for bucket_bits in [1, 3, 10] {
-            let buckets = Buckets::holding(&anchors, bucket_bits);
+        for (count, bucket_bits) in [(600, 1), (600, 3), (600, 10), (60, 10)] {
+            let anchors = &anchors[..count];
+            let buckets = Buckets::holding(anchors, bucket_bits);
             assert_eq!(buckets.starts.len(), (1 << bucket_bits) + 1);
             for (bucket, bounds) in (0u32..).zip(buckets.starts.array_windows()) {
                 let held = &buckets.anchors[within(*bounds)];
