@@ -5,6 +5,8 @@ use super::{
     texts_starting_with_each_marker,
 };
 
+pub const NAMED: &str = "uuencoded-file";
+
 pub const FORMAT: Format = Format {
     name: "uuencoded_files",
     samples: |marks| vec![planted_uuencoded_file(marks)],
