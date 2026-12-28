@@ -284,6 +284,7 @@ fn add_a_macro_and_the_bodies_of_its_group(builder: &mut ImageBuilder) {
         expression: &Expression::All(matched(0), matched(1)),
         subsignatures: &[
             Subsignature::Content(ContentSubsignature {
+                in_either_case: false,
                 placement: Placement::Anywhere,
                 patterns: vec![in_two_parts(b" a", b"uz")],
             }),

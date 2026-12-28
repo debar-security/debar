@@ -145,6 +145,7 @@ fn add_logical(
                 count: None,
             },
             subsignatures: &[Subsignature::Content(ContentSubsignature {
+                in_either_case: false,
                 placement: Placement::Anywhere,
                 patterns: vec![exactly(body)],
             })],

@@ -40,8 +40,8 @@ mod xz_files;
 
 use debar_formats::{
     BoundedMemory, CharacterReferences, ContentBeingScanned, EXCEL_XML_DOCUMENTS,
-    HANGUL_XML_DOCUMENTS, HFS_PLUS_VOLUMES, ISO_9660_IMAGES, Limit, UDF_IMAGES, WORD_XML_DOCUMENTS,
-    XAR_ARCHIVES, XML_DATA_PACKAGES, links_in,
+    HANGUL_XML_DOCUMENTS, HFS_PLUS_VOLUMES, ISO_9660_IMAGES, Limit, SoughtInAText, UDF_IMAGES,
+    WORD_XML_DOCUMENTS, XAR_ARCHIVES, XML_DATA_PACKAGES, text_read_as_a_page,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -301,14 +301,16 @@ fn the_links_of_a_text_and_the_text_are_held_in_the_reading() {
         let text = filled_with(opened, piece);
         let before = ALLOCATOR.allocated();
 
-        let links = links_in(
+        let links = text_read_as_a_page(
             text,
+            SoughtInAText::StyleImagesAndLinks,
             CharacterReferences::NamedAndNumeric,
             ContentBeingScanned::Required,
             &WorkMeter::unlimited(),
             &memory,
         )
-        .unwrap();
+        .unwrap()
+        .links;
 
         let held = (ALLOCATOR.allocated() + LINKS_ARE_SOUGHT_IN).saturating_sub(before);
         let charged = usize::try_from(memory.held()).unwrap();
@@ -323,14 +325,16 @@ fn the_links_of_a_text_and_the_text_are_held_in_the_reading() {
 fn links_there_is_no_room_for_are_left_out_by_name_and_those_before_them_are_kept() {
     let _alone = measured_alone();
     let links_within = |most: Option<u64>| {
-        let links = links_in(
+        let links = text_read_as_a_page(
             filled_with("<html>", "<a href=x title=y>"),
+            SoughtInAText::StyleImagesAndLinks,
             CharacterReferences::NamedAndNumeric,
             ContentBeingScanned::Required,
             &WorkMeter::unlimited(),
             &BoundedMemory::bounded_by(most),
         )
-        .unwrap();
+        .unwrap()
+        .links;
         (links.had_room(), links.count())
     };
 

@@ -163,11 +163,11 @@ pub use authenticode::{HELD_CERTIFICATE_BYTES, TrustMemory};
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
-    InfectorLookedFor, InfectorsLookedFor, ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail,
-    LzwStreams, ModuleContext, NamesOfMailParts, NormalisedText, OpenedAs, PageScripts,
-    PartOutcome, PartitionTablesOpened, Residence, RoomToMatchAlone, ScannedFor, SignatureTrust,
-    TextsFoundToBePages, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound,
-    WorkBeyondTheReference,
+    InfectorLookedFor, InfectorsLookedFor, ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LzwStreams,
+    ModuleContext, NamesOfMailParts, NormalisedText, OpenedAs, PageScripts, PartOutcome,
+    PartitionTablesOpened, Residence, RoomToMatchAlone, ScannedFor, SignatureTrust,
+    TextsFoundToBePages, TextsInMail, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
+    ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -243,7 +243,8 @@ pub use hangul3_documents::{HANGUL_3_DOCUMENTS, Hangul3Documents};
 pub use help_file::{HELP_FILES, HelpFiles};
 pub use hfs_plus::{HFS_PLUS_VOLUMES, HfsPlusVolumes};
 pub use html::{
-    HTML_PAGES, HtmlPages, LinksInAText, WIDE_HTML_PAGES, WidePages, links_in, narrowed_unit,
+    HTML_PAGES, HtmlPages, LinksInAText, SoughtInAText, TextInMail, TextRead, WIDE_HTML_PAGES,
+    WidePages, narrowed_unit, text_read_as_a_page,
 };
 pub use install_shield::{
     INSTALL_SHIELD_PACKAGES, INSTALL_SHIELD_PROGRAMS, InstallShieldPackages, InstallShieldPrograms,

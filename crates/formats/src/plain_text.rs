@@ -137,11 +137,15 @@ impl<'o> PartSource<'o> for TextView<'o> {
             }
             TextView::Finished => return Ok(None),
         };
-        if context.content_switches().normalised_text == NormalisedText::LeftOut {
-            return Ok(Some(ModuleOutput::SwitchedOff(
-                LeftByASwitch::NormalisedText,
-            )));
-        }
+        let of = match context.content_switches().normalised_text {
+            NormalisedText::MatchedAsAnObjectOfItsOwn => ViewOf::TheObject,
+            NormalisedText::MatchedInItsText => ViewOf::TheObjectMatchedInIt,
+            NormalisedText::LeftOut => {
+                return Ok(Some(ModuleOutput::SwitchedOff(
+                    LeftByASwitch::NormalisedText,
+                )));
+            }
+        };
         let Some(piece) = context
             .text_normalised_in_pieces_of()
             .and_then(PieceLength::of_raw_bytes)
@@ -182,7 +186,7 @@ impl<'o> PartSource<'o> for TextView<'o> {
             bytes,
             role: PartRole::View {
                 matched_as: ObjectKind::Text,
-                of: ViewOf::TheObject,
+                of,
             },
         })))
     }

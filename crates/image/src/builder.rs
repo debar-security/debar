@@ -67,6 +67,7 @@ pub enum BuildError {
         name: String,
     },
     TooManySignatures,
+    TooManyForms(String),
     HashPartition {
         key: PartitionKey,
         reason: String,
@@ -129,6 +130,7 @@ impl fmt::Display for BuildError {
                 formatter,
                 "more signatures than an image can number with 32 bits"
             ),
+            Self::TooManyForms(name) => write!(formatter, "{name:?} has a body of too many forms"),
             Self::HashPartition { key, reason } => {
                 write!(formatter, "cannot build the hash table {key:?}: {reason}")
             }
@@ -436,6 +438,7 @@ struct PendingLogical {
     placed_anywhere: Vec<bool>,
 }
 
+const MOST_FORMS_OF_A_BODY: usize = 2;
 const HITS_SCALE_BITS: u32 = 48;
 const RECORDED_STARTS_OF_A_COMPARED_SUBSIGNATURE: u32 = 1024;
 const SIXTEENTHS_PER_BIT: u32 = 16;
@@ -646,8 +649,10 @@ impl ImageBuilder {
             let pattern = PatternSignatureId(
                 u32::try_from(group.patterns.len()).map_err(|_| BuildError::TooManySignatures)?,
             );
-            let pattern_count =
-                u8::try_from(patterns.len()).map_err(|_| BuildError::TooManySignatures)?;
+            let pattern_count = u8::try_from(patterns.len())
+                .ok()
+                .filter(|forms| usize::from(*forms) <= MOST_FORMS_OF_A_BODY)
+                .ok_or_else(|| BuildError::TooManyForms(signature.name.to_owned()))?;
             for segments in patterns {
                 group.patterns.push(PendingPattern {
                     outcome: PendingOutcome::Subsignature { logical, index },
@@ -967,12 +972,15 @@ fn segmented_contents(
         };
         let mut patterns = Vec::with_capacity(content.patterns.len());
         for pattern in &content.patterns {
-            patterns.push(
-                segments_of(pattern, matched).map_err(|reason| BuildError::Pattern {
-                    name: signature.name.to_owned(),
-                    reason,
-                })?,
-            );
+            let segments = segments_of(pattern, matched).map_err(|reason| BuildError::Pattern {
+                name: signature.name.to_owned(),
+                reason,
+            })?;
+            patterns.push(if content.in_either_case {
+                segments.into_iter().map(Segment::in_either_case).collect()
+            } else {
+                segments
+            });
         }
         segmented.push(Some(patterns));
     }

@@ -5,7 +5,7 @@ use debar_platform::input::InputError;
 
 use debar_image::{
     AnchorBytes, AnchorCase, ByteBeside, ContextView, MaskedRun, ProgramHeader, ProgramMalformed,
-    ProgramView, Side, StepView, set_in_sequence_contains,
+    ProgramView, Side, StepView, Steps, set_in_sequence_contains,
 };
 
 use crate::work_meter::{CandidateWork, WorkMeter};
@@ -708,11 +708,79 @@ pub fn match_ends(
     if let Some(run) = program.only_run() {
         return run_ends(run, bytes, starts);
     }
-    let mut positions = match program.before {
-        Some(test) => positions_where_it_holds(test, bytes, starts, Side::Before)?,
-        None => starts.clone(),
-    };
-    for step in program.steps() {
+    let reached = through(
+        &mut program.steps(),
+        bytes,
+        starts_beside_what_stands_before(program, bytes, starts)?,
+    )?;
+    ends_beside_what_stands_after(program, bytes, reached)
+}
+
+pub fn each_place_matching(
+    program: &ProgramView<'_>,
+    placing_step: u32,
+    bytes: &RetainedBytes<'_>,
+    starts: &PositionSet,
+    already_counted: impl Fn(u64) -> bool,
+    mut matching: impl FnMut(u64) -> ControlFlow<()>,
+) -> Result<ControlFlow<()>, Unverified> {
+    let mut steps = program.steps().stopping_before(placing_step)?;
+    let places = through(
+        &mut steps,
+        bytes,
+        starts_beside_what_stands_before(program, bytes, starts)?,
+    )?;
+    let from_the_place = steps.from_the_stop();
+    for place in places.positions().filter(|place| !already_counted(*place)) {
+        if !bytes.examined.verified() {
+            break;
+        }
+        let reached = through(
+            &mut from_the_place.clone(),
+            bytes,
+            PositionSet::holding(place),
+        )?;
+        let ends = ends_beside_what_stands_after(program, bytes, reached)?;
+        if !bytes.examined.refused() && !ends.is_empty() && matching(place).is_break() {
+            return Ok(ControlFlow::Break(()));
+        }
+    }
+    if bytes.examined.refused() {
+        return Err(Unverified::WorkSpent);
+    }
+    Ok(ControlFlow::Continue(()))
+}
+
+#[inline]
+fn starts_beside_what_stands_before(
+    program: &ProgramView<'_>,
+    bytes: &RetainedBytes<'_>,
+    starts: &PositionSet,
+) -> Result<PositionSet, ProgramMalformed> {
+    match program.before {
+        Some(test) => positions_where_it_holds(test, bytes, starts, Side::Before),
+        None => Ok(starts.clone()),
+    }
+}
+
+#[inline]
+fn ends_beside_what_stands_after(
+    program: &ProgramView<'_>,
+    bytes: &RetainedBytes<'_>,
+    ends: PositionSet,
+) -> Result<PositionSet, ProgramMalformed> {
+    match program.after {
+        Some(test) => positions_where_it_holds(test, bytes, &ends, Side::After),
+        None => Ok(ends),
+    }
+}
+
+fn through(
+    steps: &mut Steps<'_>,
+    bytes: &RetainedBytes<'_>,
+    mut positions: PositionSet,
+) -> Result<PositionSet, ProgramMalformed> {
+    for step in steps {
         if positions.is_empty() {
             return Ok(positions);
         }
@@ -725,10 +793,7 @@ pub fn match_ends(
         }
         positions = apply_step(step?, bytes, &positions)?;
     }
-    match program.after {
-        Some(test) => positions_where_it_holds(test, bytes, &positions, Side::After),
-        None => Ok(positions),
-    }
+    Ok(positions)
 }
 
 fn positions_where_it_holds(
