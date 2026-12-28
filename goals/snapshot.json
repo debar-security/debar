@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-28T05:43:07Z",
+ "generatedAt": "2026-12-28T05:45:29Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -58,7 +58,7 @@
       "title": "Decode what Microsoft's Script Encoder wrote, in files and web pages",
       "url": "https://github.com/debar-security/debar/pull/1156",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -311,7 +311,7 @@
       "title": "Decipher PDF streams that name their own crypt filter",
       "url": "https://github.com/debar-security/debar/pull/1166",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -396,10 +396,10 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 10,
-    "closed14d": 22,
-    "active": 3,
-    "waiting": 1
+    "open": 9,
+    "closed14d": 23,
+    "active": 2,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -447,30 +447,9 @@
       "title": "Open ZIP members with the passwords an operator lists",
       "url": "https://github.com/debar-security/debar/pull/1158",
       "draft": true,
-      "conflicts": true,
-      "gates": {
-       "ci": "pending",
-       "review": "pending",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 1228,
-     "title": "An installer whose cabinet is not stored in order loses a detection the reference makes",
-     "url": "https://github.com/debar-security/debar/issues/1228",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1271,
-      "title": "Scan current Windows installers whole, trust what a named root signed, and tell programs every match",
-      "url": "https://github.com/debar-security/debar/pull/1271",
-      "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -520,6 +499,16 @@
      "number": 1252,
      "title": "The same content several times in one file uses up the objects limit, and a detection the reference makes is lost",
      "url": "https://github.com/debar-security/debar/issues/1252",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1273,
+     "title": "Two small faults after damage in cabinets and in installers with overlapping streams",
+     "url": "https://github.com/debar-security/debar/issues/1273",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -737,6 +726,16 @@
      "pr": null
     },
     {
+     "number": 1228,
+     "title": "An installer whose cabinet is not stored in order loses a detection the reference makes",
+     "url": "https://github.com/debar-security/debar/issues/1228",
+     "state": "closed",
+     "closedAt": "2026-12-28T05:44:41Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 1247,
      "title": "The last bytes of a sound ZIP member can be left out, and its hash signature is missed",
      "url": "https://github.com/debar-security/debar/issues/1247",
@@ -747,20 +746,7 @@
      "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 1248,
-     "title": "Scan current Windows installers whole at the default settings",
-     "url": "https://github.com/debar-security/debar/pull/1248",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-executables",
@@ -778,34 +764,13 @@
    "label": "goal: Detection: executables",
    "state": "active",
    "counts": {
-    "open": 3,
-    "closed14d": 2,
-    "active": 2,
-    "waiting": 1
+    "open": 1,
+    "closed14d": 3,
+    "active": 1,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 1254,
-     "title": "Microsoft's Visual C++ 2008 Redistributable is reported as malware: its signature is not trusted",
-     "url": "https://github.com/debar-security/debar/issues/1254",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1271,
-      "title": "Scan current Windows installers whole, trust what a named root signed, and tell programs every match",
-      "url": "https://github.com/debar-security/debar/pull/1271",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pending",
-       "harness": "pending"
-      }
-     }
-    },
     {
      "number": 1263,
      "title": "A narrower trust rule is passed over beside a wider one",
@@ -819,7 +784,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -846,22 +811,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1254,
+     "title": "Microsoft's Visual C++ 2008 Redistributable is reported as malware: its signature is not trusted",
+     "url": "https://github.com/debar-security/debar/issues/1254",
+     "state": "closed",
+     "closedAt": "2026-12-28T05:44:40Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 1257,
-     "title": "Trust programs signed under a root that a trusting rule names and that does not call itself an authority",
-     "url": "https://github.com/debar-security/debar/pull/1257",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-pictures",
@@ -931,10 +893,10 @@
    "label": "goal: Detection: signature programs",
    "state": "active",
    "counts": {
-    "open": 12,
-    "closed14d": 2,
-    "active": 9,
-    "waiting": 1
+    "open": 10,
+    "closed14d": 3,
+    "active": 8,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -959,27 +921,6 @@
      "pr": null
     },
     {
-     "number": 1266,
-     "title": "A signature program can be told too few matches of a body in parts",
-     "url": "https://github.com/debar-security/debar/issues/1266",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1271,
-      "title": "Scan current Windows installers whole, trust what a named root signed, and tell programs every match",
-      "url": "https://github.com/debar-security/debar/pull/1271",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pending",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 413,
      "title": "Hook programs are named only where the reference reaches their hook point, and fold their debug answers as the reference does",
      "url": "https://github.com/debar-security/debar/issues/413",
@@ -998,6 +939,16 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1266,
+     "title": "A signature program can be told too few matches of a body in parts",
+     "url": "https://github.com/debar-security/debar/issues/1266",
+     "state": "closed",
+     "closedAt": "2026-12-28T05:44:41Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
@@ -1006,7 +957,7 @@
      "title": "Run programs attached to ELF and Mach-O files, and let a program choose its content's kind and read it back",
      "url": "https://github.com/debar-security/debar/pull/1200",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -1018,7 +969,7 @@
      "title": "Answer the signature program calls that need no new machinery",
      "url": "https://github.com/debar-security/debar/pull/1214",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -1096,18 +1047,6 @@
       "review": "none",
       "harness": "pending"
      }
-    },
-    {
-     "number": 1268,
-     "title": "Tell a signature program every place its trigger matched at",
-     "url": "https://github.com/debar-security/debar/pull/1268",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
     }
    ]
   },
@@ -1127,10 +1066,10 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 17,
-    "closed14d": 21,
-    "active": 9,
-    "waiting": 1
+    "open": 15,
+    "closed14d": 22,
+    "active": 8,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1217,7 +1156,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1238,7 +1177,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1259,7 +1198,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1280,7 +1219,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1301,7 +1240,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1322,7 +1261,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1343,31 +1282,10 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 1269,
-     "title": "The comparison report lists the certificate table a signed program is only examined by before it is trusted",
-     "url": "https://github.com/debar-security/debar/issues/1269",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1271,
-      "title": "Scan current Windows installers whole, trust what a named root signed, and tell programs every match",
-      "url": "https://github.com/debar-security/debar/pull/1271",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pending",
        "harness": "pending"
       }
      }
@@ -1581,6 +1499,16 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1269,
+     "title": "The comparison report lists the certificate table a signed program is only examined by before it is trusted",
+     "url": "https://github.com/debar-security/debar/issues/1269",
+     "state": "closed",
+     "closedAt": "2026-12-28T05:44:41Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
@@ -1589,23 +1517,11 @@
      "title": "Match calls, conditions, properties and the other forms of regular expressions",
      "url": "https://github.com/debar-security/debar/pull/1246",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "none",
       "harness": "pending"
-     }
-    },
-    {
-     "number": 1270,
-     "title": "Leave a signed program's certificate table out of the comparison report",
-     "url": "https://github.com/debar-security/debar/pull/1270",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pass"
      }
     }
    ]
@@ -2134,7 +2050,7 @@
       "title": "Charge mail in OLE2 files, RTF, one tag of a page and PPMd what they cost",
       "url": "https://github.com/debar-security/debar/pull/1250",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -2197,7 +2113,7 @@
       "title": "Charge mail in OLE2 files, RTF, one tag of a page and PPMd what they cost",
       "url": "https://github.com/debar-security/debar/pull/1250",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -2775,10 +2691,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "88dab3f601a64ac88d7a92b10e791ba21b7533d4",
-     "committedAt": "2026-12-28T02:44:00Z",
-     "commitsBehindMain": 0,
-     "mainHead": "88dab3f601a64ac88d7a92b10e791ba21b7533d4"
+     "sha": "ea2eb97b4f791754ef0cc177d6db243342e22c86",
+     "committedAt": "2026-12-28T05:25:41Z",
+     "commitsBehindMain": 1,
+     "mainHead": "835c4487b93738cb320327b5a8a375ec3b11ccb1"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -3194,7 +3110,7 @@
      "title": "Say where a release runs, how to check it and what it holds",
      "url": "https://github.com/debar-security/debar/pull/1076",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -4377,7 +4293,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4518,7 +4434,7 @@
       "title": "Scan the page text and objects held in PDF streams the reference misreads",
       "url": "https://github.com/debar-security/debar/pull/867",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4569,7 +4485,7 @@
       "title": "Match a VBA module's source whole, however it is compressed",
       "url": "https://github.com/debar-security/debar/pull/1106",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -4590,7 +4506,7 @@
       "title": "Scan the compressed pictures of Excel workbooks and Word documents",
       "url": "https://github.com/debar-security/debar/pull/1128",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -4631,7 +4547,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4702,7 +4618,7 @@
       "title": "Leave a picture incomplete when the system refuses its memory, instead of ending the process",
       "url": "https://github.com/debar-security/debar/pull/1084",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -5006,7 +4922,7 @@
       "title": "Take a file for Debar's own only where its owner's number stands for one user",
       "url": "https://github.com/debar-security/debar/pull/1058",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -5308,7 +5224,7 @@
       "title": "Read ZIP members told in ZIP64 fields, and what stands at a mark in a program",
       "url": "https://github.com/debar-security/debar/pull/1138",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -5683,7 +5599,7 @@
      "title": "Refuse an update whose folders another user's symbolic link leads to",
      "url": "https://github.com/debar-security/debar/pull/1102",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
