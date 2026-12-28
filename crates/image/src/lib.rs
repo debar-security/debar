@@ -44,6 +44,8 @@ mod type_magic;
 mod unwanted_categories;
 mod url_rules;
 mod what_may_follow;
+mod written_behind;
+mod written_forms;
 mod x86_instruction_records;
 
 pub use backtracking_program::{
@@ -150,6 +152,7 @@ pub use url_rules::{
     RecordedEnding, RecordedUrlPattern, UrlList, UrlPattern, UrlRule, UrlRuleRecord, UrlRules,
     UrlRulesNotBuilt, UrlVerdict,
 };
+pub use written_forms::{PropertyFamily, Shorthand, WrittenForm, WrittenProperty};
 pub use x86_instruction_records::{
     LARGEST_X86_INSTRUCTION_RECORD, X86_OPERATIONS, X86InstructionPlaces, X86InstructionRecord,
     X86OperandKindNumbers, X86OperandPlaces, X86OperandSizeNumbers, X86Operation,

@@ -1,8 +1,11 @@
 use regex_syntax::hir::{Class, ClassBytes, ClassBytesRange, Hir, Look, Repetition};
 
 use crate::model::{ByteSet, ExpressionMatches};
+use crate::written_forms::WrittenForm;
 
 const NEWLINE: u8 = b'\n';
+const CARRIAGE_RETURN: u8 = b'\r';
+pub(crate) const LONGEST_LINE_BREAK: u32 = 2;
 const CASE_BIT: u8 = 0x20;
 const LENGTH_THAT_NEVER_FITS_THE_FINAL_NEWLINE: u32 = 2;
 
@@ -16,6 +19,7 @@ pub struct NeededByte {
 pub enum ExpressionTree {
     Empty,
     Byte(ByteSet),
+    LineBreakOr(ByteSet),
     Concat(Vec<ExpressionTree>),
     Alternation(Vec<ExpressionTree>),
     Repetition(Box<TreeRepetition>),
@@ -44,6 +48,10 @@ pub enum ExpressionTree {
     Atomic(Box<ExpressionTree>),
     Defined(Box<ExpressionTree>),
     Conditional(Box<TreeConditional>),
+    Written {
+        form: WrittenForm,
+        item: Box<ExpressionTree>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +167,29 @@ pub enum NeedsBacktracking {
 
 impl ExpressionTree {
     #[must_use]
+    pub fn written_as(self, form: WrittenForm) -> Self {
+        Self::Written {
+            form,
+            item: Box::new(self),
+        }
+    }
+
+    pub(crate) fn as_written_within(&self) -> &Self {
+        let mut tree = self;
+        while let Self::Written { item, .. } = tree {
+            tree = item;
+        }
+        tree
+    }
+
+    pub(crate) fn as_one_byte(&self) -> Option<&ByteSet> {
+        match self.as_written_within() {
+            Self::Byte(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    #[must_use]
     pub fn literal(bytes: &[u8]) -> Self {
         Self::Concat(
             bytes
@@ -224,7 +255,9 @@ impl ExpressionTree {
                     sub: Box::new(repetition.item.linear_form_before(following)?),
                 })
             }
-            Self::Capture { item, .. } => item.linear_form_before(following)?,
+            Self::Capture { item, .. } | Self::Written { item, .. } => {
+                item.linear_form_before(following)?
+            }
             Self::Backreference { .. } | Self::BackreferenceToTheFirstCaptured { .. } => {
                 return Err(NeedsBacktracking::Backreference);
             }
@@ -242,7 +275,7 @@ impl ExpressionTree {
             Self::MatchStart => return Err(NeedsBacktracking::MatchStart),
             Self::Assertion(assertion) => assertion_hir(*assertion, following)?,
             Self::Lookaround { .. } => return Err(NeedsBacktracking::Lookaround),
-            Self::Atomic(_) => return Err(NeedsBacktracking::AtomicGroup),
+            Self::Atomic(_) | Self::LineBreakOr(_) => return Err(NeedsBacktracking::AtomicGroup),
         })
     }
 
@@ -252,6 +285,11 @@ impl ExpressionTree {
             Self::Byte(set) => Following {
                 consumes: true,
                 may_take_a_newline: set.contains(NEWLINE),
+                may_assert_the_place: false,
+            },
+            Self::LineBreakOr(_) => Following {
+                consumes: true,
+                may_take_a_newline: true,
                 may_assert_the_place: false,
             },
             Self::Concat(items) => {
@@ -277,7 +315,9 @@ impl ExpressionTree {
                     item
                 }
             }
-            Self::Capture { item, .. } | Self::Atomic(item) => item.lead(),
+            Self::Capture { item, .. } | Self::Written { item, .. } | Self::Atomic(item) => {
+                item.lead()
+            }
             Self::Conditional(conditional) => match &conditional.no {
                 Some(no) => conditional.yes.lead().or(no.lead()),
                 None => conditional.yes.lead().or(Following::NOTHING),
@@ -316,14 +356,16 @@ impl ExpressionTree {
             Self::Concat(items) | Self::Alternation(items) => {
                 items.iter().all(Self::chooses_among_empty_matches_in_order)
             }
-            Self::Capture { item, .. } | Self::Atomic(item) | Self::Lookaround { item, .. } => {
-                item.chooses_among_empty_matches_in_order()
-            }
+            Self::Capture { item, .. }
+            | Self::Written { item, .. }
+            | Self::Atomic(item)
+            | Self::Lookaround { item, .. } => item.chooses_among_empty_matches_in_order(),
             Self::Conditional(conditional) => conditional
                 .branches()
                 .all(Self::chooses_among_empty_matches_in_order),
             Self::Empty
             | Self::Byte(_)
+            | Self::LineBreakOr(_)
             | Self::Backreference { .. }
             | Self::BackreferenceToTheFirstCaptured { .. }
             | Self::Call { .. }
@@ -340,6 +382,7 @@ impl ExpressionTree {
         match self {
             Self::Empty
             | Self::Byte(_)
+            | Self::LineBreakOr(_)
             | Self::Assertion(_)
             | Self::Lookaround { .. }
             | Self::MatchStart
@@ -358,7 +401,9 @@ impl ExpressionTree {
             Self::Repetition(repetition) => {
                 repetition.greed != Greed::Lazy && repetition.item.matches_nothing_last()
             }
-            Self::Capture { item, .. } | Self::Atomic(item) => item.matches_nothing_last(),
+            Self::Capture { item, .. } | Self::Written { item, .. } | Self::Atomic(item) => {
+                item.matches_nothing_last()
+            }
         }
     }
 
@@ -371,14 +416,16 @@ impl ExpressionTree {
             Self::Repetition(repetition) => {
                 repetition.item.asserts_the_end_before_a_final_newline()
             }
-            Self::Capture { item, .. } | Self::Atomic(item) | Self::Lookaround { item, .. } => {
-                item.asserts_the_end_before_a_final_newline()
-            }
+            Self::Capture { item, .. }
+            | Self::Written { item, .. }
+            | Self::Atomic(item)
+            | Self::Lookaround { item, .. } => item.asserts_the_end_before_a_final_newline(),
             Self::Conditional(conditional) => conditional
                 .branches()
                 .any(Self::asserts_the_end_before_a_final_newline),
             Self::Empty
             | Self::Byte(_)
+            | Self::LineBreakOr(_)
             | Self::Backreference { .. }
             | Self::BackreferenceToTheFirstCaptured { .. }
             | Self::Call { .. }
@@ -401,7 +448,7 @@ impl ExpressionTree {
             Self::Conditional(conditional) => conditional.no.as_ref().map_or(0, |no| {
                 conditional.yes.shortest_match().min(no.shortest_match())
             }),
-            Self::Byte(_) => 1,
+            Self::Byte(_) | Self::LineBreakOr(_) => 1,
             Self::Concat(items) => items.iter().fold(0u32, |total, item| {
                 total.saturating_add(item.shortest_match())
             }),
@@ -412,7 +459,9 @@ impl ExpressionTree {
                 .item
                 .shortest_match()
                 .saturating_mul(repetition.min),
-            Self::Capture { item, .. } | Self::Atomic(item) => item.shortest_match(),
+            Self::Capture { item, .. } | Self::Written { item, .. } | Self::Atomic(item) => {
+                item.shortest_match()
+            }
         }
     }
 
@@ -427,6 +476,7 @@ impl ExpressionTree {
             | Self::Call { .. }
             | Self::MatchStart
             | Self::Defined(_)
+            | Self::LineBreakOr(_)
             | Self::Conditional(_) => None,
             Self::Byte(set) => set.is_one_letter_or_byte().then_some(NeededByte {
                 set: *set,
@@ -461,7 +511,9 @@ impl ExpressionTree {
             Self::Repetition(repetition) => (repetition.min > 0)
                 .then(|| repetition.item.byte_every_match_needs())
                 .flatten(),
-            Self::Capture { item, .. } | Self::Atomic(item) => item.byte_every_match_needs(),
+            Self::Capture { item, .. } | Self::Written { item, .. } | Self::Atomic(item) => {
+                item.byte_every_match_needs()
+            }
         }
     }
 
@@ -474,6 +526,7 @@ impl ExpressionTree {
             | Self::MatchStart
             | Self::Defined(_) => Some(0),
             Self::Byte(_) => Some(1),
+            Self::LineBreakOr(_) => Some(LONGEST_LINE_BREAK),
             Self::Backreference { .. }
             | Self::BackreferenceToTheFirstCaptured { .. }
             | Self::Call { .. } => None,
@@ -496,41 +549,84 @@ impl ExpressionTree {
                 }
                 item.checked_mul(repetition.max?)
             }
-            Self::Capture { item, .. } | Self::Atomic(item) => item.longest_match(),
+            Self::Capture { item, .. } | Self::Written { item, .. } | Self::Atomic(item) => {
+                item.longest_match()
+            }
         }
     }
 
-    #[must_use]
-    pub fn can_start_with(&self, byte: u8) -> bool {
+    pub(crate) fn starts(&self) -> Starts {
+        let everything = ByteSet::of(0..=u8::MAX);
+        let nothing = ByteSet::of([]);
+        let empty = Starts {
+            bytes: nothing,
+            shortest: 0,
+        };
         match self {
             Self::Empty
             | Self::Assertion(_)
             | Self::Lookaround { .. }
             | Self::MatchStart
-            | Self::Defined(_) => false,
-            Self::Byte(set) => set.contains(byte),
+            | Self::Defined(_) => empty,
+            Self::Byte(set) => Starts {
+                bytes: *set,
+                shortest: 1,
+            },
+            Self::LineBreakOr(set) => Starts {
+                bytes: set.with(&ByteSet::of([CARRIAGE_RETURN])),
+                shortest: 1,
+            },
             Self::Backreference { .. }
             | Self::BackreferenceToTheFirstCaptured { .. }
-            | Self::Call { .. } => true,
-            Self::Conditional(conditional) => conditional
-                .branches()
-                .any(|branch| branch.can_start_with(byte)),
-            Self::Repetition(repetition) => repetition.item.can_start_with(byte),
-            Self::Capture { item, .. } | Self::Atomic(item) => item.can_start_with(byte),
-            Self::Concat(items) => {
-                for item in items {
-                    if item.can_start_with(byte) {
-                        return true;
-                    }
-                    if item.shortest_match() > 0 {
-                        return false;
-                    }
+            | Self::Call { .. } => Starts {
+                bytes: everything,
+                shortest: 0,
+            },
+            Self::Conditional(conditional) => {
+                let yes = conditional.yes.starts();
+                yes.or(conditional.no.as_ref().map_or(empty, Self::starts))
+            }
+            Self::Repetition(repetition) => {
+                let once = repetition.item.starts();
+                Starts {
+                    shortest: once.shortest.saturating_mul(repetition.min),
+                    ..once
                 }
-                false
             }
-            Self::Alternation(branches) => {
-                branches.iter().any(|branch| branch.can_start_with(byte))
+            Self::Capture { item, .. } | Self::Written { item, .. } | Self::Atomic(item) => {
+                item.starts()
             }
+            Self::Concat(items) => items.iter().fold(empty, |before, item| {
+                let item = item.starts();
+                Starts {
+                    bytes: if before.shortest > 0 {
+                        before.bytes
+                    } else {
+                        before.bytes.with(&item.bytes)
+                    },
+                    shortest: before.shortest.saturating_add(item.shortest),
+                }
+            }),
+            Self::Alternation(branches) => branches
+                .iter()
+                .map(Self::starts)
+                .reduce(Starts::or)
+                .unwrap_or(empty),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Starts {
+    pub(crate) bytes: ByteSet,
+    shortest: u32,
+}
+
+impl Starts {
+    fn or(self, other: Self) -> Self {
+        Self {
+            bytes: self.bytes.with(&other.bytes),
+            shortest: self.shortest.min(other.shortest),
         }
     }
 }

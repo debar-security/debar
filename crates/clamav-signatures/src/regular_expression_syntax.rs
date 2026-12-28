@@ -161,7 +161,7 @@ pub fn translate(
         return Ok(Translation::Unsupported(construct));
     }
     check_lookbehinds(&read)?;
-    let tree = expression_tree(&read, start.settings.empty_matches)?;
+    let tree = expression_tree(&read, &start.settings)?;
     Ok(Translation::Compiled(match tree.linear_form(matches) {
         Ok(hir) => ExpressionForm::Linear(hir),
         Err(_) => ExpressionForm::Backtracking(tree),

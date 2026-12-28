@@ -1,3 +1,5 @@
+use debar_image::{ExpressionTree, WrittenForm};
+
 use crate::regular_expression_items::{Call, Group, GroupKind, Item, ReferenceTarget};
 use crate::regular_expression_numbers::{LARGEST_GROUP_NUMBER, number_at_the_start};
 use crate::regular_expression_options::Options;
@@ -262,10 +264,18 @@ impl<'p> Reader<'p> {
                     }
                 }
                 b'a' => match self.peek() {
-                    Some(b'D' | b'T') => self.advance(1),
+                    Some(b'D') => {
+                        self.advance(1);
+                        named.ascii_digits = true;
+                    }
+                    Some(b'T') => {
+                        self.advance(1);
+                        named.ascii_posix_digits = true;
+                    }
                     Some(b'P') => {
                         self.advance(1);
                         named.ascii_posix_classes = true;
+                        named.ascii_posix_digits = true;
                     }
                     Some(b'S') => {
                         self.advance(1);
@@ -276,7 +286,9 @@ impl<'p> Reader<'p> {
                         named.ascii_words = true;
                     }
                     _ => {
+                        named.ascii_digits = true;
                         named.ascii_posix_classes = true;
+                        named.ascii_posix_digits = true;
                         named.ascii_spaces = true;
                         named.ascii_words = true;
                     }
@@ -341,8 +353,9 @@ impl<'p> Reader<'p> {
             b"nla" | b"negative_lookahead" => GroupKind::Lookahead { negated: true },
             b"plb" | b"positive_lookbehind" => GroupKind::Lookbehind { negated: false },
             b"nlb" | b"negative_lookbehind" => GroupKind::Lookbehind { negated: true },
-            b"atomic" | b"asr" | b"atomic_script_run" => GroupKind::Atomic,
-            b"sr" | b"script_run" => GroupKind::Plain,
+            b"atomic" => GroupKind::Atomic,
+            b"asr" | b"atomic_script_run" => GroupKind::AtomicScriptRun,
+            b"sr" | b"script_run" => GroupKind::ScriptRun,
             b"napla"
             | b"non_atomic_positive_lookahead"
             | b"naplb"
@@ -402,7 +415,9 @@ impl<'p> Reader<'p> {
             _ => return Err(unknown),
         };
         match word {
-            b"" | b"MARK" if has_argument => Ok(Atom::Nothing),
+            b"" | b"MARK" if has_argument => Ok(Atom::Fixed(Item::ZeroWidth(
+                ExpressionTree::Empty.written_as(WrittenForm::Verb),
+            ))),
             b"F" | b"FAIL" => Ok(Atom::Fixed(Item::NeverMatches)),
             b"ACCEPT" => {
                 self.note(UnsupportedConstruct::ControlVerb);

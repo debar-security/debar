@@ -85,12 +85,14 @@ What a scan reports for a file whose content a logical signature describes.
 - `(?n)` leaves plain groups unnumbered, `(?J)` lets groups share a name, of which a reference takes the first that has captured, `(?a)`, `(?aD)`, `(?aS)`, `(?aW)`, `(?aP)` and `(?aT)` keep named sets to ASCII, and `(?^)` returns to no options.
 - `(*FAIL)` fails there, `(*MARK:name)` and callouts match nothing, and assertions, atomic groups and script runs may be spelled out, as `(*positive_lookahead:...)`. An assertion may be quantified.
 - `(?(VERSION>=n.m)...)` compares with PCRE2 10.46, and what `(?(DEFINE)...)` holds is not matched where it stands.
+- Where an expression holds a backreference, an assertion or a group beyond plain ones, a repeated byte, class or `\R` gives nothing back when what is written behind it is read as unable to start with what it repeats. A group that may match nothing at the end of an atomic group counts as unable: `x?(y)?+x` does not match `x`. `(*NO_AUTO_POSSESS)` switches this off.
 - `\G` matches where the search started. `\K` moves the start of the match to where it stands.
 
 ## A Call Of A Group Matches The Group's Expression Again
 
 - `(?1)`, `(?+1)`, `(?-1)`, `(?&name)`, `(?P>name)`, `\g<1>`, `\g'1'` and `\g<name>` match whatever the group could match there, not the text it captured as a backreference does. `(?R)` and `(?0)` match the whole expression again.
 - A call may stand inside the group it calls. Another way through what a call matched is tried when what follows it fails.
+- A greedy repeat of one byte at the very end of the expression gives nothing back, in a call of the whole expression too, so `a(?R)?b+` matches 18 `a` with 18 `b` behind them.
 - What groups capture during a call is forgotten when it ends.
 - A group that calls itself before it has matched a byte ends the search as one that holds too many choices open does: the signature does not match, and `regular-expression-choices` is named among the limits reached.
 
@@ -104,5 +106,5 @@ What a scan reports for a file whose content a logical signature describes.
 
 - An expression matches although it starts with a possessive group that holds `.*`, or holds a `{0}` group with a branch after its first that starts with `^`, or holds an extended class and a lookbehind.
 - An expression matches although it holds a group that refers to itself, such as `(]|\1*)}` on `}`, or repeats `\v` or `\h` before a class that takes the same byte, such as `\v?\Sa` on the byte 0x85 and an `a`.
-- An expression matches although it repeats a byte before a possessive group that may match nothing and the same byte, such as `x?(y)?+x` on `x`, or lowers its own limits at its start, such as `(*LIMIT_MATCH=5)(?:a|b)*c` on `ababc`. The limits of the configuration apply to it.
+- An expression matches although it lowers its own limits at its start, such as `(*LIMIT_MATCH=5)(?:a|b)*c` on `ababc`. The limits of the configuration apply to it.
 - An expression matches although another of the same databases calls itself without end on the file, such as `((?1)a|b)`.

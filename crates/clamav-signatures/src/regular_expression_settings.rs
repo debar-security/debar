@@ -1,13 +1,15 @@
-use debar_image::CaseFolding;
+use debar_image::{CaseFolding, Shorthand, WrittenForm};
 
 use crate::regular_expression_classes::{
-    ByteClass, horizontal_space, posix_class_named, space_bytes, vertical_space, word_bytes,
+    ByteClass, digit_bytes, horizontal_space, posix_class_named, space_bytes, vertical_space,
+    word_bytes,
 };
 use crate::regular_expression_options::Options;
 use crate::regular_expression_syntax::{
     ExpressionFlags, MalformedRegularExpression, UnsupportedConstruct,
 };
-use crate::unicode_properties;
+use crate::regular_expression_written_bytes::WrittenBytes;
+use crate::unicode_properties::property_of_one_name;
 
 const PRINTED_IN_LATIN_ONE: [(u8, u8); 2] = [(0x21, 0x7e), (0xa1, 0xff)];
 const NEWLINE: u8 = b'\n';
@@ -34,6 +36,7 @@ pub struct Settings {
     pub line_breaks: ByteClass,
     pub dollar_end_only: bool,
     pub empty_matches: EmptyMatches,
+    pub runs_give_back: bool,
 }
 
 impl Settings {
@@ -44,6 +47,7 @@ impl Settings {
             line_breaks: vertical_space(),
             dollar_end_only: flags.dollar_end_only,
             empty_matches: EmptyMatches::Allowed,
+            runs_give_back: false,
         }
     }
 
@@ -59,54 +63,123 @@ impl Settings {
     }
 
     #[must_use]
-    pub fn spaces(&self, options: Options) -> ByteClass {
-        if self.unicode_properties && !options.ascii_spaces {
-            ByteClass::of_ranges(unicode_properties::SPACES)
-        } else {
-            space_bytes()
+    pub fn digits(&self, options: Options, negated: bool) -> WrittenBytes {
+        let by_property = self.unicode_properties && !options.ascii_digits;
+        let shorthands = (Shorthand::Digit, Shorthand::NotDigit);
+        property_or(by_property, b"nd", &digit_bytes(), shorthands, negated)
+    }
+
+    #[must_use]
+    pub fn spaces(&self, options: Options, negated: bool) -> WrittenBytes {
+        let by_property = self.unicode_properties && !options.ascii_spaces;
+        let shorthands = (Shorthand::Space, Shorthand::NotSpace);
+        property_or(by_property, b"xsp", &space_bytes(), shorthands, negated)
+    }
+
+    #[must_use]
+    pub fn words(&self, options: Options, negated: bool) -> WrittenBytes {
+        let by_property = self.unicode_properties && !options.ascii_words;
+        let shorthands = (Shorthand::Word, Shorthand::NotWord);
+        property_or(by_property, b"xwd", &word_bytes(), shorthands, negated)
+    }
+
+    #[must_use]
+    pub fn not_the_newline(&self) -> WrittenBytes {
+        WrittenBytes {
+            bytes: ByteClass::of([self.newline]).complement(),
+            form: Some(WrittenForm::Shorthand(Shorthand::NotTheNewline)),
         }
     }
 
     #[must_use]
-    pub fn words(&self, options: Options) -> ByteClass {
-        if self.unicode_properties && !options.ascii_words {
-            ByteClass::of_ranges(unicode_properties::WORD_CHARACTERS)
-        } else {
-            word_bytes()
-        }
-    }
-
-    #[must_use]
-    pub fn posix_class(&self, name: &[u8], options: Options) -> Option<ByteClass> {
+    pub fn posix_class(&self, name: &[u8], options: Options) -> Option<WrittenBytes> {
         let ascii = posix_class_named(name)?;
-        if !self.unicode_properties || options.ascii_posix_classes {
-            return match name {
-                b"lower" | b"upper" if options.caseless => posix_class_named(b"alpha"),
-                _ => Some(ascii),
+        let stays_ascii = match name {
+            b"ascii" => true,
+            b"digit" | b"xdigit" => options.ascii_posix_digits,
+            _ => options.ascii_posix_classes,
+        };
+        if !self.unicode_properties || stays_ascii {
+            let bytes = match name {
+                b"lower" | b"upper" if options.caseless => posix_class_named(b"alpha")?,
+                _ => ascii,
             };
+            return Some(bytes.into());
         }
-        let of_ranges = ByteClass::of_ranges;
-        Some(match name {
-            b"alnum" => of_ranges(unicode_properties::LETTERS_AND_NUMBERS),
-            b"alpha" => of_ranges(unicode_properties::LETTERS),
+        let property = |name| property_of_one_name(name).map(|property| property.bytes);
+        let printed = ByteClass::of_ranges(&PRINTED_IN_LATIN_ONE);
+        let bytes = match name {
+            b"alnum" => property(b"xan")?,
+            b"alpha" => property(b"l")?,
             b"blank" => horizontal_space(),
-            b"cntrl" => of_ranges(unicode_properties::CONTROL_CHARACTERS),
-            b"graph" => of_ranges(&PRINTED_IN_LATIN_ONE),
-            b"lower" => of_ranges(unicode_properties::SMALL_LETTERS),
-            b"print" => of_ranges(unicode_properties::SPACE_SEPARATORS)
-                .joined_with(&of_ranges(&PRINTED_IN_LATIN_ONE)),
-            b"punct" => ascii.joined_with(&of_ranges(unicode_properties::PUNCTUATION)),
-            b"space" => of_ranges(unicode_properties::SPACES),
-            b"upper" => of_ranges(unicode_properties::CAPITAL_LETTERS),
-            b"word" => of_ranges(unicode_properties::WORD_CHARACTERS),
+            b"cntrl" => property(b"cc")?,
+            b"graph" => printed,
+            b"lower" => property(b"ll")?,
+            b"print" => printed.joined_with(&property(b"zs")?),
+            b"punct" => ascii.joined_with(&property(b"p")?),
+            b"space" => property(b"xsp")?,
+            b"upper" => property(b"lu")?,
+            b"word" => property(b"xwd")?,
             _ => ascii,
-        })
+        };
+        Some(WrittenBytes::class(bytes, true))
     }
 
     #[must_use]
     pub fn folded(&self, byte: u8, options: Options) -> ByteClass {
         let folding = self.folding(options);
         ByteClass::of([byte, folding.other_case(byte).unwrap_or(byte)])
+    }
+}
+
+fn property_or(
+    by_property: bool,
+    name: &[u8],
+    ascii: &ByteClass,
+    (among, not_among): (Shorthand, Shorthand),
+    negated: bool,
+) -> WrittenBytes {
+    match property_of_one_name(name) {
+        Some(property) if by_property => property.written(negated),
+        _ => shorthand(ascii, (among, not_among), negated),
+    }
+}
+
+fn shorthand(
+    bytes: &ByteClass,
+    (among, not_among): (Shorthand, Shorthand),
+    negated: bool,
+) -> WrittenBytes {
+    if negated {
+        WrittenBytes {
+            bytes: bytes.complement(),
+            form: Some(WrittenForm::Shorthand(not_among)),
+        }
+    } else {
+        WrittenBytes {
+            bytes: *bytes,
+            form: Some(WrittenForm::Shorthand(among)),
+        }
+    }
+}
+
+#[must_use]
+pub fn horizontal_spaces(negated: bool) -> WrittenBytes {
+    let shorthands = (Shorthand::HorizontalSpace, Shorthand::NotHorizontalSpace);
+    shorthand(&horizontal_space(), shorthands, negated)
+}
+
+#[must_use]
+pub fn vertical_spaces(negated: bool) -> WrittenBytes {
+    let shorthands = (Shorthand::VerticalSpace, Shorthand::NotVerticalSpace);
+    shorthand(&vertical_space(), shorthands, negated)
+}
+
+#[must_use]
+pub fn any_byte() -> WrittenBytes {
+    WrittenBytes {
+        bytes: ByteClass::default().complement(),
+        form: Some(WrittenForm::Shorthand(Shorthand::AnyByte)),
     }
 }
 
@@ -140,8 +213,8 @@ pub fn read_start(
                     settings.empty_matches = EmptyMatches::RefusedWhereTheSearchStarts;
                 }
             }
-            b"NO_AUTO_POSSESS" | b"NO_DOTSTAR_ANCHOR" | b"NO_JIT" | b"NO_START_OPT"
-            | b"CASELESS_RESTRICT" => {}
+            b"NO_AUTO_POSSESS" => settings.runs_give_back = true,
+            b"NO_DOTSTAR_ANCHOR" | b"NO_JIT" | b"NO_START_OPT" | b"CASELESS_RESTRICT" => {}
             b"TURKISH_CASING" => turkish_casing = true,
             b"CR" | b"LF" | b"NUL" => {
                 newline_of_several_bytes = false;

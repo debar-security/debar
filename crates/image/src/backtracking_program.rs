@@ -10,6 +10,8 @@ use crate::expression_tree::{
 };
 use crate::model::ByteSet;
 use crate::what_may_follow::WhatFollows;
+use crate::written_behind::{WrittenBehind, WrittenExpression};
+use crate::written_forms::{OneCharacter, WrittenForm};
 
 pub const LARGEST_BACKTRACKING_PROGRAM: usize = 65_536;
 pub const MOST_CAPTURE_GROUPS: u32 = 1_000;
@@ -40,6 +42,7 @@ const OP_JUMP_UNLESS_CALLED: u8 = 20;
 const OP_JUMP_UNLESS_IN_A_CALL: u8 = 21;
 const OP_CONDITION: u8 = 22;
 const OP_JUMP_IF_CAPTURED_EMPTY: u8 = 23;
+const OP_LINE_BREAK_OR: u8 = 24;
 
 const LOOK_NEGATED: u8 = 1;
 const FOLDS_ASCII_LETTERS: u8 = 1;
@@ -107,6 +110,7 @@ pub struct RepeatedByte {
 pub enum Instruction {
     Match,
     Byte { set: u32 },
+    LineBreakOr { set: u32 },
     Split { first: u32, second: u32 },
     Jump { to: u32 },
     Save { slot: u32 },
@@ -135,6 +139,35 @@ pub enum FrameInstruction {
     Condition { matched: u32, failed: u32 },
 }
 
+#[derive(Clone, Copy)]
+struct Behind {
+    what_follows: WhatFollows,
+    written: WrittenBehind,
+}
+
+impl Behind {
+    fn end_of_an_atomic_group() -> Self {
+        Self {
+            what_follows: WhatFollows::SureToMatch,
+            written: WrittenBehind::END_OF_AN_ATOMIC_GROUP,
+        }
+    }
+
+    fn unknown() -> Self {
+        Self {
+            what_follows: WhatFollows::anything(),
+            written: WrittenBehind::NOTHING_TO_COMPARE_WITH,
+        }
+    }
+
+    const fn past_the_end_of_a_group(self) -> Self {
+        Self {
+            written: self.written.past_the_end_of_a_group(),
+            ..self
+        }
+    }
+}
+
 pub fn compile_backtracking(tree: &ExpressionTree) -> Result<Vec<u8>, BacktrackingNotCompiled> {
     let survey = ExpressionSurvey::of(tree);
     if survey.highest_group > MOST_CAPTURE_GROUPS {
@@ -150,15 +183,21 @@ pub fn compile_backtracking(tree: &ExpressionTree) -> Result<Vec<u8>, Backtracki
         captured_within: CapturedWithin::NOTHING,
         called_groups: BTreeMap::new(),
         calls: Vec::new(),
+        written: WrittenExpression::new(!survey.has_no_call()),
+        runs_give_back: false,
         survey,
     };
-    compiler.tree(tree, WhatFollows::SureToMatch)?;
+    let end = Behind {
+        what_follows: WhatFollows::SureToMatch,
+        written: WrittenBehind::END_OF_THE_EXPRESSION,
+    };
+    compiler.tree(tree, end)?;
     compiler.emit(OP_MATCH, 0, 0, 0)?;
     compiler.join_the_calls()?;
     let shortest_match = tree.shortest_match();
     let filters = shortest_match > 0;
     let start_bytes = if filters {
-        ByteSet::of((0..=u8::MAX).filter(|byte| tree.can_start_with(*byte)))
+        tree.starts().bytes
     } else {
         ByteSet::of(0..=u8::MAX)
     };
@@ -242,6 +281,8 @@ struct Compiler<'t> {
     captured_within: CapturedWithin,
     called_groups: BTreeMap<u32, CalledGroup>,
     calls: Vec<(u32, u32)>,
+    written: WrittenExpression,
+    runs_give_back: bool,
     survey: ExpressionSurvey<'t>,
 }
 
@@ -306,10 +347,26 @@ impl<'t> Compiler<'t> {
     fn tree(
         &mut self,
         tree: &'t ExpressionTree,
-        follows: WhatFollows,
+        follows: Behind,
     ) -> Result<(), BacktrackingNotCompiled> {
         match tree {
             ExpressionTree::Empty => Ok(()),
+            ExpressionTree::Written { form, item } => match form {
+                WrittenForm::PlainGroup | WrittenForm::ScriptRun => {
+                    self.tree(item, follows.past_the_end_of_a_group())
+                }
+                WrittenForm::RunsThatGiveBack => {
+                    self.runs_give_back = true;
+                    self.tree(item, follows)
+                }
+                WrittenForm::Verb | WrittenForm::Shorthand(_) | WrittenForm::Property(_) => {
+                    self.tree(item, follows)
+                }
+            },
+            ExpressionTree::LineBreakOr(others) => {
+                let set = self.set(others)?;
+                self.emit(OP_LINE_BREAK_OR, 0, set, 0).map(drop)
+            }
             ExpressionTree::Defined(item) => self.define(&[item]),
             ExpressionTree::Conditional(conditional) => self.conditional(conditional, follows),
             ExpressionTree::Call { group } => {
@@ -323,15 +380,12 @@ impl<'t> Compiler<'t> {
                 self.emit(OP_BYTE, 0, set, 0).map(drop)
             }
             ExpressionTree::Concat(items) => {
-                let mut behind_each: Vec<WhatFollows> = items
-                    .iter()
-                    .rev()
-                    .scan(follows, |behind, item| {
-                        let this = *behind;
-                        *behind = behind.behind(item);
-                        Some(this)
-                    })
-                    .collect();
+                let mut behind_each = Vec::with_capacity(items.len());
+                let mut behind = follows;
+                for item in items.iter().rev() {
+                    behind_each.push(behind);
+                    behind = self.before(item, behind);
+                }
                 behind_each.reverse();
                 for (item, follows) in items.iter().zip(behind_each) {
                     self.tree(item, follows)?;
@@ -366,11 +420,18 @@ impl<'t> Compiler<'t> {
         }
     }
 
+    fn before(&mut self, item: &'t ExpressionTree, behind: Behind) -> Behind {
+        Behind {
+            what_follows: behind.what_follows.behind(item),
+            written: self.written.before(item, behind.written),
+        }
+    }
+
     fn capture(
         &mut self,
         group: u32,
         item: &'t ExpressionTree,
-        follows: WhatFollows,
+        follows: Behind,
     ) -> Result<(), BacktrackingNotCompiled> {
         let around = std::mem::replace(&mut self.captured_within, CapturedWithin::NOTHING);
         let captures_where_it_ends = self.survey.is_captured_where_it_ends(group);
@@ -391,7 +452,16 @@ impl<'t> Compiler<'t> {
         if is_called {
             let body = self.here()?;
             let first_register = self.registers;
-            self.tree(item, WhatFollows::anything())?;
+            let written = if is_the_whole {
+                WrittenBehind::END_OF_THE_EXPRESSION
+            } else {
+                WrittenBehind::NOTHING_TO_COMPARE_WITH
+            };
+            let follows = Behind {
+                what_follows: WhatFollows::anything(),
+                written,
+            };
+            self.tree(item, follows)?;
             self.emit(OP_END_OF_THE_CALLED, 0, group, 0)?;
             self.called_groups.insert(
                 group,
@@ -403,7 +473,8 @@ impl<'t> Compiler<'t> {
                 },
             );
         } else {
-            self.tree(item, follows)?;
+            let written = self.written.at_the_end_of_a_capture(follows.written);
+            self.tree(item, Behind { written, ..follows })?;
         }
         self.captured_within = self.captured_within.and(around);
         if is_the_whole {
@@ -480,7 +551,7 @@ impl<'t> Compiler<'t> {
         match item {
             ExpressionTree::Capture { group, item: body } => {
                 if self.survey.is_called(*group, body) && !self.called_groups.contains_key(group) {
-                    self.tree(item, WhatFollows::anything())
+                    self.tree(item, Behind::unknown())
                 } else {
                     self.define_the_called(body)
                 }
@@ -490,6 +561,7 @@ impl<'t> Compiler<'t> {
                 .try_for_each(|item| self.define_the_called(item)),
             ExpressionTree::Repetition(repetition) => self.define_the_called(&repetition.item),
             ExpressionTree::Atomic(item)
+            | ExpressionTree::Written { item, .. }
             | ExpressionTree::Defined(item)
             | ExpressionTree::Lookaround { item, .. } => self.define_the_called(item),
             ExpressionTree::Conditional(conditional) => {
@@ -502,6 +574,7 @@ impl<'t> Compiler<'t> {
             }
             ExpressionTree::Empty
             | ExpressionTree::Byte(_)
+            | ExpressionTree::LineBreakOr(_)
             | ExpressionTree::Backreference { .. }
             | ExpressionTree::BackreferenceToTheFirstCaptured { .. }
             | ExpressionTree::Call { .. }
@@ -513,8 +586,9 @@ impl<'t> Compiler<'t> {
     fn conditional(
         &mut self,
         conditional: &'t TreeConditional,
-        follows: WhatFollows,
+        follows: Behind,
     ) -> Result<(), BacktrackingNotCompiled> {
+        let follows = follows.past_the_end_of_a_group();
         let (yes, no) = (&conditional.yes, conditional.no.as_ref());
         let jumps_to_no = match &conditional.condition {
             TreeCondition::Decided(holds) => {
@@ -579,7 +653,7 @@ impl<'t> Compiler<'t> {
         negated: bool,
         item: &'t ExpressionTree,
         (yes, no): (&'t ExpressionTree, Option<&'t ExpressionTree>),
-        follows: WhatFollows,
+        follows: Behind,
     ) -> Result<(), BacktrackingNotCompiled> {
         let condition = self.emit(OP_CONDITION, 0, 0, 0)?;
         self.looking(direction, item)?;
@@ -652,7 +726,7 @@ impl<'t> Compiler<'t> {
     }
 
     fn nested(&mut self, item: &'t ExpressionTree) -> Result<(), BacktrackingNotCompiled> {
-        self.tree(item, WhatFollows::SureToMatch)?;
+        self.tree(item, Behind::end_of_an_atomic_group())?;
         self.emit(OP_MATCH, 0, 0, 0).map(drop)
     }
 
@@ -685,7 +759,7 @@ impl<'t> Compiler<'t> {
                 let range = compiler.range(nearest, Some(longest))?;
                 compiler.emit(OP_STEP_BACK, 0, 0, range)?;
             }
-            compiler.tree(branch, WhatFollows::anything())?;
+            compiler.tree(branch, Behind::unknown())?;
             if nearest < longest {
                 compiler.emit(OP_ENDS_WHERE_IT_LOOKS_FROM, 0, 0, 0)?;
             }
@@ -705,7 +779,7 @@ impl<'t> Compiler<'t> {
     fn alternation(
         &mut self,
         branches: &'t [ExpressionTree],
-        follows: WhatFollows,
+        follows: Behind,
     ) -> Result<(), BacktrackingNotCompiled> {
         self.alternatives(branches, |compiler, branch| compiler.tree(branch, follows))
     }
@@ -734,71 +808,93 @@ impl<'t> Compiler<'t> {
     fn repetition(
         &mut self,
         repetition: &'t TreeRepetition,
-        follows: WhatFollows,
+        follows: Behind,
     ) -> Result<(), BacktrackingNotCompiled> {
-        if let ExpressionTree::Byte(repeated) = &repetition.item {
+        let kept_as_written = !self.runs_give_back
+            && OneCharacter::of(&repetition.item).is_some_and(|repeated| {
+                follows
+                    .written
+                    .is_taken_for_apart_from(&repeated, repetition.greed)
+            });
+        if let Some(repeated) = repetition.item.as_one_byte() {
             let set = self.set(repeated)?;
             let range = self.range(repetition.min, repetition.max)?;
+            let whole = follows
+                .what_follows
+                .matches_only_behind_the_longest_run(repeated, repetition.greed);
             let greed = match repetition.greed {
+                Greed::Greedy | Greed::Lazy if kept_as_written => GREED_POSSESSIVE,
                 Greed::Possessive => GREED_POSSESSIVE,
-                greed @ (Greed::Greedy | Greed::Lazy) => {
-                    let whole = follows.matches_only_behind_the_longest_run(repeated, greed);
-                    match (greed, whole) {
-                        (Greed::Lazy, true) => GREED_LAZY_KEPT_WHOLE,
-                        (Greed::Lazy, false) => GREED_LAZY,
-                        (_, true) => GREED_GREEDY_KEPT_WHOLE,
-                        (_, false) => GREED_GREEDY,
-                    }
-                }
+                Greed::Greedy if whole => GREED_GREEDY_KEPT_WHOLE,
+                Greed::Greedy => GREED_GREEDY,
+                Greed::Lazy if whole => GREED_LAZY_KEPT_WHOLE,
+                Greed::Lazy => GREED_LAZY,
             };
             return self.emit(OP_REPEAT_BYTE, greed, set, range).map(drop);
         }
+        let greed = if kept_as_written {
+            Greed::Possessive
+        } else {
+            repetition.greed
+        };
         if says_nothing(&repetition.item) {
             return self.define(&[&repetition.item]);
         }
         if let ExpressionTree::Backreference { group, .. } = &repetition.item {
             let past_what_is_empty = self.emit(OP_JUMP_IF_CAPTURED_EMPTY, 0, *group, 0)?;
-            self.repeated(repetition, follows)?;
+            self.repeated(repetition, greed, follows)?;
             let end = self.here()?;
             self.patch(past_what_is_empty, None, Some(end));
             return Ok(());
         }
-        self.repeated(repetition, follows)
+        self.repeated(repetition, greed, follows)
     }
 
     fn repeated(
         &mut self,
         repetition: &'t TreeRepetition,
-        follows: WhatFollows,
+        greed: Greed,
+        follows: Behind,
     ) -> Result<(), BacktrackingNotCompiled> {
-        if repetition.greed == Greed::Possessive {
-            let atomic = self.emit(OP_ATOMIC, 0, 0, 0)?;
-            self.copies(repetition, true, WhatFollows::SureToMatch)?;
-            self.emit(OP_MATCH, 0, 0, 0)?;
-            return self.end_at_here(&[atomic]);
+        if greed != Greed::Possessive {
+            return self.copies(repetition, greed == Greed::Greedy, follows);
         }
-        self.copies(repetition, repetition.greed == Greed::Greedy, follows)
+        let atomic = self.emit(OP_ATOMIC, 0, 0, 0)?;
+        self.copies(repetition, true, Behind::end_of_an_atomic_group())?;
+        self.emit(OP_MATCH, 0, 0, 0)?;
+        self.end_at_here(&[atomic])
     }
 
     fn copies(
         &mut self,
         repetition: &'t TreeRepetition,
         greedy: bool,
-        follows: WhatFollows,
+        follows: Behind,
     ) -> Result<(), BacktrackingNotCompiled> {
         let TreeRepetition { min, max, item, .. } = repetition;
-        let around = follows.around_copies(item, *max != Some(*min));
+        let around = follows.what_follows.around_copies(item, *max != Some(*min));
+        let written = self.written.around_copies(repetition, follows.written);
         let ends_in_a_loop = max.is_none() && *min > 0 && item.shortest_match() == 0;
         for still_to_match in (u32::from(ends_in_a_loop)..*min).rev() {
-            let follows = if still_to_match == 0 {
+            let what_follows = if still_to_match == 0 {
                 around.the_last_copy_that_must_match
             } else {
                 around.an_earlier_copy_that_must_match
             };
-            self.tree(item, follows)?;
+            let written = written.behind_one_that_must_match(still_to_match);
+            self.tree(
+                item,
+                Behind {
+                    what_follows,
+                    written,
+                },
+            )?;
         }
         let Some(max) = *max else {
-            let follows = around.a_copy_with_another_behind_it;
+            let follows = Behind {
+                what_follows: around.a_copy_with_another_behind_it,
+                written: written.behind_one_that_may_be_left_out(0),
+            };
             return if ends_in_a_loop {
                 self.at_least_once(item, greedy, follows)
             } else {
@@ -809,12 +905,19 @@ impl<'t> Compiler<'t> {
         for still_allowed in (0..max.saturating_sub(*min)).rev() {
             let split = self.emit(OP_SPLIT, 0, 0, 0)?;
             splits.push((split, self.here()?));
-            let follows = if still_allowed == 0 {
-                follows
+            let what_follows = if still_allowed == 0 {
+                follows.what_follows
             } else {
                 around.a_copy_with_another_behind_it
             };
-            self.tree(item, follows)?;
+            let written = written.behind_one_that_may_be_left_out(still_allowed);
+            self.tree(
+                item,
+                Behind {
+                    what_follows,
+                    written,
+                },
+            )?;
         }
         let end = self.here()?;
         for (split, body) in splits {
@@ -835,7 +938,7 @@ impl<'t> Compiler<'t> {
         &mut self,
         item: &'t ExpressionTree,
         greedy: bool,
-        follows: WhatFollows,
+        follows: Behind,
     ) -> Result<(), BacktrackingNotCompiled> {
         let register = self.register();
         let body = self.emit(OP_MARK, 0, register, 0)?;
@@ -854,7 +957,7 @@ impl<'t> Compiler<'t> {
         &mut self,
         item: &'t ExpressionTree,
         greedy: bool,
-        follows: WhatFollows,
+        follows: Behind,
     ) -> Result<(), BacktrackingNotCompiled> {
         let head = self.emit(OP_SPLIT, 0, 0, 0)?;
         let body = self.here()?;
@@ -880,12 +983,13 @@ fn says_nothing(tree: &ExpressionTree) -> bool {
             items.iter().all(says_nothing)
         }
         ExpressionTree::Repetition(repetition) => says_nothing(&repetition.item),
-        ExpressionTree::Atomic(item) => says_nothing(item),
+        ExpressionTree::Atomic(item) | ExpressionTree::Written { item, .. } => says_nothing(item),
         ExpressionTree::Conditional(conditional) => {
             !matches!(conditional.condition, TreeCondition::Look { .. })
                 && conditional.branches().all(says_nothing)
         }
         ExpressionTree::Byte(_)
+        | ExpressionTree::LineBreakOr(_)
         | ExpressionTree::Capture { .. }
         | ExpressionTree::Backreference { .. }
         | ExpressionTree::BackreferenceToTheFirstCaptured { .. }
@@ -908,6 +1012,15 @@ const fn assertion_code(assertion: Assertion) -> u32 {
         Assertion::NotWhereTheMatchStarted => 8,
         Assertion::NotWhereTheSearchStarted => 9,
         Assertion::WhereTheSearchStarted => 10,
+    }
+}
+
+const fn folding_of(flag: u8) -> Option<CaseFolding> {
+    match flag {
+        0 => Some(CaseFolding::None),
+        FOLDS_ASCII_LETTERS => Some(CaseFolding::AsciiLetters),
+        FOLDS_LATIN_ONE_LETTERS => Some(CaseFolding::LatinOneLetters),
+        _ => None,
     }
 }
 
@@ -1051,6 +1164,7 @@ impl<'m> BacktrackingProgram<'m> {
         Ok(match entry.op {
             OP_MATCH => Instruction::Match,
             OP_BYTE => Instruction::Byte { set: a },
+            OP_LINE_BREAK_OR => Instruction::LineBreakOr { set: a },
             OP_SPLIT => Instruction::Split {
                 first: a,
                 second: b,
@@ -1060,12 +1174,7 @@ impl<'m> BacktrackingProgram<'m> {
             OP_ASSERT => Instruction::Assert(assertion_of(a).ok_or(BacktrackingProgramMalformed)?),
             OP_BACKREFERENCE => Instruction::Backreference {
                 group: a,
-                folding: match entry.flag {
-                    0 => CaseFolding::None,
-                    FOLDS_ASCII_LETTERS => CaseFolding::AsciiLetters,
-                    FOLDS_LATIN_ONE_LETTERS => CaseFolding::LatinOneLetters,
-                    _ => return Err(BacktrackingProgramMalformed),
-                },
+                folding: folding_of(entry.flag).ok_or(BacktrackingProgramMalformed)?,
             },
             OP_REPEAT_BYTE => {
                 let (min, max) = range(b)?;
@@ -1085,13 +1194,6 @@ impl<'m> BacktrackingProgram<'m> {
                     written,
                 })
             }
-            OP_LOOK => Instruction::Frame(FrameInstruction::Look {
-                negated: entry.flag & LOOK_NEGATED != 0,
-                continuation: a,
-            }),
-            OP_ENDS_WHERE_IT_LOOKS_FROM => {
-                Instruction::Frame(FrameInstruction::EndsWhereItLooksFrom)
-            }
             OP_STEP_BACK => {
                 let (shortest, longest) = range(b)?;
                 Instruction::StepBack {
@@ -1105,31 +1207,39 @@ impl<'m> BacktrackingProgram<'m> {
             },
             OP_JUMP_UNLESS_CAPTURED => Instruction::JumpUnlessCaptured { group: a, to: b },
             OP_JUMP_IF_CAPTURED_EMPTY => Instruction::JumpIfCapturedEmpty { group: a, to: b },
-            OP_CALL => Instruction::Frame(FrameInstruction::Call { body: a, group: b }),
-            OP_KEEP => Instruction::Frame(FrameInstruction::Keep {
-                first_slot: a,
-                count: b,
-            }),
-            OP_END_OF_THE_CALLED => {
-                Instruction::Frame(FrameInstruction::EndOfTheCalled { group: a })
-            }
-            OP_JUMP_UNLESS_CALLED => {
-                Instruction::Frame(FrameInstruction::JumpUnlessCalled { group: a, to: b })
-            }
-            OP_JUMP_UNLESS_IN_A_CALL => {
-                Instruction::Frame(FrameInstruction::JumpUnlessInACall { to: b })
-            }
-            OP_CONDITION => Instruction::Frame(FrameInstruction::Condition {
-                matched: a,
-                failed: b,
-            }),
-            OP_ATOMIC => Instruction::Frame(FrameInstruction::Atomic { continuation: a }),
             OP_MARK => Instruction::Mark { register: a },
             OP_CHECK_PROGRESS => Instruction::CheckProgress {
                 register: a,
                 loop_head: b,
             },
-            _ => return Err(BacktrackingProgramMalformed),
+            _ => {
+                Instruction::Frame(frame_instruction_of(entry).ok_or(BacktrackingProgramMalformed)?)
+            }
         })
     }
+}
+
+const fn frame_instruction_of(entry: &InstructionEntry) -> Option<FrameInstruction> {
+    let (a, b) = (entry.a.get(), entry.b.get());
+    Some(match entry.op {
+        OP_LOOK => FrameInstruction::Look {
+            negated: entry.flag & LOOK_NEGATED != 0,
+            continuation: a,
+        },
+        OP_ENDS_WHERE_IT_LOOKS_FROM => FrameInstruction::EndsWhereItLooksFrom,
+        OP_CALL => FrameInstruction::Call { body: a, group: b },
+        OP_KEEP => FrameInstruction::Keep {
+            first_slot: a,
+            count: b,
+        },
+        OP_END_OF_THE_CALLED => FrameInstruction::EndOfTheCalled { group: a },
+        OP_JUMP_UNLESS_CALLED => FrameInstruction::JumpUnlessCalled { group: a, to: b },
+        OP_JUMP_UNLESS_IN_A_CALL => FrameInstruction::JumpUnlessInACall { to: b },
+        OP_CONDITION => FrameInstruction::Condition {
+            matched: a,
+            failed: b,
+        },
+        OP_ATOMIC => FrameInstruction::Atomic { continuation: a },
+        _ => return None,
+    })
 }

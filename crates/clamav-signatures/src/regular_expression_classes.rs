@@ -123,6 +123,11 @@ const POSIX_CLASSES: [(&[u8], ByteRanges); 14] = [
 ];
 
 #[must_use]
+pub fn digit_bytes() -> ByteClass {
+    ByteClass::of_ranges(&DIGITS)
+}
+
+#[must_use]
 pub fn word_bytes() -> ByteClass {
     ByteClass::of_ranges(&WORD)
 }

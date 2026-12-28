@@ -3,12 +3,13 @@ use std::collections::BTreeMap;
 use debar_image::{CaseFolding, ExpressionTree, Greed};
 
 use crate::regular_expression_classes::ByteClass;
+use crate::regular_expression_written_bytes::WrittenBytes;
 
 pub type Branch<'p> = Vec<Item<'p>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item<'p> {
-    Byte(ByteClass),
+    Byte(WrittenBytes),
     LineBreak(ByteClass),
     CharacterCluster,
     NeverMatches,
@@ -45,8 +46,10 @@ pub struct Call<'p> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupKind {
     Plain,
+    ScriptRun,
     Capture(u32),
     Atomic,
+    AtomicScriptRun,
     Lookahead { negated: bool },
     Lookbehind { negated: bool },
 }
@@ -56,7 +59,11 @@ impl GroupKind {
     pub const fn is_a_lookaround(self) -> bool {
         match self {
             Self::Lookahead { .. } | Self::Lookbehind { .. } => true,
-            Self::Plain | Self::Capture(_) | Self::Atomic => false,
+            Self::Plain
+            | Self::ScriptRun
+            | Self::Capture(_)
+            | Self::Atomic
+            | Self::AtomicScriptRun => false,
         }
     }
 }

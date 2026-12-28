@@ -4,6 +4,7 @@ use crate::regular_expression_items::Item;
 use crate::regular_expression_options::Options;
 use crate::regular_expression_reader::{Atom, Reader};
 use crate::regular_expression_syntax::MalformedRegularExpression;
+use crate::regular_expression_written_bytes::WrittenBytes;
 use crate::regular_expression_zero_width::ZeroWidth;
 
 const BACKSPACE: u8 = 0x08;
@@ -31,10 +32,11 @@ impl<'p> Reader<'p> {
         let starts_a_word = self.take(b"[:<:]]");
         if starts_a_word || self.take(b"[:>:]]") {
             let boundary = self.zero_width(options).word_boundary(true);
-            let words = self.settings.words(Options {
+            let options_of_the_edge = Options {
                 ascii_words: false,
                 ..options
-            });
+            };
+            let words = self.settings.words(options_of_the_edge, false).bytes;
             let edge = ZeroWidth {
                 words,
                 ..self.zero_width(options)
@@ -77,9 +79,10 @@ impl<'p> Reader<'p> {
     pub(crate) fn class(
         &mut self,
         options: Options,
-    ) -> Result<ByteClass, MalformedRegularExpression> {
+    ) -> Result<WrittenBytes, MalformedRegularExpression> {
         let negated = self.class_is_negated(options);
         let mut class = ByteClass::default();
+        let mut holds_a_property = false;
         let mut last = LastRead::NothingThatStartsARange;
         if self.take(b"]") {
             class.insert(b']');
@@ -101,10 +104,13 @@ impl<'p> Reader<'p> {
                         if matches!(last, LastRead::StartOfARange(_)) {
                             class.insert(b'-');
                         }
-                        return Ok(if negated { class.complement() } else { class });
+                        let class = if negated { class.complement() } else { class };
+                        return Ok(WrittenBytes::class(class, holds_a_property));
                     }
                     b'[' if length_of_a_posix_class(self.rest()).is_some() => {
-                        class.insert_all(&self.posix_class(options)?);
+                        let posix = self.posix_class(options)?;
+                        holds_a_property |= posix.holds_a_property();
+                        class.insert_all(&posix.bytes);
                         last = last.followed_by_bytes()?;
                         continue;
                     }
@@ -128,7 +134,8 @@ impl<'p> Reader<'p> {
                     b'\\' => match self.escape_in_class(options)? {
                         DataEscape::Byte(byte) => byte,
                         DataEscape::Bytes(bytes) => {
-                            class.insert_all(&bytes);
+                            holds_a_property |= bytes.holds_a_property();
+                            class.insert_all(&bytes.bytes);
                             last = last.followed_by_bytes()?;
                             continue;
                         }
@@ -155,7 +162,10 @@ impl<'p> Reader<'p> {
         }
     }
 
-    fn posix_class(&mut self, options: Options) -> Result<ByteClass, MalformedRegularExpression> {
+    fn posix_class(
+        &mut self,
+        options: Options,
+    ) -> Result<WrittenBytes, MalformedRegularExpression> {
         let unknown = MalformedRegularExpression::UnknownPosixClass;
         let length = length_of_a_posix_class(self.rest()).ok_or(unknown)?;
         let text = self.rest().get(..length).unwrap_or_default();
@@ -169,7 +179,14 @@ impl<'p> Reader<'p> {
             _ => (false, name),
         };
         let class = self.settings.posix_class(name, options).ok_or(unknown)?;
-        Ok(if negated { class.complement() } else { class })
+        Ok(if negated {
+            WrittenBytes {
+                bytes: class.bytes.complement(),
+                ..class
+            }
+        } else {
+            class
+        })
     }
 
     fn escape_in_class(
@@ -192,7 +209,7 @@ impl<'p> Reader<'p> {
     pub(crate) fn extended_class(
         &mut self,
         options: Options,
-    ) -> Result<ByteClass, MalformedRegularExpression> {
+    ) -> Result<WrittenBytes, MalformedRegularExpression> {
         let bytes = self.set_expression(options, b']', 1)?;
         if self.next() != Some(b')') {
             return Err(MalformedRegularExpression::MalformedExtendedClass);
@@ -209,31 +226,39 @@ impl<'p> Reader<'p> {
         options: Options,
         closing: u8,
         depth: usize,
-    ) -> Result<ByteClass, MalformedRegularExpression> {
+    ) -> Result<WrittenBytes, MalformedRegularExpression> {
         let malformed = MalformedRegularExpression::MalformedExtendedClass;
         if depth > DEEPEST_CLASS_NESTING {
             return Err(malformed);
         }
         let mut settled = ByteClass::default();
+        let mut holds_a_property = false;
         let mut operator = SetOperator::Join;
         let mut shared = self.set_operand(options, depth)?;
         loop {
             self.skip_in_an_extended_class();
             let byte = self.next_in_class()?;
             if byte == b'&' {
-                shared = shared.shared_with(&self.set_operand(options, depth)?);
+                let operand = self.set_operand(options, depth)?;
+                shared = WrittenBytes::class(
+                    shared.bytes.shared_with(&operand.bytes),
+                    shared.holds_a_property() || operand.holds_a_property(),
+                );
                 continue;
             }
+            holds_a_property |= shared.holds_a_property();
             settled = match operator {
-                SetOperator::Join => settled.joined_with(&shared),
-                SetOperator::Subtract => settled.shared_with(&shared.complement()),
-                SetOperator::KeepWhatIsInOneOnly => settled.in_one_only(&shared),
+                SetOperator::Join => settled.joined_with(&shared.bytes),
+                SetOperator::Subtract => settled.shared_with(&shared.bytes.complement()),
+                SetOperator::KeepWhatIsInOneOnly => settled.in_one_only(&shared.bytes),
             };
             operator = match byte {
                 b'+' | b'|' => SetOperator::Join,
                 b'-' => SetOperator::Subtract,
                 b'^' => SetOperator::KeepWhatIsInOneOnly,
-                byte if byte == closing => return Ok(settled),
+                byte if byte == closing => {
+                    return Ok(WrittenBytes::class(settled, holds_a_property));
+                }
                 _ => return Err(malformed),
             };
             shared = self.set_operand(options, depth)?;
@@ -244,7 +269,7 @@ impl<'p> Reader<'p> {
         &mut self,
         options: Options,
         depth: usize,
-    ) -> Result<ByteClass, MalformedRegularExpression> {
+    ) -> Result<WrittenBytes, MalformedRegularExpression> {
         let malformed = MalformedRegularExpression::MalformedExtendedClass;
         let inner = depth.saturating_add(1);
         let mut negated = false;
@@ -264,12 +289,17 @@ impl<'p> Reader<'p> {
             })?,
             b'(' => self.set_expression(options, b')', inner)?,
             b'\\' => match self.escape_in_class(options)? {
-                DataEscape::Byte(byte) => self.settings.folded(byte, options),
+                DataEscape::Byte(byte) => self.settings.folded(byte, options).into(),
                 DataEscape::Bytes(bytes) => bytes,
             },
             _ => return Err(malformed),
         };
-        Ok(if negated { bytes.complement() } else { bytes })
+        let set = if negated {
+            bytes.bytes.complement()
+        } else {
+            bytes.bytes
+        };
+        Ok(WrittenBytes::class(set, bytes.holds_a_property()))
     }
 }
 

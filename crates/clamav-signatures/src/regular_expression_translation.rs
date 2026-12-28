@@ -1,6 +1,6 @@
 use debar_image::{
-    Assertion, ByteSet, ExpressionTree, LARGEST_BACKTRACKING_PROGRAM, LookDirection, TreeCondition,
-    TreeConditional, TreeRepetition,
+    Assertion, ByteSet, ExpressionTree, LARGEST_BACKTRACKING_PROGRAM, LookDirection, Shorthand,
+    TreeCondition, TreeConditional, TreeRepetition, WrittenForm,
 };
 
 use crate::regular_expression_classes::ByteClass;
@@ -8,14 +8,27 @@ use crate::regular_expression_items::{
     Branch, Call, Condition, Conditional, Group, GroupKind, Item, Quantified, ReadExpression,
     Reference, ReferenceTarget,
 };
-use crate::regular_expression_settings::EmptyMatches;
+use crate::regular_expression_settings::{EmptyMatches, Settings};
 use crate::regular_expression_syntax::MalformedRegularExpression;
 use crate::regular_expression_zero_width::byte_set;
 
-const LINE_END: &[u8] = b"\r\n";
+const LINE_BREAK: WrittenForm = WrittenForm::Shorthand(Shorthand::LineBreak);
+const CHARACTER_CLUSTER: WrittenForm = WrittenForm::Shorthand(Shorthand::CharacterCluster);
 const THE_WHOLE: u32 = 0;
 
 pub fn expression_tree(
+    read: &ReadExpression<'_>,
+    settings: &Settings,
+) -> Result<ExpressionTree, MalformedRegularExpression> {
+    let tree = tree_of_what_was_read(read, settings.empty_matches)?;
+    Ok(if settings.runs_give_back {
+        tree.written_as(WrittenForm::RunsThatGiveBack)
+    } else {
+        tree
+    })
+}
+
+fn tree_of_what_was_read(
     read: &ReadExpression<'_>,
     empty_matches: EmptyMatches,
 ) -> Result<ExpressionTree, MalformedRegularExpression> {
@@ -91,10 +104,17 @@ impl Translator<'_, '_> {
 
     fn item(&mut self, item: &Item<'_>) -> ExpressionTree {
         match item {
-            Item::Byte(bytes) => ExpressionTree::Byte(byte_set(bytes)),
-            Item::LineBreak(bytes) => line_end_or(bytes),
-            Item::CharacterCluster => line_end_or(&ByteClass::default().complement()),
-            Item::NeverMatches => ExpressionTree::Byte(ByteSet::of([])),
+            Item::Byte(bytes) => bytes.tree(),
+            Item::LineBreak(bytes) => {
+                ExpressionTree::LineBreakOr(byte_set(bytes)).written_as(LINE_BREAK)
+            }
+            Item::CharacterCluster => {
+                ExpressionTree::LineBreakOr(byte_set(&ByteClass::default().complement()))
+                    .written_as(CHARACTER_CLUSTER)
+            }
+            Item::NeverMatches => {
+                ExpressionTree::Byte(ByteSet::of([])).written_as(WrittenForm::Verb)
+            }
             Item::ZeroWidth(tree) => tree.clone(),
             Item::Reference(reference) => self.reference(reference),
             Item::Call(call) => self.call(call),
@@ -189,21 +209,18 @@ impl Translator<'_, '_> {
     }
 
     fn group(&mut self, group: &Group<'_>) -> ExpressionTree {
-        let item = match (group.kind, self.branches(&group.branches)) {
-            (GroupKind::Lookbehind { .. }, item @ ExpressionTree::Alternation(_))
-                if group.branches.len() == 1 =>
-            {
-                ExpressionTree::Concat(vec![item])
-            }
-            (_, item) => item,
-        };
+        let item = self.branches(&group.branches);
         let look = |direction, negated, item| ExpressionTree::Lookaround {
             direction,
             negated,
             item: Box::new(item),
         };
         match group.kind {
-            GroupKind::Plain => item,
+            GroupKind::Plain => item.written_as(WrittenForm::PlainGroup),
+            GroupKind::ScriptRun => item.written_as(WrittenForm::ScriptRun),
+            GroupKind::AtomicScriptRun => {
+                ExpressionTree::Atomic(Box::new(item.written_as(WrittenForm::ScriptRun)))
+            }
             GroupKind::Capture(group) => ExpressionTree::Capture {
                 group,
                 item: Box::new(item),
@@ -223,7 +240,12 @@ impl Translator<'_, '_> {
         } = quantified;
         let item = self.item(item);
         if *max == Some(0) {
-            return ExpressionTree::Defined(Box::new(item));
+            return match quantified.item {
+                Item::Byte(_) | Item::LineBreak(_) | Item::CharacterCluster => {
+                    ExpressionTree::Concat(Vec::new())
+                }
+                _ => ExpressionTree::Defined(Box::new(item)),
+            };
         }
         let max = match (&item, max) {
             (ExpressionTree::Lookaround { .. }, None) => Some(min.saturating_add(1)),
@@ -236,11 +258,4 @@ impl Translator<'_, '_> {
             item,
         }))
     }
-}
-
-fn line_end_or(bytes: &ByteClass) -> ExpressionTree {
-    ExpressionTree::Atomic(Box::new(ExpressionTree::Alternation(vec![
-        ExpressionTree::literal(LINE_END),
-        ExpressionTree::Byte(byte_set(bytes)),
-    ])))
 }

@@ -62,6 +62,8 @@ const RUNS_MADE_FOR_A_UNIT: usize = 8;
 const UNITS_PAST_THE_BOUNDS_FOR_A_BYTE: u64 = 32;
 const UNITS_PAST_THE_BOUNDS_FOR_AN_OBJECT: u64 = 16_384;
 const NEWLINE: u8 = b'\n';
+const CARRIAGE_RETURN: u8 = b'\r';
+const LINE_BREAK_LENGTH: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BacktrackingSearch {
@@ -518,6 +520,14 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         self.push_within_the_stack_bound(Entry::LengthsNotTried { steps })
     }
 
+    fn push_unless_spent(&mut self, choice: Entry, is_spent: bool) -> Result<(), Halt> {
+        if is_spent {
+            self.choices = self.choices.saturating_sub(1);
+            return Ok(());
+        }
+        self.push_within_the_stack_bound(choice)
+    }
+
     fn push_choice(&mut self, work: &WorkMeter, entry: Entry) -> Result<(), Halt> {
         self.choices = self.choices.saturating_add(1);
         self.step(work)?;
@@ -936,6 +946,12 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                 }
                 _ => Flow::Fail,
             },
+            BacktrackingInstruction::LineBreakOr { set } => {
+                match self.past_a_line_break(set, at)? {
+                    Some(past) => Flow::Next(next, past),
+                    None => Flow::Fail,
+                }
+            }
             BacktrackingInstruction::Split { first, second } => {
                 self.push_choice(work, Entry::Resume { pc: second, at })?;
                 Flow::Next(first, at)
@@ -1131,6 +1147,17 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         Ok(Flow::Next(next, reached))
     }
 
+    fn past_a_line_break(&mut self, set: u32, at: usize) -> Result<Option<usize>, Halt> {
+        let next = at.saturating_add(1);
+        Ok(match self.subject.byte(at) {
+            Some(CARRIAGE_RETURN) if self.subject.byte(next) == Some(NEWLINE) => {
+                Some(at.saturating_add(LINE_BREAK_LENGTH))
+            }
+            Some(byte) if self.program.set_contains(set, byte)? => Some(next),
+            _ => None,
+        })
+    }
+
     #[inline]
     fn backtrack(&mut self, work: &WorkMeter) -> Result<Backtrack, Halt> {
         while let Some(entry) = self.stack.pop() {
@@ -1205,16 +1232,13 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     self.step(work)?;
                     let added = u32::try_from(longer.saturating_sub(at)).unwrap_or(u32::MAX);
                     let remaining = remaining.map(|remaining| remaining.saturating_sub(added));
-                    if remaining == Some(0) {
-                        self.choices = self.choices.saturating_sub(1);
-                    } else {
-                        self.push_within_the_stack_bound(Entry::Lazy {
-                            pc,
-                            at: longer,
-                            remaining,
-                            set,
-                        })?;
-                    }
+                    let longer_yet = Entry::Lazy {
+                        pc,
+                        at: longer,
+                        remaining,
+                        set,
+                    };
+                    self.push_unless_spent(longer_yet, remaining == Some(0))?;
                     return Ok(Backtrack::Resume(pc, longer));
                 }
             }
@@ -1295,7 +1319,7 @@ mod tests {
 
     use debar_image::{
         BacktrackingProgram, ByteSet, CaseFolding, ExpressionTree, Greed, LookDirection,
-        TreeRepetition, compile_backtracking,
+        TreeRepetition, WrittenForm, compile_backtracking,
     };
 
     use super::{
@@ -1306,6 +1330,10 @@ mod tests {
 
     const SUBJECT_LENGTH: u64 = 64 * 1024;
     const ALLOWED_WORK: u64 = 1_000;
+
+    fn giving_back(tree: ExpressionTree) -> ExpressionTree {
+        tree.written_as(WrittenForm::RunsThatGiveBack)
+    }
 
     fn search_for_ab_in_as(work: &mut WorkMeter) -> BacktrackingSearch {
         let compiled = compile_backtracking(&ExpressionTree::literal(b"ab")).unwrap();
@@ -1539,7 +1567,7 @@ mod tests {
                 BacktrackingBound::Choices,
             ),
         ] {
-            let compiled = compile_backtracking(&tree).unwrap();
+            let compiled = compile_backtracking(&giving_back(tree)).unwrap();
             let program = BacktrackingProgram::read(&compiled).unwrap();
             let mut work = WorkMeter::unlimited();
             let searched = search_subject(
@@ -1574,7 +1602,7 @@ mod tests {
             (Greed::Possessive, b"aaaaac", 0),
             (Greed::Greedy, b"ab", 0),
         ] {
-            let compiled = compile_backtracking(&kept_whole(greed, b"b")).unwrap();
+            let compiled = compile_backtracking(&giving_back(kept_whole(greed, b"b"))).unwrap();
             let program = BacktrackingProgram::read(&compiled).unwrap();
             let mut searched = subject;
             let mut machine =
@@ -1602,7 +1630,7 @@ mod tests {
             })),
             ExpressionTree::literal(b" "),
         ]);
-        let compiled = compile_backtracking(&tree).unwrap();
+        let compiled = compile_backtracking(&giving_back(tree)).unwrap();
         let program = BacktrackingProgram::read(&compiled).unwrap();
         let subject = vec![b'\n'; starts + 8];
         let mut work = WorkMeter::unlimited();

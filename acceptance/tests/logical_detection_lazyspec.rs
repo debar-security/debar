@@ -648,6 +648,14 @@ const FORMS_OF_REGULAR_EXPRESSIONS: &[Form] = &[
     (r"q(?(DEFINE)(a))z", "", b"qz", b"qaz"),
     (r"\GMARK qz", "", b"qz", b"MARK qz"),
     (r"q\Ka\Kz", "", b"qaz", b"qz"),
+    (r"(?!x?(y)?+x)x12", "", b"start x12 end", b"start x1 end"),
+    (r"(*NO_AUTO_POSSESS)x?(y)?+x12", "", b"x12", b"x13"),
+    (r"(?!\S+\h)q\xa0()", "", b"q\xa0", b"q "),
+    (r"(?!.+\R)q\x85z", "", b"q\x85z", b"q\nz"),
+    (r"(?!\P{Zs}+\P{Nd})qa", "", b"qa", b"qb"),
+    (r"(?!\p{Xan}+\P{L&})q1", "", b"q1", b"q "),
+    (r"q\R+\n()z", "", b"q\r\n\nz", b"q\r\nz"),
+    (r"q\X+?\x0a()z", "", b"q\r\n\nz", b"q\r\nz"),
 ];
 
 const CALLS_OF_GROUPS: &[Form] = &[
@@ -659,6 +667,18 @@ const CALLS_OF_GROUPS: &[Form] = &[
     (r"q(\((?:[^()]|(?1))*\))z", "", b"q(a(b)())z", b"q(a(b)z"),
     (r"q(?:(?R)|a)z", "", b"qqazz", b"qqz"),
     (r"q((a)|b)(?1)\2z", "", b"qabaz", b"qbaaz"),
+    (
+        r"a(?R)?b+",
+        "",
+        b"aaaaaaaaaaaaaaaaaaabbbbbbbbbbbbbbbbbbb",
+        b"aaaaaaaaaaaaaaaaaaa",
+    ),
+    (
+        r"c(?R)*b+",
+        "",
+        b"cccbbccbbccbbbbbbbcccbbbcbbcbbbbbcbcc",
+        b"cccccccccccccccccccc",
+    ),
     (
         r"q(?(DEFINE)(?<h>[0-9a-f]{2}))(?&h)-(?&h)z",
         "",
@@ -765,7 +785,6 @@ Test.Never.Taken;Target:0;0&1;4d41524b;0/(|(^)){0}d/
 Test.Class.Behind;Target:0;0&1;4d41524b;0/(?<=(?[ [a-d] - [c] ]))x/
 Test.Refers.To.Itself;Target:0;0&1;4d41524b;0/(]|\\1*)}/
 Test.Takes.The.Same.Byte;Target:0;0&1;4d41524b;0/\\v?\\Sa/
-Test.Before.A.Possessive.Group;Target:0;0&1;4d41524b;0/x?(y)?+x/
 Test.Lowers.Its.Own.Limit;Target:0;0&1;4d41524b;0/(*LIMIT_MATCH=5)(?:a|b)*c/
 Test.Calls.Itself.Without.End;Target:0;0&1;4d41524b;0/((?1)a|b)/
 Test.Behind.A.Call.Without.End;Target:0;0&1;4d41524b;0/qaz/
@@ -785,7 +804,6 @@ fn a_regular_expression_is_matched_where_the_reference_scanner_passes_a_match_ov
         (b"MARK dx", "Test.Class.Behind"),
         (b"MARK }", "Test.Refers.To.Itself"),
         (b"MARK \x85a", "Test.Takes.The.Same.Byte"),
-        (b"MARK x", "Test.Before.A.Possessive.Group"),
         (b"MARK ababc", "Test.Lowers.Its.Own.Limit"),
         (b"MARK qaz", "Test.Behind.A.Call.Without.End"),
     ] {

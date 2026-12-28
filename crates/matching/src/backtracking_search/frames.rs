@@ -242,12 +242,12 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         })
     }
 
-    fn charge_entries_looked_at(work: &WorkMeter, entries: usize) -> Result<(), Halt> {
+    fn charge_entries(work: &WorkMeter, entries: usize, parts: u64) -> Result<(), Halt> {
         Self::charge(
             work,
             u64::try_from(entries)
                 .unwrap_or(u64::MAX)
-                .saturating_mul(PARTS_FOR_AN_ENTRY_LOOKED_AT),
+                .saturating_mul(parts),
         )
     }
 
@@ -263,7 +263,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             self.stack.truncate(frame);
             return Ok(());
         }
-        Self::charge_entries_looked_at(work, entries)?;
+        Self::charge_entries(work, entries, PARTS_FOR_AN_ENTRY_LOOKED_AT)?;
         self.make_room_to_note_the_slots_restored(work)?;
         self.cuts = self.cuts.saturating_add(1);
         let mut kept = frame;
@@ -300,7 +300,11 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
     }
 
     fn undo_what_it_captured(&mut self, work: &WorkMeter, frame: usize) -> Result<(), Halt> {
-        Self::charge_entries_looked_at(work, self.stack.len().saturating_sub(frame))?;
+        Self::charge_entries(
+            work,
+            self.stack.len().saturating_sub(frame),
+            PARTS_FOR_AN_ENTRY_LOOKED_AT,
+        )?;
         while self.stack.len() > frame
             && let Some(entry) = self.stack.pop()
         {

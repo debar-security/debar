@@ -11,9 +11,11 @@ pub struct Options {
     pub ungreedy: bool,
     pub plain_groups_unnumbered: bool,
     pub names_may_repeat: bool,
+    pub ascii_digits: bool,
     pub ascii_spaces: bool,
     pub ascii_words: bool,
     pub ascii_posix_classes: bool,
+    pub ascii_posix_digits: bool,
 }
 
 impl From<ExpressionFlags> for Options {
@@ -57,12 +59,18 @@ impl Options {
                 set.names_may_repeat,
                 unset.names_may_repeat,
             ),
+            ascii_digits: settled(self.ascii_digits, set.ascii_digits, unset.ascii_digits),
             ascii_spaces: settled(self.ascii_spaces, set.ascii_spaces, unset.ascii_spaces),
             ascii_words: settled(self.ascii_words, set.ascii_words, unset.ascii_words),
             ascii_posix_classes: settled(
                 self.ascii_posix_classes,
                 set.ascii_posix_classes,
                 unset.ascii_posix_classes,
+            ),
+            ascii_posix_digits: settled(
+                self.ascii_posix_digits,
+                set.ascii_posix_digits,
+                unset.ascii_posix_digits,
             ),
         }
     }

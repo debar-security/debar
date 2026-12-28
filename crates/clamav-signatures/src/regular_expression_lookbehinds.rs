@@ -99,8 +99,10 @@ impl<'e, 'p> Measurer<'e, 'p> {
                 self.lookbehind(&group.branches)
             }
             GroupKind::Plain
+            | GroupKind::ScriptRun
             | GroupKind::Capture(_)
             | GroupKind::Atomic
+            | GroupKind::AtomicScriptRun
             | GroupKind::Lookahead { .. } => self.check(&group.branches),
         }
     }
@@ -186,7 +188,10 @@ impl<'e, 'p> Measurer<'e, 'p> {
 
     fn inline_group(&mut self, group: &'e Group<'p>) -> Measured<Lengths> {
         match group.kind {
-            GroupKind::Plain | GroupKind::Atomic => self.group(&group.branches),
+            GroupKind::Plain
+            | GroupKind::ScriptRun
+            | GroupKind::Atomic
+            | GroupKind::AtomicScriptRun => self.group(&group.branches),
             GroupKind::Capture(number) => self.capture(number, &group.branches),
             GroupKind::Lookahead { .. } => {
                 self.check(&group.branches)?;
@@ -308,7 +313,11 @@ impl<'e, 'p> Measurer<'e, 'p> {
         let within = match group.kind {
             GroupKind::Lookahead { .. } => Within::ALookahead,
             GroupKind::Lookbehind { .. } => Within::ALookbehind,
-            GroupKind::Plain | GroupKind::Capture(_) | GroupKind::Atomic => within,
+            GroupKind::Plain
+            | GroupKind::ScriptRun
+            | GroupKind::Atomic
+            | GroupKind::AtomicScriptRun
+            | GroupKind::Capture(_) => within,
         };
         self.ask_for_the_groups_referred_to(&group.branches, within, steps)
     }

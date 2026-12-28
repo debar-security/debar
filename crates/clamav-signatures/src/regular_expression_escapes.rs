@@ -1,13 +1,14 @@
 use debar_image::{Assertion, ExpressionTree};
 
-use crate::regular_expression_classes::{ByteClass, horizontal_space, vertical_space};
 use crate::regular_expression_items::{Item, Reference, ReferenceTarget};
 use crate::regular_expression_numbers::{
     LARGEST_GROUP_NUMBER, blanks_at_the_start, counted_repetition, number_at_the_start,
 };
 use crate::regular_expression_options::Options;
 use crate::regular_expression_reader::{Atom, Reader};
+use crate::regular_expression_settings::{any_byte, horizontal_spaces, vertical_spaces};
 use crate::regular_expression_syntax::MalformedRegularExpression;
+use crate::regular_expression_written_bytes::WrittenBytes;
 use crate::regular_expression_zero_width::{subject_end, subject_start};
 use crate::unicode_properties::property_named;
 
@@ -18,7 +19,7 @@ const CONTROL_BIT: u8 = 0x40;
 
 pub(crate) enum DataEscape {
     Byte(u8),
-    Bytes(ByteClass),
+    Bytes(WrittenBytes),
 }
 
 impl<'p> Reader<'p> {
@@ -66,18 +67,18 @@ impl<'p> Reader<'p> {
             }
             b'R' => Item::LineBreak(self.settings.line_breaks),
             b'X' => Item::CharacterCluster,
-            b'C' => Item::Byte(ByteClass::default().complement()),
+            b'C' => Item::Byte(any_byte()),
             b'N' => {
                 let after = self.rest().get(1..).unwrap_or_default();
                 if after.first() == Some(&b'{') && counted_repetition(after)?.is_none() {
                     return Err(MalformedRegularExpression::UnknownEscape(letter));
                 }
-                Item::Byte(ByteClass::of([self.settings.newline]).complement())
+                Item::Byte(self.settings.not_the_newline())
             }
             _ => {
                 return Ok(Atom::Repeatable(Item::Byte(
                     match self.data_escape(options)? {
-                        DataEscape::Byte(byte) => self.settings.folded(byte, options),
+                        DataEscape::Byte(byte) => self.settings.folded(byte, options).into(),
                         DataEscape::Bytes(bytes) => bytes,
                     },
                 )));
@@ -94,22 +95,15 @@ impl<'p> Reader<'p> {
         let letter = self
             .next()
             .ok_or(MalformedRegularExpression::MalformedEscape)?;
-        let one_of = |bytes: ByteClass, negated: bool| {
-            Ok(DataEscape::Bytes(if negated {
-                bytes.complement()
-            } else {
-                bytes
-            }))
-        };
+        let negated = letter.is_ascii_uppercase();
+        let one_of = |bytes: WrittenBytes| Ok(DataEscape::Bytes(bytes));
         let byte = match letter {
-            b'd' | b'D' => {
-                return one_of(ByteClass::of(b'0'..=b'9'), letter == b'D');
-            }
-            b'w' | b'W' => return one_of(self.settings.words(options), letter == b'W'),
-            b's' | b'S' => return one_of(self.settings.spaces(options), letter == b'S'),
-            b'h' | b'H' => return one_of(horizontal_space(), letter == b'H'),
-            b'v' | b'V' => return one_of(vertical_space(), letter == b'V'),
-            b'p' | b'P' => return one_of(self.property(options)?, letter == b'P'),
+            b'd' | b'D' => return one_of(self.settings.digits(options, negated)),
+            b'w' | b'W' => return one_of(self.settings.words(options, negated)),
+            b's' | b'S' => return one_of(self.settings.spaces(options, negated)),
+            b'h' | b'H' => return one_of(horizontal_spaces(negated)),
+            b'v' | b'V' => return one_of(vertical_spaces(negated)),
+            b'p' | b'P' => return one_of(self.property(options, negated)?),
             b'n' => b'\n',
             b'r' => b'\r',
             b't' => b'\t',
@@ -142,7 +136,11 @@ impl<'p> Reader<'p> {
         Ok(DataEscape::Byte(byte))
     }
 
-    fn property(&mut self, options: Options) -> Result<ByteClass, MalformedRegularExpression> {
+    fn property(
+        &mut self,
+        options: Options,
+        negated: bool,
+    ) -> Result<WrittenBytes, MalformedRegularExpression> {
         let first = self
             .next()
             .ok_or(MalformedRegularExpression::MalformedEscape)?;
@@ -160,7 +158,8 @@ impl<'p> Reader<'p> {
         } else {
             return Err(MalformedRegularExpression::MalformedEscape);
         };
-        property_named(&name, options.caseless).ok_or(MalformedRegularExpression::UnknownProperty)
+        property_named(&name, options.caseless, negated)
+            .ok_or(MalformedRegularExpression::UnknownProperty)
     }
 
     fn hexadecimal(&mut self) -> Result<u8, MalformedRegularExpression> {
@@ -232,7 +231,7 @@ impl<'p> Reader<'p> {
         }
         let byte = self.octal()?;
         Ok(Atom::Repeatable(Item::Byte(
-            self.settings.folded(byte, options),
+            self.settings.folded(byte, options).into(),
         )))
     }
 

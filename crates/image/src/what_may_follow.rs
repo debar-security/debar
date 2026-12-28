@@ -2,6 +2,7 @@ use crate::expression_tree::{Assertion, ExpressionTree, Greed, LookDirection};
 use crate::model::ByteSet;
 
 const NEWLINE: u8 = b'\n';
+const CARRIAGE_RETURN: u8 = b'\r';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WhatFollows {
@@ -45,6 +46,9 @@ impl WhatFollows {
         match item {
             ExpressionTree::Empty | ExpressionTree::Defined(_) | ExpressionTree::MatchStart => self,
             ExpressionTree::Byte(set) => Self::OnlyBefore(*set),
+            ExpressionTree::LineBreakOr(set) => {
+                Self::OnlyBefore(set.with(&ByteSet::of([CARRIAGE_RETURN])))
+            }
             ExpressionTree::Concat(items) => items.iter().rev().fold(self, Self::behind),
             ExpressionTree::Alternation(branches) => branches
                 .iter()
@@ -59,9 +63,9 @@ impl WhatFollows {
                     _ => once,
                 }
             }
-            ExpressionTree::Capture { item, .. } | ExpressionTree::Atomic(item) => {
-                self.behind(item)
-            }
+            ExpressionTree::Capture { item, .. }
+            | ExpressionTree::Written { item, .. }
+            | ExpressionTree::Atomic(item) => self.behind(item),
             ExpressionTree::Backreference { .. }
             | ExpressionTree::BackreferenceToTheFirstCaptured { .. }
             | ExpressionTree::Call { .. } => Self::anything(),

@@ -1,12 +1,11 @@
 use debar_image::Greed;
 
-use crate::regular_expression_classes::ByteClass;
 use crate::regular_expression_items::{
     Branch, GroupNames, Item, Quantified, ReadExpression, ReferenceTarget,
 };
 use crate::regular_expression_numbers::{counted_repetition, number_at_the_start};
 use crate::regular_expression_options::Options;
-use crate::regular_expression_settings::Settings;
+use crate::regular_expression_settings::{Settings, any_byte};
 use crate::regular_expression_syntax::{MalformedRegularExpression, UnsupportedConstruct};
 use crate::regular_expression_zero_width::ZeroWidth;
 
@@ -264,7 +263,7 @@ impl<'p> Reader<'p> {
             let Some(byte) = self.peek() else { break };
             if self.quoting {
                 self.advance(1);
-                let item = Item::Byte(self.settings.folded(byte, *options));
+                let item = Item::Byte(self.settings.folded(byte, *options).into());
                 items.push(self.quantified(item, *options)?);
                 continue;
             }
@@ -328,7 +327,7 @@ impl<'p> Reader<'p> {
             newline: self.settings.newline,
             multiline: options.multiline,
             dollar_end_only: self.settings.dollar_end_only,
-            words: self.settings.words(options),
+            words: self.settings.words(options, false).bytes,
         }
     }
 
@@ -340,19 +339,16 @@ impl<'p> Reader<'p> {
             return Err(MalformedRegularExpression::NothingToRepeat);
         }
         self.advance(1);
-        let not_the_newline = ByteClass::of([self.settings.newline]).complement();
         Ok(match byte {
             b'(' => self.group(options)?,
             b'[' => self.class_or_word_edge(*options)?,
-            b'.' if options.dot_all => {
-                Atom::Repeatable(Item::Byte(ByteClass::default().complement()))
-            }
-            b'.' => Atom::Repeatable(Item::Byte(not_the_newline)),
+            b'.' if options.dot_all => Atom::Repeatable(Item::Byte(any_byte())),
+            b'.' => Atom::Repeatable(Item::Byte(self.settings.not_the_newline())),
             b'^' => Atom::Fixed(Item::ZeroWidth(self.zero_width(*options).start_of_line())),
             b'$' => Atom::Fixed(Item::ZeroWidth(self.zero_width(*options).end_of_line())),
             b'\\' => self.escape(*options)?,
             b'*' | b'+' | b'?' => return Err(MalformedRegularExpression::NothingToRepeat),
-            literal => Atom::Repeatable(Item::Byte(self.settings.folded(literal, *options))),
+            literal => Atom::Repeatable(Item::Byte(self.settings.folded(literal, *options).into())),
         })
     }
 

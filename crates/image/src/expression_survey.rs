@@ -1,7 +1,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::expression_tree::{ExpressionTree, TreeCondition};
+use crate::expression_tree::{ExpressionTree, LONGEST_LINE_BREAK, TreeCondition};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MatchLengths {
@@ -118,6 +118,7 @@ impl<'t> ExpressionSurvey<'t> {
         match tree {
             ExpressionTree::Empty
             | ExpressionTree::Byte(_)
+            | ExpressionTree::LineBreakOr(_)
             | ExpressionTree::Assertion(_)
             | ExpressionTree::MatchStart => {}
             ExpressionTree::Call { group } => {
@@ -162,7 +163,9 @@ impl<'t> ExpressionSurvey<'t> {
             ExpressionTree::Lookaround { item, .. } | ExpressionTree::Defined(item) => {
                 self.visit_apart(item, open);
             }
-            ExpressionTree::Atomic(item) => self.visit(item, open),
+            ExpressionTree::Atomic(item) | ExpressionTree::Written { item, .. } => {
+                self.visit(item, open);
+            }
         }
     }
 
@@ -190,6 +193,10 @@ impl<'t> ExpressionSurvey<'t> {
                 shortest: 1,
                 longest: Some(1),
             },
+            ExpressionTree::LineBreakOr(_) => MatchLengths {
+                shortest: 1,
+                longest: Some(LONGEST_LINE_BREAK),
+            },
             ExpressionTree::Concat(items) => {
                 items.iter().fold(MatchLengths::NONE, |total, item| {
                     total.then(self.lengths(item))
@@ -203,9 +210,9 @@ impl<'t> ExpressionSurvey<'t> {
             ExpressionTree::Repetition(repetition) => self
                 .lengths(&repetition.item)
                 .repeated(repetition.min, repetition.max),
-            ExpressionTree::Capture { item, .. } | ExpressionTree::Atomic(item) => {
-                self.lengths(item)
-            }
+            ExpressionTree::Capture { item, .. }
+            | ExpressionTree::Written { item, .. }
+            | ExpressionTree::Atomic(item) => self.lengths(item),
             ExpressionTree::Backreference { group, .. } | ExpressionTree::Call { group } => {
                 self.lengths_of_group(*group)
             }
