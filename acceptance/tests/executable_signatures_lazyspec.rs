@@ -4237,13 +4237,7 @@ fn no_report_lists_the_table(
             "an executable whose table holds an archive",
         ),
     ] {
-        the_report_does_not_list_the_table(
-            requirement,
-            case,
-            directory,
-            image,
-            contents,
-        );
+        the_report_does_not_list_the_table(requirement, case, directory, image, contents);
     }
 }
 
