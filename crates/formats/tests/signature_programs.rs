@@ -2809,6 +2809,67 @@ fn a_search_among_bytes_like_its_needles_is_charged_for_what_it_compares() {
     }
 }
 
+struct PagesMovedByEachAccess {
+    buffers: ProgramBuffersInMemory,
+    moved: PagesMoved,
+}
+
+impl ProgramBuffers for PagesMovedByEachAccess {
+    fn allocate(&self, length: u32) -> Result<ProgramBuffer, StoreError> {
+        self.buffers.allocate(length)
+    }
+
+    fn read(
+        &self,
+        buffer: ProgramBuffer,
+        at: u32,
+        into: &mut [u8],
+    ) -> Result<PagesMoved, StoreError> {
+        self.buffers.read(buffer, at, into).map(|_| self.moved)
+    }
+
+    fn write(
+        &self,
+        buffer: ProgramBuffer,
+        at: u32,
+        bytes: &[u8],
+    ) -> Result<PagesMoved, StoreError> {
+        self.buffers.write(buffer, at, bytes).map(|_| self.moved)
+    }
+
+    fn free_from(&self, first: ProgramBuffer) {
+        self.buffers.free_from(first);
+    }
+}
+
+#[test]
+fn each_page_the_store_seals_or_opens_for_a_program_is_charged_to_it() {
+    let program = searching_a_buffer_for_a_buffer(1 << 20, 64, 0, 1_000);
+    let work_when_each_access_moves = |sealed, opened| {
+        let accesses = PagesMovedByEachAccess {
+            buffers: ProgramBuffersInMemory::bounded_by(None),
+            moved: PagesMoved { sealed, opened },
+        };
+        program
+            .run_with(
+                &b"".as_slice(),
+                u64::MAX,
+                ScanTimeCharge {
+                    meter: &WorkMeter::unlimited(),
+                    units_for_program_work: 1,
+                },
+                &accesses,
+            )
+            .unwrap()
+            .work
+    };
+    let none = work_when_each_access_moves(0, 0);
+    let one_sealed = work_when_each_access_moves(1, 0) - none;
+    assert!(one_sealed > 0 && one_sealed.is_multiple_of(256));
+    assert_eq!(work_when_each_access_moves(0, 1) - none, one_sealed);
+    assert_eq!(work_when_each_access_moves(2, 1) - none, 3 * one_sealed);
+}
+
 #[test]
 fn moving_and_comparing_bytes_of_a_buffer_costs_more_than_bytes_of_the_globals() {
     const LENGTH: u32 = 1_590;
