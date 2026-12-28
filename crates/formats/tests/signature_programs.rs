@@ -2622,7 +2622,7 @@ const SEARCH_PIECE: usize = 4096;
 const SEARCH_PIECE_LENGTH: u64 = 4096;
 const MARKED_AT: u32 = 64;
 const OBJECT_SEARCH_BYTES_PER_UNIT: u64 = 93;
-const FILL_BYTES_PER_UNIT: u64 = 293;
+const PAGE_BYTES_MADE_PER_UNIT: u64 = 80;
 const STORE_BYTES_PER_UNIT: u64 = 159;
 
 fn searching_a_buffer_for_a_buffer(
@@ -2730,9 +2730,9 @@ fn a_search_of_memory_works_in_pieces_and_its_work_grows_with_the_haystack_not_t
         let pieces = haystack_length.div_ceil(SEARCH_PIECE_LENGTH);
         let searched_twice = 2 * haystack_length.div_ceil(OBJECT_SEARCH_BYTES_PER_UNIT) + pieces;
         let read = pieces * (3 + SEARCH_PIECE_LENGTH.div_ceil(STORE_BYTES_PER_UNIT));
-        let both_zeroed = (haystack_length + needle_length).div_ceil(FILL_BYTES_PER_UNIT);
+        let both_made = (haystack_length + needle_length).div_ceil(PAGE_BYTES_MADE_PER_UNIT);
         assert!(
-            run.work <= searched_twice + read + both_zeroed + 1_000,
+            run.work <= searched_twice + read + both_made + 1_000,
             "{}",
             run.work
         );
@@ -3099,7 +3099,7 @@ fn making_a_buffer_is_charged_for_every_page_it_needs_and_not_for_its_length() {
         run.work
     };
     assert_eq!(work_of_making(1), work_of_making(4_096));
-    assert_eq!(work_of_making(4_097) - work_of_making(4_096), 14);
+    assert_eq!(work_of_making(4_097) - work_of_making(4_096), 51);
 }
 
 struct PagesMovedByEachAccess {

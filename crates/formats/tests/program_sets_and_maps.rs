@@ -1162,7 +1162,11 @@ fn values_of_a_map_may_take_a_gibibyte_together_and_not_one_more() {
             .chain((1u8..=5).map(|key| add_key(&[key])))
             .collect();
         let buffers = ZerosNotKept(ProgramBuffersInMemory::bounded_by(None));
-        let Ran { run, content } = ran_within(&steps, &buffers, BOUNDS);
+        let bounds = ProgramBounds {
+            work: 40_000_000,
+            ..BOUNDS
+        };
+        let Ran { run, content } = ran_within(&steps, &buffers, bounds);
         assert!(matches!(run.end, RunEnd::Finished { .. }), "{:?}", run.end);
         let answers: Vec<u64> = content
             .as_chunks::<8>()
@@ -1316,7 +1320,7 @@ fn steps_on_a_set() -> Vec<ChargedStep> {
     let numbers = numbers_of_one_first_place(11);
     let up_to = |last: u32| (0..=last).collect::<Vec<u32>>();
     vec![
-        ("a set made", Vec::new(), new_set(), 43),
+        ("a set made", Vec::new(), new_set(), 81),
         ("a set finished", vec![new_set()], finish_set(0), 10),
         (
             "a set asked whether it is empty",
@@ -1366,7 +1370,7 @@ fn steps_on_the_keys_of_a_map() -> Vec<ChargedStep> {
     let long = |length: usize| vec![b'k'; length];
     let zeros = |length: usize| vec![0; length];
     vec![
-        ("a map made", Vec::new(), new_map(1, 0), 45),
+        ("a map made", Vec::new(), new_map(1, 0), 83),
         ("a map finished", with_a_value(9), finish_map(0), 27),
         (
             "a key added to an empty map",
@@ -1378,7 +1382,7 @@ fn steps_on_the_keys_of_a_map() -> Vec<ChargedStep> {
             "a key added to a map of large values",
             a_map(1, 40_960),
             add_key(b"k"),
-            540,
+            1_136,
         ),
         ("a key found", with_a_key(0), find_key(b"k"), 20),
         ("an absent key", a_map(1, 0), find_key(b"k"), 14),
@@ -1417,7 +1421,7 @@ fn steps_on_the_keys_of_a_map() -> Vec<ChargedStep> {
             "a long key added",
             a_map(3_000, 0),
             add_key(&long(3_000)),
-            882,
+            920,
         ),
     ]
 }

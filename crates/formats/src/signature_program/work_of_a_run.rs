@@ -27,11 +27,12 @@ pub enum ByteWork {
 impl ByteWork {
     pub const fn bytes_per_unit(self) -> u64 {
         match self {
-            Self::Fill | Self::PagesMade => 293,
+            Self::Fill => 293,
             Self::Copy => 235,
             Self::Compare | Self::StoreReached => 159,
             Self::ObjectRead => 123,
             Self::ObjectSearch => 93,
+            Self::PagesMade => 80,
             Self::PlacesLookedThrough => 64,
             Self::CountByValue => 10,
             Self::ReadingThrough | Self::TextWalk | Self::KeyMix => 4,

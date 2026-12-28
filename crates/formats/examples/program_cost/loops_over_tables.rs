@@ -111,6 +111,10 @@ pub fn named(kind: &str) -> Option<SignatureProgram> {
                 .unwrap_or(0);
             looped(&chained, &[Step::WithNumber(NumberSetHolds, absent)])
         }
+        "small-buffers-made" => looped(&[], &[Step::TakeBuffer(0, 1)]),
+        "small-buffers-made-and-stored-to" => {
+            looped(&[], &[Step::TakeBuffer(0, 16), Step::StoreTo(0)])
+        }
         "sets-made" => looped(&[], &[Step::MakeSet, Step::OfTable(FinishNumberSet)]),
         "map-keys-added" => looped(&[Step::MakeMap(4, 4)], &[turn_key(AddKey)]),
         "map-values-added" => looped(&[Step::MakeMap(4, 0)], &[turn_key(AddKey), value(16)]),
