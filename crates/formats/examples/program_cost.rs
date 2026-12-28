@@ -2,27 +2,21 @@
 
 #[path = "program_cost/loops_over_tables.rs"]
 mod loops_over_tables;
-#[path = "../tests/modules/x86_instruction_form.rs"]
-mod x86_instruction_form;
+#[path = "program_cost/program_parts.rs"]
+mod program_parts;
 
 use std::process::ExitCode;
 
 use debar_formats::{ProgramBounds, SUBSIGNATURE_FACTS, TriggerFacts, run_program};
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs, Fact,
-    FactField, FactRegion, GlobalSpan, HookRules, HostCall, Indicator, NameClasses, Operand,
-    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction as Instruction, ProgramKind, ProgramRules, SectionRecord, SignatureProgram,
+    Argument, ArgumentRange, Arithmetic, Comparison, GlobalSpan, HostCall, Operand,
+    ProgramFunction, ProgramGlobals, ProgramInstruction as Instruction, SignatureProgram,
     SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
 use debar_platform::command_line::arguments;
 use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
-use x86_instruction_form::form;
+use program_parts::{GLOBALS, program, rules, word_argument};
 
-const GLOBALS: i32 = 7;
-const FACTS: i32 = 5;
-const CONTENT_KINDS_FROM: u32 = 500;
-const CONTENT_KINDS_UP_TO: u32 = 588;
 const STATE_BYTES: u64 = 1 << 20;
 const OBJECT_BYTES: usize = 1_109;
 const LONGEST_ADDRESS_INSTRUCTION: [u8; 12] = [
@@ -30,8 +24,6 @@ const LONGEST_ADDRESS_INSTRUCTION: [u8; 12] = [
 ];
 const NEEDLE_AT: usize = 1_000;
 const SEARCHED_UP_TO: u64 = 1_152;
-const LARGEST_FRAME: u32 = 65_535;
-const MOST_ACTIVE_FRAMES: u32 = 10_001;
 const LOADS_BENEATH_FRAMES: u64 = 9_900;
 const SET_UP_STATE_BYTES: u32 = 1_048_000;
 
@@ -42,7 +34,7 @@ fn main() -> ExitCode {
         .collect();
     let [kind, work] = given.as_slice() else {
         say_if_anyone_listens(
-            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, loads (through a\n  pointer), loads-beneath-frames (the same with 9,900 frames active), object-bytes, search,\n  instruction-decoding, input-switching, content-kinds, written-bytes, one of the\n  loops over sets and maps (examples/program_cost/loops_over_tables.rs names them), or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
+            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, loads (through a\n  pointer), loads-beneath-frames (the same with 9,900 frames active), object-bytes, search,\n  instruction-decoding, input-switching, content-kinds, written-bytes, one of the\n  loops over buffers, sets and maps (examples/program_cost/loops_over_tables.rs names them), or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
         );
         return ExitCode::from(2);
     };
@@ -124,58 +116,6 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
     Ok(done)
 }
 
-fn rules() -> ProgramRules {
-    ProgramRules {
-        hooks: HookRules {
-            content_kinds: ContentKinds {
-                by_ascending_number: (CONTENT_KINDS_FROM..CONTENT_KINDS_UP_TO)
-                    .map(|number| (number, ContentScannedAs::WhatItIsRecognisedAs))
-                    .collect(),
-                last_number: CONTENT_KINDS_UP_TO,
-            },
-            ..HookRules::default()
-        },
-        pointers: PointerNumbering {
-            globals: GLOBALS,
-            first_buffer: 8,
-            first_frame: -1,
-            frame_step: -1,
-            renumbered_on_return: true,
-        },
-        facts: vec![FactRegion {
-            number: FACTS,
-            bytes: 4,
-            fields: vec![FactField {
-                fact: Fact::ObjectLength,
-                offset: 0,
-                width: Width::Word,
-                count: 1,
-                absent: 0,
-            }],
-        }],
-        section_record: SectionRecord::default(),
-        instruction_record: form(),
-        largest_buffer: 1 << 30,
-        most_active_frames: MOST_ACTIVE_FRAMES,
-        largest_frame: LARGEST_FRAME,
-        name_classes: NameClasses {
-            by_prefix: Vec::new(),
-            otherwise: Indicator::Strong,
-        },
-    }
-}
-
-fn program(globals: ProgramGlobals, functions: Vec<ProgramFunction>) -> SignatureProgram {
-    SignatureProgram {
-        identifier: "program-cost".to_owned(),
-        kind: ProgramKind::Logical,
-        from_signed_container: false,
-        triggered: true,
-        proven_inert: false,
-        body: Some(ProgramBody { globals, functions }),
-    }
-}
-
 fn setting_up_state(copied: bool) -> SignatureProgram {
     let spans = if copied {
         vec![GlobalSpan {
@@ -204,14 +144,6 @@ fn no_globals() -> ProgramGlobals {
     ProgramGlobals {
         length: 0,
         spans: Vec::new(),
-    }
-}
-
-fn word_argument(value: Operand, to: u32) -> Argument {
-    Argument {
-        value,
-        width: Width::Word,
-        to,
     }
 }
 
