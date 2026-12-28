@@ -521,6 +521,20 @@ fn starting_with_the_descriptors_of_its_disk(partition: &[u8], root_stands: bool
     both
 }
 
+fn a_partition_described_as_a_disk_too_is_named_where_no_root_stands(
+    partition: &[u8],
+    found_in: &dyn Fn(&[u8]) -> Vec<String>,
+) {
+    let found = |root_stands| {
+        found_in(&starting_with_the_descriptors_of_its_disk(
+            partition,
+            root_stands,
+        ))
+    };
+    assert_eq!(found(true), [""; 0]);
+    assert_eq!(found(false), ["\"bytes-in-use\" \"not-accounted-for\""]);
+}
+
 #[test]
 fn what_nothing_in_an_iso_9660_image_leads_to_is_named() {
     const REQUIREMENT: &str = "What Nothing In An ISO 9660 Image Leads To Is Named";
@@ -578,10 +592,7 @@ fn what_nothing_in_an_iso_9660_image_leads_to_is_named() {
     let old_bytes = text_holding(b"nothing", "bytes around the image", 90);
     let inside = [&old_bytes[..], &disc, &old_bytes].concat();
     assert_eq!(found_in(&inside), nothing, "{REQUIREMENT}");
-    let of_a_disk = starting_with_the_descriptors_of_its_disk(&disc, true);
-    assert_eq!(found_in(&of_a_disk), nothing, "{REQUIREMENT}");
-    let with_a_lost_root = starting_with_the_descriptors_of_its_disk(&disc, false);
-    assert_eq!(found_in(&with_a_lost_root), named, "{REQUIREMENT}");
+    a_partition_described_as_a_disk_too_is_named_where_no_root_stands(&disc, &found_in);
 
     let kept = [&b"FIRSTBODY"[..], &[b'k'; 91]].concat();
     let record_at = disc

@@ -730,6 +730,23 @@ fn what_a_volume_descriptor_holds_in_no_field_debar_uses_is_scanned_by_itself() 
 }
 
 #[test]
+fn content_behind_a_descriptors_fields_changes_no_part_scanned_without_it() {
+    let with_a_tail = |tail: &[u8]| {
+        let mut last = terminator();
+        last[883..1_395].copy_from_slice(&text_of("kept", 512));
+        last[1_400..1_400 + tail.len()].copy_from_slice(tail);
+        let descriptors = [descriptor(PRIMARY, b"", ROOT), last];
+        names_nothing(&with_only_the_first_file().described_at(DESCRIPTORS, &descriptors)).handed_on
+    };
+
+    let without = with_a_tail(b"");
+    let behind = with_a_tail(&text_of("behind", 600));
+
+    assert!(without.iter().all(|part| behind.contains(part)));
+    assert_eq!(behind.len(), without.len() + 1);
+}
+
+#[test]
 fn a_few_bytes_a_writer_left_behind_a_descriptors_fields_are_no_content() {
     let mut last = terminator();
     last[1_500..1_560].copy_from_slice(&text_of("kept", 60));

@@ -501,12 +501,11 @@ impl VolumeListing {
         sector: u64,
         object: &Object<'_>,
     ) -> Result<(), InputError> {
-        self.used.read(
-            descriptor.structure_read(),
-            address_of_sector(sector),
-            &self.volume,
-            object,
-        )
+        for structure in descriptor.structures_read() {
+            self.used
+                .read(structure, address_of_sector(sector), &self.volume, object)?;
+        }
+        Ok(())
     }
 
     fn list_what_writers_leave_beside(

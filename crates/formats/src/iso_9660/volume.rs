@@ -44,7 +44,7 @@ impl Volume {
         }
     }
 
-    pub const fn from_its_sector(self, first: u64) -> Self {
+    pub const fn that_starts_in_its_sector(self, first: u64) -> Self {
         Self {
             starts_at: self.starts_at.saturating_add(
                 first

@@ -7,7 +7,7 @@ use crate::iso_9660::directory_records::{DirectoryRecord, LONGEST_RECORD_READ, S
 use crate::iso_9660::reference_reading::{
     ImageTheReferenceReads, STANDARD_IDENTIFIER, root_record_of, sector_bytes_shown_by,
 };
-use crate::iso_9660::structures_used::StructureRead;
+use crate::iso_9660::structures_used::{StructureRead, are_zeros};
 use crate::iso_9660::volume::{
     BYTES_OF_A_BLOCK_AS_LONG_AS_A_SECTOR, SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume,
 };
@@ -24,6 +24,7 @@ const NAME_OF_THE_BOOT_SYSTEM: Range<usize> = 7..39;
 const PLACE_OF_THE_BOOT_CATALOG: Range<usize> = 71..75;
 const NUMBERS_AND_THE_ROOT: Range<usize> = 80..190;
 const LEFT_TO_APPLICATIONS: Range<usize> = 883..1395;
+const FIELDS_END_AT: usize = 1395;
 const LETTERS_OF_THE_IDENTIFIER_THAT_SUFFICE: usize = 4;
 const VOLUME_BLOCKS_AT: usize = 80;
 const SHORT_FIELDS_STORED_TWICE_AT: [usize; 3] = [120, 124, 128];
@@ -120,8 +121,16 @@ impl Descriptor {
         }
     }
 
-    pub fn structure_read(&self) -> StructureRead<'_> {
-        let stored = StructureRead::of(&self.0);
+    pub fn structures_read(&self) -> impl Iterator<Item = StructureRead<'_>> {
+        let (up_to_its_last_field, behind_it) = self.0.split_at(FIELDS_END_AT);
+        let whole = (!are_zeros(behind_it)).then_some(&self.0[..]);
+        std::iter::once(up_to_its_last_field)
+            .chain(whole)
+            .map(|stored| self.structure_read_in(stored))
+    }
+
+    fn structure_read_in<'s>(&self, stored: &'s [u8]) -> StructureRead<'s> {
+        let stored = StructureRead::of(stored);
         let names_a_boot_catalog = BootCatalog::block_named_by(self).is_some();
         if names_a_boot_catalog || self.kind() == BOOT_RECORD {
             let mut structure = stored.using(0..WHAT_IT_IS_BYTES);
@@ -664,7 +673,7 @@ pub fn a_volume_of_its_own_starts_at(
         block_sizes: vec![volume.block_bytes],
         root: &root,
     };
-    let of_its_own = volume.from_its_sector(sector.saturating_sub(first_descriptor));
+    let of_its_own = volume.that_starts_in_its_sector(sector.saturating_sub(first_descriptor));
     Ok(of_its_own != *volume
         && place.evidence_of_a_root_in(&of_its_own)? == Some(RootEvidence::StatesItsPlace)
         && !place.a_root_is_its_own_parent_in(volume)?)
