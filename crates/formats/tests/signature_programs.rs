@@ -9,7 +9,7 @@ use std::cell::Cell;
 use debar_formats::{
     ContentCollected, ExecutableFacts, ObjectOrigin, ProgramBounds, ProgramBuffer, ProgramBuffers,
     ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd,
-    RunFailure, ScanTimeCharge, StoreError, TriggerFacts, WhereAProgramRuns, run_program,
+    RunFailure, RunsOn, ScanTimeCharge, StoreError, TriggerFacts, WhereAProgramRuns, run_program,
     run_program_charged,
 };
 use debar_image::{
@@ -178,8 +178,7 @@ impl Program {
             charge,
             ProgramHost {
                 place: &WhereAProgramRuns {
-                    executable: None,
-                    document: None,
+                    runs_on: RunsOn::AnyObject,
                     origin: ObjectOrigin::AsGiven,
                     settings: &[],
                 },
@@ -1979,8 +1978,7 @@ fn asking_about_icons_named_at(
             },
             ProgramHost {
                 place: &WhereAProgramRuns {
-                    executable,
-                    document: None,
+                    runs_on: executable.map_or(RunsOn::AnyObject, RunsOn::AnExecutable),
                     origin: ObjectOrigin::AsGiven,
                     settings: &[],
                 },
@@ -2086,8 +2084,7 @@ fn answer_hosted_by(
             },
             ProgramHost {
                 place: &WhereAProgramRuns {
-                    executable: None,
-                    document: None,
+                    runs_on: RunsOn::AnyObject,
                     origin,
                     settings,
                 },

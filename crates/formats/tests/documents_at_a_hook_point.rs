@@ -8,7 +8,7 @@ mod x86_instruction_form;
 
 use debar_formats::{
     ContentCollected, DocumentHookPoint, DocumentPhase, Limit, ProgramBounds, ProgramBuffers,
-    ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd,
+    ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunsOn,
     ScanTimeCharge, TriggerFacts, WhereAProgramRuns, run_program_charged,
 };
 use debar_image::{
@@ -198,7 +198,7 @@ fn run_within(
         },
         ProgramHost {
             place: &WhereAProgramRuns {
-                document: point,
+                runs_on: point.map_or(RunsOn::AnyObject, RunsOn::ADocument),
                 ..WhereAProgramRuns::ANYWHERE
             },
             buffers: bounds.buffers,

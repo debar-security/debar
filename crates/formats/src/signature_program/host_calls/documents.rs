@@ -15,7 +15,7 @@ const OBJECT_AND_THE_NEXT_LOOK_UP_WORK: u64 = 2;
 const BUFFER_COPIED_INTO_WORK: u64 = 12;
 
 fn hook_point<'r>(run: &Run<'r>) -> Result<DocumentHookPoint<'r>, RunStop> {
-    run.place.document.ok_or_else(malformed)
+    run.place.runs_on.document().ok_or_else(malformed)
 }
 
 fn object_asked_about(
@@ -146,7 +146,7 @@ fn object_bytes(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u64, RunS
     let index = integer(run, arguments, 0)?;
     let wanted = integer(run, arguments, 1)?;
     run.charge_work(OBJECT_AND_THE_NEXT_LOOK_UP_WORK)?;
-    let known = run.place.document.and_then(|point| {
+    let known = run.place.runs_on.document().and_then(|point| {
         let object = point.document.object(index)?;
         Some((object, size_of(point, index, object)))
     });

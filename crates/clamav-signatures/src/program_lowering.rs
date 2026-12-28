@@ -595,7 +595,13 @@ fn mapping_of(name: &str, called_by: ProgramKind) -> Option<&'static CallMapping
     mapping_in(&HOST_CALLS, name).or_else(|| {
         let of_a_document = match called_by {
             ProgramKind::Pdf => &PDF_CALLS_AT_A_PDF_HOOK,
-            _ => &PDF_CALLS_OUTSIDE_A_PDF_HOOK,
+            ProgramKind::Logical
+            | ProgramKind::ExecutableUnpacker
+            | ProgramKind::EveryExecutable
+            | ProgramKind::BeforeClassification
+            | ProgramKind::ElfUnpacker
+            | ProgramKind::MachOUnpacker
+            | ProgramKind::Startup => &PDF_CALLS_OUTSIDE_A_PDF_HOOK,
         };
         mapping_in(of_a_document, name)
     })

@@ -30,7 +30,7 @@ use debar::for_the_debar_program::run_measuring_tool;
 use debar::{EffectiveSettings, FileResult, GivenSettings, Provenance, json_line, text_line};
 use debar_formats::{
     ContentCollected, DocumentHookPoint, DocumentPhase, ProgramBounds, ProgramBuffersInMemory,
-    ProgramHost, RunEnd, ScanTimeCharge, TriggerFacts, WhereAProgramRuns,
+    ProgramHost, RunEnd, RunsOn, ScanTimeCharge, TriggerFacts, WhereAProgramRuns,
     run_program_charged,
 };
 use debar_image::{
@@ -2360,7 +2360,7 @@ fn run_beside_a_document(program: ProgramBody, object: &dyn ObjectBytes) -> RunE
         },
         ProgramHost {
             place: &WhereAProgramRuns {
-                document: Some(DocumentHookPoint {
+                runs_on: RunsOn::ADocument(DocumentHookPoint {
                     phase: DocumentPhase::ItsObjectsAreFound,
                     document: &document,
                 }),

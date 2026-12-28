@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use debar_formats::{
     ContentCollected, DocumentHookPoint, DocumentPhase, ProgramBounds, ProgramBuffersInMemory,
-    ProgramHost, SUBSIGNATURE_FACTS, ScanTimeCharge, TriggerFacts, WhereAProgramRuns,
+    ProgramHost, RunsOn, SUBSIGNATURE_FACTS, ScanTimeCharge, TriggerFacts, WhereAProgramRuns,
     run_program_charged,
 };
 use debar_image::{
@@ -142,10 +142,14 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
         document()
     };
     let place = WhereAProgramRuns {
-        document: kind.starts_with("document").then_some(DocumentHookPoint {
-            phase: DocumentPhase::ItsObjectsAreFound,
-            document: &document,
-        }),
+        runs_on: if kind.starts_with("document") {
+            RunsOn::ADocument(DocumentHookPoint {
+                phase: DocumentPhase::ItsObjectsAreFound,
+                document: &document,
+            })
+        } else {
+            RunsOn::AnyObject
+        },
         ..WhereAProgramRuns::ANYWHERE
     };
     let buffers = ProgramBuffersInMemory::bounded_by(Some(BUFFER_BYTES));

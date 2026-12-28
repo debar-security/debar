@@ -653,7 +653,7 @@ fn executable_section(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32
         PointerCheck::LengthUnlessFrameVariable,
     )?;
     let number = integer(run, arguments, 1)?;
-    let Some(executable) = run.place.executable else {
+    let Some(executable) = run.place.runs_on.executable() else {
         return Ok(FAILED);
     };
     let Some(section) = usize::try_from(number)
@@ -768,7 +768,7 @@ fn switch_input(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunS
 
 fn executable_offset_of(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
     let address = integer(run, arguments, 0)?;
-    let Some(executable) = run.place.executable else {
+    let Some(executable) = run.place.runs_on.executable() else {
         return Ok(FAILED);
     };
     if address < executable.header_bytes {
@@ -815,7 +815,8 @@ fn check_icon_group_names(run: &Run<'_>, arguments: Arguments<'_>) -> Result<u32
     }
     let is_entered = run
         .place
-        .executable
+        .runs_on
+        .executable()
         .is_some_and(|executable| executable.entry_point != 0);
     Ok(if is_entered && names_fit {
         NO_ICON_ALIKE

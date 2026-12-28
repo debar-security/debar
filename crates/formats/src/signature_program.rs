@@ -122,17 +122,38 @@ pub enum ObjectOrigin {
     Unpacked,
 }
 
+#[derive(Clone, Copy)]
+pub enum RunsOn<'h> {
+    AnyObject,
+    AnExecutable(&'h ExecutableFacts),
+    ADocument(DocumentHookPoint<'h>),
+}
+
+impl<'h> RunsOn<'h> {
+    const fn executable(self) -> Option<&'h ExecutableFacts> {
+        match self {
+            Self::AnExecutable(executable) => Some(executable),
+            Self::AnyObject | Self::ADocument(_) => None,
+        }
+    }
+
+    const fn document(self) -> Option<DocumentHookPoint<'h>> {
+        match self {
+            Self::ADocument(point) => Some(point),
+            Self::AnyObject | Self::AnExecutable(_) => None,
+        }
+    }
+}
+
 pub struct WhereAProgramRuns<'h> {
-    pub executable: Option<&'h ExecutableFacts>,
-    pub document: Option<DocumentHookPoint<'h>>,
+    pub runs_on: RunsOn<'h>,
     pub origin: ObjectOrigin,
     pub settings: &'h [SettingInForce],
 }
 
 impl WhereAProgramRuns<'_> {
     pub const ANYWHERE: Self = Self {
-        executable: None,
-        document: None,
+        runs_on: RunsOn::AnyObject,
         origin: ObjectOrigin::AsGiven,
         settings: &[],
     };
@@ -733,16 +754,10 @@ impl<'r> Run<'r> {
     }
 
     fn fact_setup_work(&self) -> u64 {
-        let at_a_document = self.place.document.is_some();
-        let at_a_hook_point = at_a_document
-            || self
-                .place
-                .executable
-                .is_some_and(|facts| facts.headers.is_some());
-        let work_of_the_point = if at_a_document {
-            RUN_AT_A_DOCUMENT_POINT_WORK
-        } else {
-            0
+        let (at_a_hook_point, work_of_the_point) = match self.place.runs_on {
+            RunsOn::AnyObject => (false, 0),
+            RunsOn::AnExecutable(executable) => (executable.headers.is_some(), 0),
+            RunsOn::ADocument(_) => (true, RUN_AT_A_DOCUMENT_POINT_WORK),
         };
         self.rules
             .facts
@@ -758,7 +773,7 @@ impl<'r> Run<'r> {
         let sources = FactSources {
             trigger: facts,
             object_length: self.input_length,
-            executable: self.place.executable,
+            executable: self.place.runs_on.executable(),
             section: None,
         };
         for (region_index, region) in self.rules.facts.iter().enumerate() {

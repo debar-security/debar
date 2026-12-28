@@ -9,7 +9,7 @@ mod x86_instruction_form;
 use debar_formats::{
     ContentCollected, DocumentHookPoint, DocumentPhase, ExecutableFacts, ExecutableHeaders,
     ExecutableSectionFacts, ObjectOrigin, ProgramBounds, ProgramBuffersInMemory, ProgramHost,
-    ScanTimeCharge, TriggerFacts, WhereAProgramRuns, run_program_charged,
+    ScanTimeCharge, TriggerFacts, RunsOn, WhereAProgramRuns, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs,
@@ -489,13 +489,15 @@ fn fuzzed(data: &[u8]) {
         },
         ProgramHost {
             place: &WhereAProgramRuns {
-                executable: Some(&executable),
-                document: document
-                    .as_ref()
-                    .map(|(phase, document)| DocumentHookPoint {
-                        phase: *phase,
-                        document,
-                    }),
+                runs_on: document.as_ref().map_or(
+                    RunsOn::AnExecutable(&executable),
+                    |(phase, document)| {
+                        RunsOn::ADocument(DocumentHookPoint {
+                            phase: *phase,
+                            document,
+                        })
+                    },
+                ),
                 origin: ObjectOrigin::Unpacked,
                 settings: &[SettingInForce::EveryMatch, SettingInForce::UnsignedPrograms],
             },

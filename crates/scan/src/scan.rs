@@ -13,12 +13,12 @@ use debar_formats::{
     PartitionTablesOpened, PictureFingerprint, PlacesHandedOn, PlacesOnceDecoded,
     ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
     Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RoomAsked,
-    RoomForVersionInformation, RoomToMatchAlone, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded,
-    ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept,
-    Stage, StoreError, TablesRead, TakenByTheScan, TextsFoundToBePages, TriggerFacts, TrustJudged,
-    TrustJudgement, TrustMemory, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, ViewOf, WhereAProgramRuns, WhereAVolumeIsSought, WhyNoFingerprint,
-    bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
+    RoomForVersionInformation, RoomToMatchAlone, RunEnd, RunFailure, RunsOn, SUBSIGNATURE_FACTS,
+    ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust,
+    SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan, TextsFoundToBePages,
+    TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAProgramRuns, WhereAVolumeIsSought,
+    WhyNoFingerprint, bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
     fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
     links_in, office_document_in_xml, program_executable_facts, recognised_picture,
     released_unfinished, run_program_charged, stands_unopened, unopened_format,
@@ -4807,10 +4807,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             program,
             code,
             facts.facts(),
-            ReadByAProgram {
-                executable: executable.as_deref(),
-                ..ReadByAProgram::THE_CURRENT_OBJECT
-            },
+            ReadByAProgram::TheCurrentObject(
+                executable
+                    .as_deref()
+                    .map_or(RunsOn::AnyObject, RunsOn::AnExecutable),
+            ),
         )?;
         let named_by = &self.program_rules()?.name_classes;
         self.program_run_ended(program, run, named_by, None)
@@ -4834,16 +4835,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn a_program_waits_at(&self, points: impl IntoIterator<Item = ProgramKind>) -> bool {
-        let Some(reached_as) = self.current().hooks_reached_as else {
-            return false;
-        };
-        points
-            .into_iter()
-            .filter(|kind| kind.hooks_into(reached_as))
-            .any(|kind| {
-                self.programs_waiting_at(kind)
-                    .any(|(_, asks)| matches!(asks, HookProgram::Runs(_)))
-            })
+        points.into_iter().any(|kind| {
+            self.programs_waiting_at(kind)
+                .any(|(_, asks)| matches!(asks, HookProgram::Runs(_)))
+        })
     }
 
     fn programs_waiting_at(
@@ -4970,10 +4965,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.settings.limits.most_program_work,
             program_work.most_for_a_run_of(program.id),
         );
-        let object = reads
-            .instead_of_the_current
-            .unwrap_or(&self.current().bytes);
-        let object = object.clone();
+        let (runs_on, object, blocks_read) = match reads {
+            ReadByAProgram::TheCurrentObject(runs_on) => {
+                let current = self.current_mut();
+                let blocks_read = Rc::clone(current.blocks_programs_read.get_or_insert_default());
+                (runs_on, current.bytes.clone(), blocks_read)
+            }
+            ReadByAProgram::AnObjectExtracted { point, object } => {
+                (RunsOn::ADocument(point), object.clone(), Rc::default())
+            }
+        };
         let scan_work = self.ledger.shared_work();
         let state_held_by_others = self.state_held_by_waiting_programs;
         let bounds = ProgramBounds {
@@ -4987,20 +4988,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let settings = self.settings.in_force();
         let place = WhereAProgramRuns {
-            executable: reads.executable,
-            document: reads.document,
+            runs_on,
             origin: self.current().origin,
             settings: &settings,
         };
         let buffers = self.kept;
-        let blocks_read = match reads.instead_of_the_current {
-            Some(_) => Rc::default(),
-            None => Rc::clone(
-                self.current_mut()
-                    .blocks_programs_read
-                    .get_or_insert_default(),
-            ),
-        };
         let mut content = ContentOfARun {
             scan: self,
             scan_work: scan_work.clone(),
@@ -8023,15 +8015,24 @@ impl<'p, 'o> PointReached<'p, 'o> {
 
     const fn read_by_a_program(&self) -> ReadByAProgram<'p, 'o> {
         match self {
-            Self::OfAnExecutable { executable, .. } => ReadByAProgram {
-                executable: *executable,
-                ..ReadByAProgram::THE_CURRENT_OBJECT
+            Self::OfAnExecutable {
+                executable: Some(executable),
+                ..
+            } => ReadByAProgram::TheCurrentObject(RunsOn::AnExecutable(executable)),
+            Self::OfAnExecutable {
+                executable: None, ..
+            } => ReadByAProgram::TheCurrentObject(RunsOn::AnyObject),
+            Self::OfADocument {
+                point,
+                extracted: Some(object),
+            } => ReadByAProgram::AnObjectExtracted {
+                point: *point,
+                object,
             },
-            Self::OfADocument { point, extracted } => ReadByAProgram {
-                document: Some(*point),
-                instead_of_the_current: *extracted,
-                ..ReadByAProgram::THE_CURRENT_OBJECT
-            },
+            Self::OfADocument {
+                point,
+                extracted: None,
+            } => ReadByAProgram::TheCurrentObject(RunsOn::ADocument(*point)),
         }
     }
 
@@ -8054,18 +8055,12 @@ impl<'p, 'o> PointReached<'p, 'o> {
 }
 
 #[derive(Clone, Copy)]
-struct ReadByAProgram<'p, 'o> {
-    executable: Option<&'p ExecutableFacts>,
-    document: Option<DocumentHookPoint<'p>>,
-    instead_of_the_current: Option<&'p Object<'o>>,
-}
-
-impl ReadByAProgram<'_, '_> {
-    const THE_CURRENT_OBJECT: Self = Self {
-        executable: None,
-        document: None,
-        instead_of_the_current: None,
-    };
+enum ReadByAProgram<'p, 'o> {
+    TheCurrentObject(RunsOn<'p>),
+    AnObjectExtracted {
+        point: DocumentHookPoint<'p>,
+        object: &'p Object<'o>,
+    },
 }
 
 impl ModuleRun {
