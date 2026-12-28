@@ -14,6 +14,7 @@ use crate::executable_layout::ImportsDigested;
 use crate::facts::{Fact, LeftByASwitch};
 use crate::held_bytes::BoundedMemory;
 use crate::held_bytes::HeldBytes;
+use crate::html::LinksInAText;
 use crate::object::{Object, Regenerable};
 use crate::object_windows::ObjectWindows;
 use crate::signature_program::ExecutableFacts;
@@ -69,6 +70,11 @@ pub trait FormatModule: Sync {
     ) -> Result<HeaderCheck, ModuleError> {
         let _ = (from, entries);
         Ok(HeaderCheck::NotNeeded)
+    }
+
+    fn length_it_states(&self, object: &Object<'_>) -> Result<Option<u64>, InputError> {
+        let _ = object;
+        Ok(None)
     }
 
     fn mark_ending_its_archives(&self) -> Option<[u8; 4]> {
@@ -265,7 +271,8 @@ pub enum ModuleOutput<'o> {
         kind: ProgramKind,
         executable: Rc<ExecutableFacts>,
     },
-    TextWithLinks(Vec<u8>),
+    TextReadAsAPage(Vec<u8>),
+    Links(LinksInAText),
 }
 
 impl ModuleOutput<'_> {
@@ -436,6 +443,7 @@ pub enum PartRole {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewOf {
     TheObject,
+    TheObjectMatchedInIt,
     ContentTheObjectHolds,
 }
 

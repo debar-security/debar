@@ -108,6 +108,7 @@ fn random_image(random: &mut Random) -> Vec<u8> {
         let subsignatures: Vec<Subsignature> = (0..2)
             .map(|_| {
                 Subsignature::Content(ContentSubsignature {
+                    in_either_case: false,
                     placement: Placement::Anywhere,
                     patterns: vec![random_pattern(random)],
                 })
@@ -515,6 +516,7 @@ fn image_of_a_detection_before_a_rescan() -> Vec<u8> {
                     count: None,
                 },
                 subsignatures: &[Subsignature::Content(ContentSubsignature {
+                    in_either_case: false,
                     placement: Placement::Anywhere,
                     patterns: vec![Pattern {
                         before: None,

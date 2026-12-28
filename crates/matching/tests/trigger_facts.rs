@@ -18,7 +18,7 @@ use debar_image::{
 };
 use debar_matching::{
     GroupSelection, MatchedGroups, ObjectContext, PatternOutcomes, PatternRequest, PatternScan,
-    PatternSettings, ScanEnd, SubsignatureFacts, UnwantedCategories,
+    PatternSettings, ScanEnd, SubsignatureFacts, UnwantedCategories, WorkMeter,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -44,6 +44,7 @@ fn content(text: &[u8]) -> Subsignature {
 
 fn alternatives(texts: &[&[u8]]) -> Subsignature {
     Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: texts.iter().map(|text| pattern(bytes(text))).collect(),
     })
@@ -57,6 +58,7 @@ fn in_parts(first: &[u8], minimum: u32, maximum: u32, second: &[u8]) -> Subsigna
     });
     elements.extend(bytes(second));
     Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![pattern(elements)],
     })
@@ -292,6 +294,7 @@ fn a_first_part_of_varying_length_starts_at_its_first_byte() {
     });
     elements.extend(bytes(b"xy"));
     let subsignature = Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![pattern(elements)],
     });
@@ -344,6 +347,7 @@ fn a_subsignature_in_three_parts_starts_at_the_first_part_a_second_part_last_bro
     });
     elements.extend(bytes(b"CC"));
     let subsignature = Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![pattern(elements)],
     });
@@ -506,4 +510,306 @@ fn a_trigger_holds_the_same_logical_state_however_many_times_it_matches() {
         .program_trigger_subsignature_count() as usize;
     assert_eq!(trigger_subsignatures, 1);
     assert!(many <= ordinary_many + trigger_subsignatures * PROGRAM_COUNT_BYTES_AT_MOST);
+}
+
+fn ending_in_two_lengths() -> Subsignature {
+    let mut body = pattern(bytes(b"ABCD"));
+    body.elements.push(PatternElement::PartBreak {
+        minimum: 0,
+        maximum: Some(9),
+    });
+    body.elements.extend(bytes(b"xy"));
+    body.elements.push(PatternElement::Choice(vec![
+        b"E".map(MaskedByte::exactly).to_vec(),
+        b"FF".map(MaskedByte::exactly).to_vec(),
+    ]));
+    body.elements.extend(bytes(b"]]]]]]"));
+    Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
+        placement: Placement::Anywhere,
+        patterns: vec![body],
+    })
+}
+
+#[test]
+fn a_last_part_of_several_lengths_reached_from_many_places_completes_its_body_once() {
+    let image = trigger_image(&leaf(0), &[ending_in_two_lengths()]);
+    for (object, completions) in [
+        (&b"..ABCD..xyE]]]]]]]]]]]]"[..], 1),
+        (b"..ABCD..xyFF]]]]]]]]]]]]", 1),
+        (b"..ABCD..xyE]]]]]]]]..ABCD..xyFF]]]]]]]]]]", 2),
+    ] {
+        let found = facts(&image, object);
+        assert_eq!(found[0].count, completions, "{}", object.escape_ascii());
+    }
+}
+
+#[test]
+fn a_body_ending_in_several_lengths_holds_no_more_places_than_its_expression_counts() {
+    const COUNTED: usize = 7;
+    let image = image_of(
+        LogicalOutcome::Detection,
+        &more_than(0, 6),
+        &[ending_in_two_lengths()],
+    );
+    let image = Image::open(&image).unwrap();
+    let state_after = |times: usize| {
+        let object = repeated(b"ABCD..xyE]]]]]]]].", times);
+        let mut scan =
+            PatternScan::new(&image, request(&object), &object[..], || Ok(None)).unwrap();
+        scan.feed(&object).unwrap();
+        let state = scan.logical_state_bytes();
+        (state, matched(scan, &[]).logical.detections().count())
+    };
+    let (none, _) = state_after(0);
+    let (short_of_it, undetected) = state_after(COUNTED - 1);
+    let (all, detected) = state_after(COUNTED);
+    assert!(short_of_it >= none + (COUNTED - 1) * std::mem::size_of::<u64>());
+    assert_eq!((undetected, detected), (0, 1));
+    assert_eq!(state_after(500), (all, 1));
+}
+
+fn in_forms_placed_alike(lasts: &[&[u8]]) -> Subsignature {
+    let form = |last: &[u8]| {
+        let mut body = pattern(bytes(b"AB"));
+        body.elements.push(PatternElement::PartBreak {
+            minimum: 0,
+            maximum: None,
+        });
+        body.elements.extend(bytes(b"xyz"));
+        body.elements.push(PatternElement::Choice(vec![
+            b"E".map(MaskedByte::exactly).to_vec(),
+            b"EE".map(MaskedByte::exactly).to_vec(),
+        ]));
+        body.elements.extend(bytes(last));
+        body
+    };
+    Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
+        placement: Placement::Anywhere,
+        patterns: lasts.iter().map(|last| form(last)).collect(),
+    })
+}
+
+#[test]
+fn two_forms_of_a_body_placed_at_one_point_count_twice() {
+    let object = b"..AB..xyzEEF..";
+    let triggered = trigger_image(&leaf(0), &[in_forms_placed_alike(&[b"E", b"EF"])]);
+    assert_eq!(facts(&triggered, object)[0].count, 2);
+    for (more, detections) in [(1, 1), (2, 0)] {
+        let counted = image_of(
+            LogicalOutcome::Detection,
+            &more_than(0, more),
+            &[in_forms_placed_alike(&[b"E", b"EF"])],
+        );
+        let found = outcomes_of(&counted, object).logical.detections().count();
+        assert_eq!(found, detections, "more than {more}");
+    }
+}
+
+#[test]
+fn a_body_of_more_than_two_forms_is_refused() {
+    let expression = more_than(0, 1);
+    let subsignatures = [in_forms_placed_alike(&[b"E", b"EF", b"EG"])];
+    let refused = ImageBuilder::new()
+        .add_logical_signature(&LogicalSignature {
+            outcome: LogicalOutcome::Detection,
+            group: GENERIC,
+            category: Category::Malware,
+            name: "Test.Trigger",
+            indicator: Indicator::Strong,
+            expression: &expression,
+            subsignatures: &subsignatures,
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap_err();
+    assert!(refused.to_string().contains("too many forms"), "{refused}");
+}
+
+#[test]
+fn work_running_out_while_places_are_counted_is_never_taken_for_no_match() {
+    const TRIED: u64 = 400;
+    let image = image_of(
+        LogicalOutcome::Detection,
+        &more_than(0, 6),
+        &[ending_in_two_lengths()],
+    );
+    let image = Image::open(&image).unwrap();
+    let object = repeated(b"ABCD..xyE]]]]]]]].", 9);
+    let scanned_within = |work: &WorkMeter| {
+        let mut scan = PatternScan::reusing_with_layout_for(
+            &image,
+            request(&object),
+            &object[..],
+            |_| Ok(None),
+            &MatchedGroups::default(),
+            work,
+        )
+        .unwrap();
+        let outcomes = match scan.feed(&object) {
+            Ok(_) => scan.finish().and_then(ScanEnd::into_outcomes),
+            Err(_) => scan.cut_short(),
+        };
+        outcomes.map_or(0, |outcomes| outcomes.logical.detections().count())
+    };
+    let unbounded = WorkMeter::allowing(u64::MAX);
+    assert_eq!(scanned_within(&unbounded), 1);
+    let whole = unbounded.spent();
+    let mut ran_out = 0;
+    for tried in 1..=TRIED {
+        let work = WorkMeter::allowing(whole * tried / TRIED);
+        let found = scanned_within(&work);
+        assert!(found == 1 || work.ran_out(), "allowance {tried}/{TRIED}");
+        ran_out += usize::from(work.ran_out());
+    }
+    assert!(ran_out > 0);
+}
+
+fn form_with_alternatives_before_the_bytes_that_place_the_last(
+    begins: u8,
+    lengths: &[usize],
+    placed_by: &[u8],
+) -> Pattern {
+    let mut elements = bytes(b"XY");
+    elements.push(PatternElement::PartBreak {
+        minimum: 0,
+        maximum: None,
+    });
+    elements.extend(bytes(&[begins; 4]));
+    elements.push(PatternElement::Choice(
+        lengths
+            .iter()
+            .map(|length| vec![MaskedByte::ANY; *length])
+            .collect(),
+    ));
+    elements.extend(bytes(placed_by));
+    pattern(elements)
+}
+
+fn in_parts_with_alternatives_before_the_bytes_that_place_the_last(
+    lengths: &[usize],
+) -> Subsignature {
+    Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
+        placement: Placement::Anywhere,
+        patterns: vec![form_with_alternatives_before_the_bytes_that_place_the_last(
+            0, lengths, b"ABC",
+        )],
+    })
+}
+
+#[test]
+fn a_trigger_is_told_of_a_place_found_far_below_one_counted_before() {
+    let longest = 300;
+    let image = trigger_image(
+        &leaf(0),
+        &[in_parts_with_alternatives_before_the_bytes_that_place_the_last(&[longest, 1])],
+    );
+    let mut object = b"XY\0\0\0\0\0\0ABC".to_vec();
+    object.resize(b"XY\0\0\0\0".len() + longest, b'.');
+    object.extend(b"ABC");
+    assert_eq!(facts(&image, &object), [seen(2, 0)]);
+}
+
+#[test]
+fn a_trigger_of_two_forms_is_told_of_the_places_of_both() {
+    let lengths = [10_000, 1];
+    let image = trigger_image(
+        &leaf(0),
+        &[Subsignature::Content(ContentSubsignature {
+            in_either_case: false,
+            placement: Placement::Anywhere,
+            patterns: vec![
+                form_with_alternatives_before_the_bytes_that_place_the_last(0, &lengths, b"ABC"),
+                form_with_alternatives_before_the_bytes_that_place_the_last(1, &lengths, b"DEF"),
+            ],
+        })],
+    );
+    let object = b"XY\0\0\0\0.ABC\x01\x01\x01\x01.DEF";
+    assert_eq!(facts(&image, object), [seen(2, 0)]);
+}
+
+#[test]
+fn a_trigger_is_told_of_each_place_once_whatever_the_order_they_are_found_in() {
+    let image = trigger_image(
+        &leaf(0),
+        &[in_parts_with_alternatives_before_the_bytes_that_place_the_last(&[10, 1])],
+    );
+    for (object, count) in [
+        (&b"XY\0\0\0\0\0\0ABC.....ABC"[..], 2),
+        (b"XY\0\0\0\0\0\0\0ABC....ABCABC", 3),
+        (b"XY\0\0\0\0.ABC", 1),
+    ] {
+        assert_eq!(facts(&image, object), [seen(count, 0)], "{object:?}");
+    }
+}
+
+#[test]
+fn the_places_a_trigger_is_told_of_are_held_within_what_the_image_states() {
+    let stated = |image: &Image<'_>| {
+        image
+            .logical_group(GENERIC)
+            .unwrap()
+            .unwrap()
+            .program_trigger_place_bytes()
+    };
+    let held_after = |image: &Image<'_>, object: &[u8]| {
+        let mut scan = PatternScan::new(image, request(object), object, || Ok(None)).unwrap();
+        for chunk in object.chunks(4096) {
+            scan.feed(chunk).unwrap();
+        }
+        (scan.logical_state_bytes(), matched(scan, &[]))
+    };
+    let object = [&b"XY"[..], &b"\0\0\0\0.ABC".repeat(3_000)].concat();
+    let of_one_length = trigger_image(&leaf(0), &[in_parts(b"XY", 0, 9, b"\0\0\0\0.ABC")]);
+    let of_one_length = Image::open(&of_one_length).unwrap();
+    assert_eq!(stated(&of_one_length), 0);
+    let (without_places, _) = held_after(&of_one_length, &object);
+    for longest in [200, 10_000] {
+        let body = in_parts_with_alternatives_before_the_bytes_that_place_the_last(&[longest, 1]);
+        let decided = image_of(
+            LogicalOutcome::Detection,
+            &leaf(0),
+            std::slice::from_ref(&body),
+        );
+        assert_eq!(stated(&Image::open(&decided).unwrap()), 0);
+        let trigger = trigger_image(&leaf(0), &[body]);
+        let trigger = Image::open(&trigger).unwrap();
+        let (held, outcomes) = held_after(&trigger, &object);
+        assert_eq!(facts_from(&outcomes), [seen(3_000, 0)]);
+        let places = held.saturating_sub(without_places);
+        assert!(places as u64 <= stated(&trigger), "{places} bytes held");
+        assert!(longest != 200 || places > 0);
+    }
+}
+
+#[test]
+fn an_image_understating_the_places_a_trigger_is_told_of_is_refused_once_they_are_held() {
+    let object = b"XY\0\0\0\0.ABC";
+    let mut image = trigger_image(
+        &leaf(0),
+        &[in_parts_with_alternatives_before_the_bytes_that_place_the_last(&[200, 1])],
+    );
+    let stated = Image::open(&image)
+        .unwrap()
+        .logical_group(GENERIC)
+        .unwrap()
+        .unwrap()
+        .program_trigger_place_bytes();
+    let trigger_and_places = [1u64.to_le_bytes(), stated.to_le_bytes()].concat();
+    let at: Vec<usize> = (0..image.len() - trigger_and_places.len())
+        .filter(|at| image[*at..].starts_with(&trigger_and_places))
+        .collect();
+    assert_eq!(at.len(), 1, "one header states them");
+    image[at[0] + 8..at[0] + 16].copy_from_slice(&1u64.to_le_bytes());
+    let image = Image::open(&image).unwrap();
+    let mut scan = PatternScan::new(&image, request(object), &object[..], || Ok(None)).unwrap();
+    let refused = scan
+        .feed(object)
+        .and_then(|_| scan.finish().map(|_| ()))
+        .unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("StatePastItsHeader"),
+        "{refused:?}"
+    );
 }

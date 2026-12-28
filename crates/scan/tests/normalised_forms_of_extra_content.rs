@@ -2,10 +2,10 @@
 #![allow(clippy::unwrap_used)]
 
 use debar_formats::{FormatModule, HTML_PAGES, PLAIN_TEXT};
-use debar_image::{Image, MagicTable, ObjectKind, TextNormalisation};
+use debar_image::{Image, MagicTable, NormalisedTextTrusted, ObjectKind, TextNormalisation};
 use debar_scan::{
     ExtraContentLimits, FormatModules, Limit, Limits, Matching, ScanReport, ScanSettings,
-    Unobserved, scan_with_modules,
+    SpillSpace, Unobserved, scan_with_modules,
 };
 use test_container::{
     ContainerWriter, TEST_CONTAINER_MODULE, add_body, describe, test_container_image_builder,
@@ -33,6 +33,7 @@ fn scanned_within(content: &str, most_extra_bytes_held: u64, limits: &Limits) ->
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: 128 * 1024,
         of_texts_found_to_be_pages: false,
+        trusted: NormalisedTextTrusted::ByItsOwnHashToo,
     });
     builder.add_type_magic(MagicTable::Files, 0, b"<html>", ObjectKind::Html);
     describe(&mut builder, ObjectKind::Html, None);
@@ -51,6 +52,8 @@ fn scanned_within(content: &str, most_extra_bytes_held: u64, limits: &Limits) ->
                 most_bytes_held: most_extra_bytes_held,
                 ..limits.extra_content
             },
+            most_produced_bytes_held: Some(most_extra_bytes_held),
+            spill_space: SpillSpace::Bounded(0),
             ..*limits
         },
         ..defaults
@@ -151,7 +154,7 @@ fn extra_content_whose_normalised_form_does_not_fit_is_matched_through_it_whole(
 }
 
 #[test]
-fn extra_content_whose_places_do_not_fit_either_names_the_extra_size() {
+fn extra_content_whose_places_do_not_fit_either_names_the_spill_space() {
     let words = "Word ".repeat(WORDS);
     for content in [format!("<html>{words}"), words.clone()] {
         let report = scanned_beyond_the_reference(&content, 16);
@@ -160,7 +163,7 @@ fn extra_content_whose_places_do_not_fit_either_names_the_extra_size() {
             report
                 .limits
                 .iter()
-                .any(|event| event.limit == Limit::ExtraSize),
+                .any(|event| event.limit == Limit::SpillSpace),
             "{report:?}"
         );
     }

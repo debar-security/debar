@@ -373,6 +373,14 @@ pub fn header_and_tables(cabinet: &Object<'_>) -> Result<HeaderAndTables, InputE
     })
 }
 
+pub fn length_declared_with_room_for_the_header(
+    cabinet: &Object<'_>,
+) -> Result<Option<u64>, InputError> {
+    Ok(Tables::of(cabinet)?
+        .filter(Tables::declares_room_for_its_header)
+        .map(|tables| u64::from(tables.declared_length)))
+}
+
 fn every_record_is_whole(tables: &mut Tables<'_, '_>) -> Result<bool, InputError> {
     loop {
         match tables.next_folder()? {

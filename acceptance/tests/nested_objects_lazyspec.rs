@@ -13,6 +13,7 @@ use std::process::Command;
 #[path = "builders/embedded_executables.rs"]
 mod embedded_executables;
 
+use acceptance::ole2_document::{Node, ole2_document_in_sectors_of};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
@@ -603,6 +604,50 @@ fn scanned_under_half_a_kibibyte(name: &str) -> String {
     )
 }
 
+fn with_a_section_of(executable: &[u8], raw_bytes: u32) -> Vec<u8> {
+    const LAST_FIELD_OF_THE_DOS_HEADER: usize = 0x3c;
+    const OPTIONAL_HEADER_BYTES_AT: usize = 20;
+    const OPTIONAL_HEADER_AT: usize = 24;
+    const RAW_BYTES_AT: usize = 16;
+    let mut executable = executable.to_vec();
+    let number = |at: usize, bytes: usize| {
+        executable[at..at + bytes]
+            .iter()
+            .rev()
+            .fold(0, |number, byte| (number << 8) | usize::from(*byte))
+    };
+    let new_header = number(LAST_FIELD_OF_THE_DOS_HEADER, 4);
+    let section =
+        new_header + OPTIONAL_HEADER_AT + number(new_header + OPTIONAL_HEADER_BYTES_AT, 2);
+    executable[section + RAW_BYTES_AT..section + RAW_BYTES_AT + 4]
+        .copy_from_slice(&raw_bytes.to_le_bytes());
+    executable
+}
+
+fn an_installer_names_the_limit(before: &[u8], executable: &[u8]) -> bool {
+    let (directory, compiled) = databases(
+        "largest-executable-in-an-installer",
+        &[("types.ftm", EXECUTABLE_TYPES.to_owned())],
+    );
+    let mut stream = [before, executable].concat();
+    stream.resize(8 << 10, 0);
+    let (document, _) = ole2_document_in_sectors_of(
+        512,
+        &[
+            Node::stream("first.exe", &stream),
+            Node::stream("second.exe", &stream),
+        ],
+    );
+    let input = directory.join("installer");
+    write_file(&input, &document).unwrap();
+    native_scan(
+        &compiled.image,
+        &["--limits.embedded-executable-size=10KiB"],
+        &input,
+    )
+    .contains("embedded-executable-size")
+}
+
 #[test]
 fn limits_embedded_executable_size_bounds_the_executables_found_inside_another_file() {
     const REQUIREMENT: &str =
@@ -658,6 +703,19 @@ fn limits_embedded_executable_size_bounds_the_executables_found_inside_another_f
         at_one_kibibyte.contains("embedded-executable-size"),
         "{REQUIREMENT}: the limit is named: {at_one_kibibyte}"
     );
+    let executable = &case.sample[1024..2048];
+    assert!(
+        !an_installer_names_the_limit(b"", executable),
+        "{REQUIREMENT}: each stream was scanned as the executable it is"
+    );
+    assert!(
+        an_installer_names_the_limit(b"other bytes", executable),
+        "{REQUIREMENT}: no stream begins where the executable does"
+    );
+    assert!(
+        an_installer_names_the_limit(b"", &with_a_section_of(executable, 9 << 10)),
+        "{REQUIREMENT}: the executable goes on past the end of its stream"
+    );
     let invalid_headers = scanned_under_half_a_kibibyte("e03_lfanew_zero");
     assert!(
         !invalid_headers.contains("Test.Window")
@@ -683,4 +741,36 @@ fn limits_embedded_executable_size_bounds_the_executables_found_inside_another_f
         )),
         "{REQUIREMENT}: the default is 40 MiB"
     );
+}
+
+#[test]
+fn two_letters_with_no_program_where_they_point_are_no_object_past_the_recorded_count() {
+    const REQUIREMENT: &str =
+        "Two Letters With No Program Where They Point Are No Object Past The Recorded Count";
+    const STREAM_BYTES: usize = 8 << 10;
+    let (directory, compiled) = databases(
+        "letters-before-programs-in-an-installer",
+        &[("types.ftm", EXECUTABLE_TYPES.to_owned())],
+    );
+    let case = generated("e02_two_pes");
+    let mut stream = case.sample[1024..2048].to_vec();
+    stream.resize(STREAM_BYTES, 0);
+    stream[STREAM_BYTES - 40..STREAM_BYTES - 38].copy_from_slice(b"MZ");
+    let names: Vec<String> = (0..12).map(|number| format!("{number}.exe")).collect();
+    let nodes: Vec<Node> = names
+        .iter()
+        .map(|name| Node::stream(name, &stream))
+        .collect();
+    let (document, _) = ole2_document_in_sectors_of(512, &nodes);
+    let input = directory.join("installer");
+    for (behind_the_streams, is_named) in [(&[][..], false), (&stream, true)] {
+        write_file(&input, &[&document, behind_the_streams].concat()).unwrap();
+        assert_eq!(
+            native_scan(&compiled.image, &[], &input)
+                .contains("object-found-past-the-recorded-count"),
+            is_named,
+            "{REQUIREMENT}: {} bytes behind the streams",
+            behind_the_streams.len()
+        );
+    }
 }

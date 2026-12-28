@@ -6,7 +6,7 @@ use debar_image::{
     Category, ConditionsRecord, IconGroupNames, Image, ImageError, Indicator, KindCondition,
     LogicalGroup, LogicalGroupMalformed, LogicalOutcome, LogicalSignatureId,
     LogicalSignatureRecord, MacroBodyId, MacrosMalformed, MatchingPass, NameId, ObjectKind,
-    SignatureGroup, UnwantedCategory,
+    PatternSignatureId, SignatureGroup, UnwantedCategory,
 };
 
 use crate::executable_layout::LayoutState;
@@ -15,6 +15,7 @@ use crate::held_lists::{
 };
 use crate::macro_turns::{MacroTurns, PartsMatched, TurnsSeen, TurnsToTake};
 use crate::pattern_scan::{PatternDetection, PatternScanError, PatternSettings};
+use crate::places_counted::PlacesCounted;
 use crate::room_for_finds::{DetectionsLeftUnlisted, RoomForFinds};
 use crate::work_meter::{CandidateWork, WorkMeter};
 
@@ -306,24 +307,82 @@ impl LogicalFindings {
 
 pub(crate) struct StartsLeftToCount<'s> {
     pub(crate) left: usize,
-    recorded: &'s [u64],
+    first_form: Option<PatternSignatureId>,
+    count: Option<&'s SubsignatureCount>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FormOfABody {
+    First,
+    Second,
+}
+
+impl FormOfABody {
+    fn of(pattern: u32, first_form: PatternSignatureId) -> Option<Self> {
+        match pattern.checked_sub(first_form.0)? {
+            0 => Some(Self::First),
+            1 => Some(Self::Second),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct OfEachForm<T> {
+    first: T,
+    second: T,
+}
+
+impl<T> OfEachForm<T> {
+    const fn of(&self, form: FormOfABody) -> &T {
+        match form {
+            FormOfABody::First => &self.first,
+            FormOfABody::Second => &self.second,
+        }
+    }
+
+    const fn of_mut(&mut self, form: FormOfABody) -> &mut T {
+        match form {
+            FormOfABody::First => &mut self.first,
+            FormOfABody::Second => &mut self.second,
+        }
+    }
 }
 
 impl StartsLeftToCount<'_> {
     pub(crate) fn already_recorded(&self, start: u64) -> bool {
-        self.recorded.binary_search(&start).is_ok()
+        self.count
+            .is_some_and(|count| count.starts.binary_search(&start).is_ok())
+    }
+
+    pub(crate) fn form_of(&self, pattern: u32) -> Option<FormOfABody> {
+        FormOfABody::of(pattern, self.first_form?)
+    }
+
+    pub(crate) fn already_completed_at(&self, place: u64, form: FormOfABody) -> bool {
+        self.count
+            .is_some_and(|count| count.completed_at.of(form).binary_search(&place).is_ok())
     }
 }
 
 pub(crate) enum CountedMatches {
     Once,
     EachStart(Vec<u64>),
-    Completion { first_part_start: Option<u64> },
+    Completion {
+        first_part_start: Option<u64>,
+    },
+    CompletionsAt {
+        places: Vec<u64>,
+        form: FormOfABody,
+        longest: u32,
+        first_part_start: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct SubsignatureCount {
     completions: u32,
+    completed_at: OfEachForm<Vec<u64>>,
     starts: Vec<u64>,
 }
 
@@ -334,10 +393,11 @@ impl SubsignatureCount {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ProgramCount {
     counted: u32,
     last_counted: Option<u64>,
+    completed_at: Option<Box<OfEachForm<PlacesCounted>>>,
     first_start: Option<u64>,
 }
 
@@ -355,11 +415,36 @@ impl ProgramCount {
             }
             CountedMatches::Completion {
                 first_part_start: Some(start),
+            } => self.add_completion(*start),
+            CountedMatches::CompletionsAt {
+                places,
+                form,
+                longest,
+                first_part_start,
             } => {
-                let start = *start;
-                self.add_start(start, self.last_counted.is_none_or(|last| start >= last));
+                for place in places.iter().copied() {
+                    if !self
+                        .completed_at
+                        .get_or_insert_default()
+                        .of_mut(*form)
+                        .counts_anew(place, *longest)
+                    {
+                        continue;
+                    }
+                    match first_part_start {
+                        Some(start) => self.add_completion(*start),
+                        None => self.counted = self.counted.saturating_add(1),
+                    }
+                }
             }
         }
+    }
+
+    fn add_completion(&mut self, first_part_start: u64) {
+        let counted = self
+            .last_counted
+            .is_none_or(|last| first_part_start >= last);
+        self.add_start(first_part_start, counted);
     }
 
     fn add_start(&mut self, start: u64, counted: bool) {
@@ -368,6 +453,14 @@ impl ProgramCount {
             self.counted = self.counted.saturating_add(1);
             self.last_counted = Some(start);
         }
+    }
+
+    fn place_bytes(&self) -> usize {
+        self.completed_at.as_ref().map_or(0, |completed_at| {
+            std::mem::size_of::<OfEachForm<PlacesCounted>>()
+                .saturating_add(completed_at.first.held_bytes())
+                .saturating_add(completed_at.second.held_bytes())
+        })
     }
 
     const fn facts(&self) -> SubsignatureFacts {
@@ -400,6 +493,7 @@ pub(crate) struct LogicalState<'m> {
     armed_in_order: Vec<u32>,
     left_incomplete: Box<[u64]>,
     counted_starts_held: u32,
+    program_place_bytes_held: u64,
     second_pass_wanted: bool,
 }
 
@@ -447,6 +541,7 @@ impl<'m> LogicalState<'m> {
             armed_in_order: Vec::new(),
             left_incomplete: Box::default(),
             counted_starts_held: 0,
+            program_place_bytes_held: 0,
             second_pass_wanted: false,
         }
     }
@@ -609,12 +704,20 @@ impl<'m> LogicalState<'m> {
                         count
                             .starts
                             .capacity()
+                            .saturating_add(count.completed_at.first.capacity())
+                            .saturating_add(count.completed_at.second.capacity())
                             .saturating_mul(std::mem::size_of::<u64>()),
                     )
             }))
             .saturating_add(self.program_counts.len().saturating_mul(
                 std::mem::size_of::<u32>().saturating_add(std::mem::size_of::<ProgramCount>()),
             ))
+            .saturating_add(
+                self.program_counts
+                    .values()
+                    .map(ProgramCount::place_bytes)
+                    .fold(0, usize::saturating_add),
+            )
             .saturating_add(
                 self.macros
                     .as_ref()
@@ -638,7 +741,8 @@ impl<'m> LogicalState<'m> {
         if runs_a_program(&record) {
             return Ok(Some(StartsLeftToCount {
                 left: usize::MAX,
-                recorded: &[],
+                first_form: subsignature.pattern,
+                count: None,
             }));
         }
         if subsignature.ceiling <= 1 {
@@ -653,7 +757,8 @@ impl<'m> LogicalState<'m> {
         Ok(Some(StartsLeftToCount {
             left: usize::try_from(subsignature.ceiling.saturating_sub(matches))
                 .unwrap_or(usize::MAX),
-            recorded: count.map_or(&[][..], |count| count.starts.as_slice()),
+            first_form: subsignature.pattern,
+            count,
         }))
     }
 
@@ -666,7 +771,9 @@ impl<'m> LogicalState<'m> {
     ) -> Result<Counted, PatternScanError> {
         if let Some(macros) = self.macros() {
             match matches {
-                CountedMatches::Once | CountedMatches::Completion { .. } => {
+                CountedMatches::Once
+                | CountedMatches::Completion { .. }
+                | CountedMatches::CompletionsAt { .. } => {
                     macros.counted_without_a_place(id, index);
                 }
                 CountedMatches::EachStart(starts) => {
@@ -748,6 +855,12 @@ impl<'m> LogicalState<'m> {
             return Ok(true);
         }
         let past_the_header = LogicalGroupMalformed::StatePastItsHeader;
+        let most_held = self.view.counted_matches_at_most();
+        let one_more = |held: u32| {
+            held.checked_add(1)
+                .filter(|held| u64::from(*held) <= most_held)
+                .ok_or(past_the_header)
+        };
         let held = u64::try_from(self.counts.len()).unwrap_or(u64::MAX);
         let count = match self.counts.entry(global) {
             Entry::Occupied(count) => count.into_mut(),
@@ -766,13 +879,21 @@ impl<'m> LogicalState<'m> {
                         break;
                     }
                     if let Err(at) = count.starts.binary_search(start) {
-                        let held = self
-                            .counted_starts_held
-                            .checked_add(1)
-                            .filter(|held| u64::from(*held) <= self.view.counted_matches_at_most())
-                            .ok_or(past_the_header)?;
+                        self.counted_starts_held = one_more(self.counted_starts_held)?;
                         count.starts.insert(at, *start);
-                        self.counted_starts_held = held;
+                    }
+                }
+            }
+            CountedMatches::CompletionsAt { places, form, .. } => {
+                for place in places {
+                    if count.matches() >= ceiling {
+                        break;
+                    }
+                    let completed_at = count.completed_at.of_mut(*form);
+                    if let Err(at) = completed_at.binary_search(place) {
+                        self.counted_starts_held = one_more(self.counted_starts_held)?;
+                        completed_at.insert(at, *place);
+                        count.completions = count.completions.saturating_add(1);
                     }
                 }
             }
@@ -786,12 +907,20 @@ impl<'m> LogicalState<'m> {
         matches: &CountedMatches,
     ) -> Result<(), LogicalGroupMalformed> {
         let held = u64::try_from(self.program_counts.len()).unwrap_or(u64::MAX);
-        match self.program_counts.entry(global) {
-            Entry::Occupied(count) => count.into_mut().add(matches),
+        let count = match self.program_counts.entry(global) {
+            Entry::Occupied(count) => count.into_mut(),
             Entry::Vacant(_) if held >= self.view.program_trigger_subsignature_count() => {
                 return Err(LogicalGroupMalformed::StatePastItsHeader);
             }
-            Entry::Vacant(count) => count.insert(ProgramCount::default()).add(matches),
+            Entry::Vacant(count) => count.insert(ProgramCount::default()),
+        };
+        let held_before = count.place_bytes();
+        count.add(matches);
+        self.program_place_bytes_held = self
+            .program_place_bytes_held
+            .saturating_add(widened(count.place_bytes().saturating_sub(held_before)));
+        if self.program_place_bytes_held > self.view.program_trigger_place_bytes() {
+            return Err(LogicalGroupMalformed::StatePastItsHeader);
         }
         Ok(())
     }

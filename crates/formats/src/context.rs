@@ -18,7 +18,7 @@ use crate::executable_layout::ImportsWanted;
 use crate::held_bytes::{
     BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
-use crate::html::ScriptBounds;
+use crate::html::{ScriptBounds, SoughtInAText};
 use crate::limits::{Limit, Reached, Room};
 use crate::lines_read::{AlreadyRead, LinesRead, OpenedMessage};
 use crate::mail::MessagesOpened;
@@ -77,7 +77,7 @@ pub struct ModuleContext<'s> {
     content_being_scanned: ContentBeingScanned,
     its_member: ItsMember,
     type_magic: Option<TypeMagic<'s>>,
-    links_in_mail: LinksInMail,
+    texts_in_mail: TextsInMail,
     names_of_mail_parts: NamesOfMailParts,
     opened_as: OpenedAs,
     unpackers_switched_on: UnpackersSwitchedOn,
@@ -166,7 +166,7 @@ impl ContentSwitches {
         character_references: CharacterReferences::NamedAndNumeric,
         page_scripts: PageScripts::Normalised,
         lzw_streams: LzwStreams::Decoded,
-        normalised_text: NormalisedText::Matched,
+        normalised_text: NormalisedText::MatchedAsAnObjectOfItsOwn,
         texts_found_to_be_pages: TextsFoundToBePages::MatchedAsPagesAlone,
         partition_tables: PartitionTablesOpened {
             boot_records: true,
@@ -185,7 +185,8 @@ pub enum PageScripts {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NormalisedText {
-    Matched,
+    MatchedAsAnObjectOfItsOwn,
+    MatchedInItsText,
     LeftOut,
 }
 
@@ -380,9 +381,9 @@ pub enum HookPoints {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinksInMail {
-    Checked,
-    NotChecked,
+pub enum TextsInMail {
+    ReadAsPagesFor(SoughtInAText),
+    NotReadAsPages,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -470,7 +471,7 @@ impl<'s> ModuleContext<'s> {
             content_being_scanned: ContentBeingScanned::Required,
             its_member: ItsMember::OnlyHere,
             type_magic: None,
-            links_in_mail: LinksInMail::NotChecked,
+            texts_in_mail: TextsInMail::NotReadAsPages,
             names_of_mail_parts: NamesOfMailParts::Tested,
             opened_as: OpenedAs::TheKindItIsTypedAs,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
@@ -493,7 +494,7 @@ impl<'s> ModuleContext<'s> {
 
     pub const fn opens_it_as_its_beginning_shows(&mut self) {
         self.opened_as = OpenedAs::AKindItsBeginningShows;
-        self.links_in_mail = LinksInMail::NotChecked;
+        self.texts_in_mail = TextsInMail::NotReadAsPages;
     }
 
     #[must_use]
@@ -532,8 +533,8 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn checking_links(mut self, links_in_mail: LinksInMail) -> Self {
-        self.links_in_mail = links_in_mail;
+    pub const fn reading_texts_in_mail(mut self, texts_in_mail: TextsInMail) -> Self {
+        self.texts_in_mail = texts_in_mail;
         self
     }
 
@@ -554,8 +555,8 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn links_in_mail(&self) -> LinksInMail {
-        self.links_in_mail
+    pub const fn texts_in_mail(&self) -> TextsInMail {
+        self.texts_in_mail
     }
 
     #[must_use]
@@ -711,8 +712,11 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn noting_messages_opened_in(mut self, messages_opened: &'s MessagesOpened) -> Self {
-        self.messages_opened = Some(messages_opened);
+    pub const fn noting_messages_opened_in(
+        mut self,
+        messages_opened: Option<&'s MessagesOpened>,
+    ) -> Self {
+        self.messages_opened = messages_opened;
         self
     }
 
@@ -1246,7 +1250,9 @@ impl<'s> ModuleContext<'s> {
         match (self.content_being_scanned(), refused) {
             (
                 ContentBeingScanned::Extra,
-                ModuleError::Store(StoreError::Refused(Limit::ExtraSize)),
+                ModuleError::Store(StoreError::Refused(
+                    Limit::ExtraSize | Limit::SpillSpace | Limit::MostProducedBytesHeld,
+                )),
             ) => self.reading_beyond_the_reference.clone(),
             _ => None,
         }
