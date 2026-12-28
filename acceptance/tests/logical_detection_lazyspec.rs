@@ -51,6 +51,17 @@ Test.FewerThanTwo;Target:0;0&1<2;31323334;35363738
 Test.Block;Target:0;(0|1)>2,2;696a6b6c;6d6e6f70
 ";
 
+const BYTES_OR_NONE: &str = "\
+Test.Behind;Target:0;0;2d2d2d(41|)42434445
+Test.BehindTwice;Target:0;0=2;2d2d2d(41|)42434445
+Test.BeforeOnce;Target:0;0=1;2b2b(2b|)46474849
+Test.BeforeAbsent;Target:0;0=0&1;2b2b(2b|)46474849;5a5a5a5a
+Test.BehindInEitherCase;Target:0;0=1;4c4c(41|)::i
+Test.BeforeZerosInEitherCase;Target:0;0=1;4d4d(41|)000000(4e|)50::i
+Test.NoBytesAtAll;Target:0;0;515253(|)5455::i
+Test.NoBytesAtAllAbsent;Target:0;0=0&1;515253((|))5455;58585858
+";
+
 #[test]
 fn a_file_is_detected_under_a_logical_signatures_name_exactly_when_its_expression_holds() {
     const REQUIREMENT: &str =
@@ -110,6 +121,32 @@ fn a_file_is_detected_under_a_logical_signatures_name_exactly_when_its_expressio
         Vec::<String>::new(),
         "{REQUIREMENT}: two distinct subsignatures are asked for"
     );
+    let (directory, bytes_or_none) =
+        loose_databases("logical-bytes-or-none", &[("local.ldb", BYTES_OR_NONE)]);
+    for (contents, expected) in [
+        (&b"..---BCDE.."[..], &["Behind"][..]),
+        (b"..---ABCDE..---BCDE..", &["Behind", "BehindTwice"]),
+        (b"..++++FGHI..", &["BeforeOnce"]),
+        (b"..++FGHI..ZZZZ..", &["BeforeAbsent"]),
+        (b"..lL..", &["BehindInEitherCase"]),
+        (b"..mMa\0\0\0p..", &["BeforeZerosInEitherCase"]),
+        (b"..mM\0\0\0p..", &[]),
+        (b"..QRSTU..", &[]),
+        (b"..QRSTU..XXXX..", &["NoBytesAtAllAbsent"]),
+    ] {
+        let expected: BTreeSet<String> = expected
+            .iter()
+            .map(|name| format!("Test.{name}.UNOFFICIAL"))
+            .collect();
+        assert_eq!(
+            scanned(&directory, &bytes_or_none.image, &[], contents)
+                .into_iter()
+                .collect::<BTreeSet<String>>(),
+            expected,
+            "{REQUIREMENT}: {}",
+            contents.escape_ascii()
+        );
+    }
     let input = directory.join("input");
     write_file(&input, &file_with(&[b"ABCDEF", b"GHIJ"])).unwrap();
     assert_eq!(

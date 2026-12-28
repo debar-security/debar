@@ -36,6 +36,65 @@ fn file_with(length: usize, at: usize, body: &[u8]) -> Vec<u8> {
     contents
 }
 
+const BYTES_OR_NONE: &str = "\
+Test.BytesOrNone:0:*:717273(7475|)(|76|77)78(79(7a|)7b|7c)(7d7d|)
+Test.NoneAtAPlace:0:EOF-12:373839(2122|)2324
+Test.BytesBeforeThree:0:*:3132(33|)343536(37|)
+Test.BytesBeforeTheLastPair:0:*:2122(23|)2425??(26|)3f
+Test.BytesBehindZeros:0:*:3a3b(3c|)00003d(3e|)
+Test.BytesBeforeOthers:0:*:000000(3c|)5b5c5d
+";
+
+fn alternatives_may_hold_no_bytes(requirement: &str) {
+    let (directory, compiled) = loose_databases("pattern-bytes-or-none", BYTES_OR_NONE);
+    let scan = |contents: Vec<u8>| detected(&directory, &compiled.image, &contents);
+
+    for body in ["qrstuvxyz{}}", "qrsxy{", "qrsx|", "qrstuwx|}}", "qrsvxyz{"] {
+        assert_eq!(
+            scan(file_with(100, 20, body.as_bytes())),
+            ["Test.BytesOrNone.UNOFFICIAL"],
+            "{requirement}: {body}"
+        );
+    }
+    for body in ["qrstvx|", "qrsvwx|", "qrsxyz", "qrs|"] {
+        assert_eq!(
+            scan(file_with(100, 20, body.as_bytes())),
+            Vec::<String>::new(),
+            "{requirement}: {body}"
+        );
+    }
+    for (contents, name) in [
+        (&b"...123456..."[..], Some("BytesBeforeThree")),
+        (b"...1234567...", Some("BytesBeforeThree")),
+        (b"...12456...", None),
+        (b"...!\"#$%.&?...", Some("BytesBeforeTheLastPair")),
+        (b"...!\"#$%.?...", Some("BytesBeforeTheLastPair")),
+        (b"...!\"$%.&?...", None),
+        (b"...:;<\0\0=>...", Some("BytesBehindZeros")),
+        (b"...:;\0\0=...", Some("BytesBehindZeros")),
+        (b"...\0\0\0<[\\]...", Some("BytesBeforeOthers")),
+        (b"...\0\0\0[\\]...", None),
+    ] {
+        let expected: Vec<String> = name
+            .map(|name| format!("Test.{name}.UNOFFICIAL"))
+            .into_iter()
+            .collect();
+        assert_eq!(
+            scan(contents.to_vec()),
+            expected,
+            "{requirement}: {}",
+            contents.escape_ascii()
+        );
+    }
+    for (contents, found) in [
+        (&b"....789!\"#$....."[..], true),
+        (b"....789#$.......", true),
+        (b"....789#$.....", false),
+    ] {
+        assert_eq!(!scan(contents.to_vec()).is_empty(), found, "{requirement}");
+    }
+}
+
 const DATABASE: &str = "\
 Test.Anywhere:0:*:414243444546
 Test.At32:0:32:4a4b4c4d4e4f
@@ -101,6 +160,7 @@ fn a_file_holding_an_extended_signatures_body_where_its_offset_allows_is_detecte
         Vec::<String>::new(),
         "{REQUIREMENT}"
     );
+    alternatives_may_hold_no_bytes(REQUIREMENT);
     let input = directory.join("input");
     write_file(&input, &file_with(100, 57, b"ABCDEF")).unwrap();
     assert_eq!(
