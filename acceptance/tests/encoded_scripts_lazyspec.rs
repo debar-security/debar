@@ -316,6 +316,7 @@ fn characters_are_split_as_each_encoding_splits_them(
         ("code page 932", b"\x93\xfa\xb1\x83\x40".as_slice(), 3),
         ("code page 936", b"\xd6\xd0\x81\x40", 2),
         ("code page 1361", b"\xd0\x65\x8b\x69", 2),
+        ("code page 1361 alone", b"\xd4\xd4\xd0\x65", 3),
         ("UTF-8", "é日𝄞".as_bytes(), 4),
         ("GB 18030", b"\x81\x30\xd3\x30\xd6\xd0", 2),
         ("EUC-JP", b"\x8f\xb0\xa1\xc6\xfc\x8e\xb1", 3),

@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/formats/src/encoded_scripts/splitting_rule.rs"
+name = "MOST_BYTES_OF_A_CHARACTER"
+format = "RFC 3629 encodes a character in UTF-8 in one to four bytes, and GB 18030 encodes one in one, two or four; no other encoding split here takes more than three."
