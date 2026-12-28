@@ -192,6 +192,10 @@ fn bodies_the_format_rejects_fail_the_compile() {
             "4142!(43|)",
             MalformedBody::NegatedGenericAlternatives { at: 4 },
         ),
+        (
+            "4142!(|)43",
+            MalformedBody::NegatedGenericAlternatives { at: 4 },
+        ),
         ("414243()44", MalformedBody::Empty),
         (
             "4142434445[0-33]46",

@@ -58,6 +58,8 @@ Test.BeforeOnce;Target:0;0=1;2b2b(2b|)46474849
 Test.BeforeAbsent;Target:0;0=0&1;2b2b(2b|)46474849;5a5a5a5a
 Test.BehindInEitherCase;Target:0;0=1;4c4c(41|)::i
 Test.BeforeZerosInEitherCase;Target:0;0=1;4d4d(41|)000000(4e|)50::i
+Test.NoBytesAtAll;Target:0;0;515253(|)5455::i
+Test.NoBytesAtAllAbsent;Target:0;0=0&1;515253((|))5455;58585858
 ";
 
 #[test]
@@ -129,6 +131,8 @@ fn a_file_is_detected_under_a_logical_signatures_name_exactly_when_its_expressio
         (b"..lL..", &["BehindInEitherCase"]),
         (b"..mMa\0\0\0p..", &["BeforeZerosInEitherCase"]),
         (b"..mM\0\0\0p..", &[]),
+        (b"..QRSTU..", &[]),
+        (b"..QRSTU..XXXX..", &["NoBytesAtAllAbsent"]),
     ] {
         let expected: BTreeSet<String> = expected
             .iter()
