@@ -25,6 +25,7 @@ mod objects;
 mod objects_by_the_format;
 mod opening;
 mod page_text;
+mod parts_of_debar_alone;
 mod past_the_count;
 mod reading_by_the_format;
 mod script_walk;
@@ -38,6 +39,7 @@ mod token_walk;
 mod tokens;
 mod trailer;
 mod two_way_search;
+mod walk_without_programs;
 
 use debar_image::ObjectKind;
 

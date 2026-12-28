@@ -1,20 +1,18 @@
-use debar_image::FoundBy;
-use debar_platform::input::InputError;
-
-use crate::beyond_the_reference::contained_beyond_the_reference;
 use crate::charged_list::ChargedList;
 use crate::context::{LzwStreams, ModuleContext};
 use crate::limits::Limit;
-use crate::module::{ModuleError, Part, PartBytes, PartRole};
+use crate::module::{ModuleError, Part, PartBytes};
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::document_flags::DocumentFlags;
 use crate::pdf::extraction::{
     Extracted, ExtractedBefore, Extraction, PageText, PageTextBytes, Wanted, dumped,
-    page_text_bytes,
 };
 use crate::pdf::object_dictionary::read_objects;
 use crate::pdf::object_streams::FoundObjects;
 use crate::pdf::objects::{LeftAtTheCount, Mark, Marks, ObjectTable, find_objects};
+use crate::pdf::parts_of_debar_alone::{
+    ReadAlone, found_by_debar_alone, page_text_alone, read_alone,
+};
 
 pub struct PastTheCount<'o> {
     pub document: DocumentBytes<'o>,
@@ -40,12 +38,6 @@ enum Step {
     LookAgain { next: usize },
     ExtractPastTheCount { next: usize },
     Ended,
-}
-
-enum Read<T> {
-    Whole(T),
-    LeftOut,
-    WorkIsSpent,
 }
 
 impl<'o> PastTheCount<'o> {
@@ -192,8 +184,8 @@ impl<'o> ReadingPastTheCount<'o> {
         }
         let read = extraction.document.take_failure();
         Ok(match self.read(read.map_err(ModuleError::from), context)? {
-            Read::Whole(()) => wanted,
-            Read::LeftOut | Read::WorkIsSpent => None,
+            ReadAlone::Whole(()) => wanted,
+            ReadAlone::LeftOut | ReadAlone::WorkIsSpent => None,
         })
     }
 
@@ -218,7 +210,7 @@ impl<'o> ReadingPastTheCount<'o> {
                     work,
                 },
             );
-            if let Read::WorkIsSpent = self.read(found.map_err(ModuleError::from), context)? {
+            if let ReadAlone::WorkIsSpent = self.read(found.map_err(ModuleError::from), context)? {
                 return Ok(());
             }
         }
@@ -240,7 +232,7 @@ impl<'o> ReadingPastTheCount<'o> {
         extraction.table.goes_on_past_the_count();
         let found = self
             .find_the_objects_of_the_document(beyond.content_switches().lzw_streams, extraction);
-        if let Read::WorkIsSpent = self.read(found, context)? {
+        if let ReadAlone::WorkIsSpent = self.read(found, context)? {
             return Ok(());
         }
         if extraction.streams.one_left_at_the_count_had_no_room() {
@@ -282,7 +274,10 @@ impl<'o> ReadingPastTheCount<'o> {
         let Some(mut beyond) = context.beyond_the_reference() else {
             return Ok(None);
         };
-        let extracted = extraction.extract(index, wanted, &mut beyond);
+        let Some(decided) = extraction.decided_for(index) else {
+            return Ok(None);
+        };
+        let extracted = extraction.extract(decided, wanted, &mut beyond);
         let read_as_the_reference_does = extraction.read_by_the_reference.take();
         context.name_what_was_left_out_of(beyond);
         let extracted = extraction
@@ -290,7 +285,7 @@ impl<'o> ReadingPastTheCount<'o> {
             .take_failure()
             .map_err(ModuleError::from)
             .and(extracted);
-        let Read::Whole(extracted) = self.read(extracted, context)? else {
+        let ReadAlone::Whole(extracted) = self.read(extracted, context)? else {
             return Ok(None);
         };
         let was_handed_on_before = read_as_the_reference_does
@@ -329,18 +324,16 @@ impl<'o> ReadingPastTheCount<'o> {
             context.reached_beyond_the_reference(limit);
             return Ok(None);
         }
-        let Some(mut beyond) = context.beyond_the_reference() else {
+        let Some(bytes) = page_text_alone(page_text, context) else {
             return Ok(None);
         };
-        let bytes = page_text_bytes(page_text, &mut beyond);
-        context.name_what_was_left_out_of(beyond);
         Ok(match self.read(bytes, context)? {
-            Read::Whole(PageTextBytes::Kept(text)) => {
+            ReadAlone::Whole(PageTextBytes::Kept(text)) => {
                 Some(found_by_debar_alone(PartBytes::Kept(text)))
             }
-            Read::Whole(PageTextBytes::NotWanted | PageTextBytes::Refused)
-            | Read::LeftOut
-            | Read::WorkIsSpent => None,
+            ReadAlone::Whole(PageTextBytes::NotWanted | PageTextBytes::Refused)
+            | ReadAlone::LeftOut
+            | ReadAlone::WorkIsSpent => None,
         })
     }
 
@@ -348,23 +341,11 @@ impl<'o> ReadingPastTheCount<'o> {
         &mut self,
         read: Result<T, ModuleError>,
         context: &mut ModuleContext,
-    ) -> Result<Read<T>, ModuleError> {
-        let work_is_spent = matches!(read, Err(ModuleError::Input(InputError::WorkSpent)));
-        let read = contained_beyond_the_reference(FoundBy::DebarAlone, read, context)?;
-        if work_is_spent {
+    ) -> Result<ReadAlone<T>, ModuleError> {
+        let read = read_alone(read, context)?;
+        if let ReadAlone::WorkIsSpent = read {
             self.step = Step::Ended;
-            return Ok(Read::WorkIsSpent);
         }
-        Ok(read.map_or(Read::LeftOut, Read::Whole))
-    }
-}
-
-const fn found_by_debar_alone(bytes: PartBytes<'_>) -> Part<'_> {
-    Part {
-        bytes,
-        role: PartRole::Child {
-            kind: None,
-            found_by: FoundBy::DebarAlone,
-        },
+        Ok(read)
     }
 }

@@ -1047,6 +1047,10 @@ impl<'s> ModuleContext<'s> {
         self.record(Reached::DecliningTrust(limit));
     }
 
+    pub(crate) const fn has_refused_something(&self) -> bool {
+        !self.refusals.is_empty()
+    }
+
     pub(crate) fn has_recorded(&self, limit: Limit) -> bool {
         let is_damage_in_the_lines =
             limit == Limit::DamagedStructure && !self.damaged_in_the_lines_at.is_empty();

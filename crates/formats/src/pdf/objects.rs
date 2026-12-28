@@ -95,6 +95,10 @@ impl Marks {
         self.0 &= !mark.bit();
     }
 
+    pub fn differ_on(self, others: Self, marks: &[Mark]) -> bool {
+        Self(self.0 ^ others.0).any_of(marks)
+    }
+
     pub fn any_of(self, marks: &[Mark]) -> bool {
         marks.iter().any(|mark| self.has(*mark))
     }
@@ -294,6 +298,25 @@ impl ObjectTable {
             });
         }
         one_was_left_encoded
+    }
+
+    pub fn keeps_the_documents_own_objects(&mut self) {
+        while let Some(PdfObject {
+            home: Home::ObjectStream(_),
+            id,
+            ..
+        }) = self.objects.as_slice().last()
+        {
+            let id = *id;
+            self.objects.pop();
+            if let Ok(index) = u32::try_from(self.objects.len())
+                && self.by_id.remove(&(id, index))
+            {
+                let held = self.held_by_id.charged();
+                self.held_by_id
+                    .shrunk_to(held.saturating_sub(HELD_BY_AN_ENTRY_BY_ID));
+            }
+        }
     }
 
     pub fn read_afresh(&mut self) {

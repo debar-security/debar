@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use debar_matching::WorkMeter;
 use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
@@ -43,6 +44,24 @@ const DUMPED_FOR: [Mark; 9] = [
     Mark::LaunchAction,
 ];
 
+pub const DECIDE_EXTRACTION: [Mark; 15] = [
+    Mark::Stream,
+    Mark::EmbeddedFile,
+    Mark::AsciiHex,
+    Mark::Ascii85,
+    Mark::Flate,
+    Mark::Dct,
+    Mark::Crypt,
+    Mark::JavaScript,
+    Mark::OpenAction,
+    Mark::HasFilters,
+    Mark::Image,
+    Mark::ForcedExtraction,
+    Mark::LaunchAction,
+    Mark::Contents,
+    Mark::Uri,
+];
+
 pub enum PageText<'o> {
     NotWanted,
     Wanted(PullFactory<'o>),
@@ -74,6 +93,79 @@ pub enum PageTextWanted {
 pub struct ExtractedBefore {
     pub marks: Marks,
     pub among: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecipheredAs {
+    ItIsStored,
+    AStream,
+    AnEmbeddedFile,
+    AString,
+    WithoutTheKeyItNeeds,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BytesDecided {
+    Nothing,
+    OfItsStream {
+        length: u64,
+        deciphered_as: DecipheredAs,
+    },
+    OfItsScripts {
+        deciphered_as: DecipheredAs,
+    },
+    OfTheWholeObject,
+}
+
+struct StreamDecided {
+    bounds: StreamBounds,
+    dictionary_length: u64,
+    declared: u64,
+    length: u64,
+    deciphered_as: DecipheredAs,
+    deciphering: Deciphering,
+}
+
+enum Decided {
+    Nothing,
+    ItsStream(StreamDecided),
+    ItsScripts {
+        deciphered_as: DecipheredAs,
+        strings: ScriptStrings,
+    },
+    TheWholeObject,
+}
+
+pub struct ObjectDecided {
+    object: PdfObject,
+    index: usize,
+    decided: Decided,
+}
+
+impl ObjectDecided {
+    pub const fn bytes(&self) -> BytesDecided {
+        match self.decided {
+            Decided::Nothing | Decided::ItsStream(StreamDecided { length: 0, .. }) => {
+                BytesDecided::Nothing
+            }
+            Decided::ItsStream(StreamDecided {
+                length,
+                deciphered_as,
+                ..
+            }) => BytesDecided::OfItsStream {
+                length,
+                deciphered_as,
+            },
+            Decided::ItsScripts { deciphered_as, .. } => {
+                BytesDecided::OfItsScripts { deciphered_as }
+            }
+            Decided::TheWholeObject => BytesDecided::OfTheWholeObject,
+        }
+    }
+
+    pub const fn is_marked_for_page_text(&self) -> bool {
+        self.object.marks.has(Mark::Contents)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,21 +206,153 @@ pub struct Extraction<'d, 'o> {
 }
 
 impl<'o> Extraction<'_, 'o> {
+    pub fn decided_for(&self, index: usize) -> Option<ObjectDecided> {
+        let object = self.table.get(index)?.clone();
+        let decided = match ExtractedAs::with_marks(object.marks, &object) {
+            ExtractedAs::Nothing => Decided::Nothing,
+            ExtractedAs::AStream(bounds) => {
+                Decided::ItsStream(self.stream_decided(index, &object, bounds))
+            }
+            ExtractedAs::ItsScripts => {
+                let (deciphered_as, strings) = self.strings_decided(&object);
+                Decided::ItsScripts {
+                    deciphered_as,
+                    strings,
+                }
+            }
+            ExtractedAs::TheWholeObject => Decided::TheWholeObject,
+        };
+        Some(ObjectDecided {
+            object,
+            index,
+            decided,
+        })
+    }
+
     pub fn extract(
         &mut self,
-        index: usize,
+        decided: ObjectDecided,
         wanted: Wanted,
         context: &mut ModuleContext,
     ) -> Result<Extracted<'o>, ModuleError> {
-        let Some(object) = self.table.get(index).cloned() else {
-            return Ok(Extracted::Nothing);
-        };
-        match ExtractedAs::with_marks(object.marks, &object) {
-            ExtractedAs::Nothing => Ok(Extracted::Nothing),
-            ExtractedAs::AStream(stream) => self.stream(index, &object, stream, wanted, context),
-            ExtractedAs::ItsScripts => self.scripts(&object, context),
-            ExtractedAs::TheWholeObject => self.whole_object(&object, context),
+        let ObjectDecided {
+            object,
+            index,
+            decided,
+        } = decided;
+        match decided {
+            Decided::Nothing => Ok(Extracted::Nothing),
+            Decided::ItsStream(stream) => self.stream(index, &object, stream, wanted, context),
+            Decided::ItsScripts { strings, .. } => self.scripts(&object, &strings, context),
+            Decided::TheWholeObject => self.whole_object(&object, context),
         }
+    }
+
+    fn stream_decided(
+        &self,
+        index: usize,
+        object: &PdfObject,
+        bounds: StreamBounds,
+    ) -> StreamDecided {
+        let dictionary_length = bounds.start.saturating_sub(object.start);
+        let declared = declared_length(
+            self.document,
+            self.table,
+            index,
+            object.start,
+            dictionary_length,
+        );
+        let (deciphered_as, deciphering) = self.deciphering_decided(object, dictionary_length);
+        StreamDecided {
+            bounds,
+            dictionary_length,
+            declared,
+            length: self.stream_length(object, bounds, declared),
+            deciphered_as,
+            deciphering,
+        }
+    }
+
+    fn deciphering_decided(
+        &self,
+        object: &PdfObject,
+        dictionary_length: u64,
+    ) -> (DecipheredAs, Deciphering) {
+        let is_exempt = || {
+            object.marks.has(Mark::Crypt)
+                || self
+                    .document
+                    .find(
+                        CROSS_REFERENCE_STREAM_NAME,
+                        object.start,
+                        object.start.saturating_add(dictionary_length),
+                    )
+                    .is_some()
+        };
+        match self.key {
+            KeyInUse::Known(_) | KeyInUse::Missing if is_exempt() => {
+                (DecipheredAs::ItIsStored, Deciphering::Copied)
+            }
+            KeyInUse::NotUsed => (DecipheredAs::ItIsStored, Deciphering::Copied),
+            KeyInUse::Missing if object.filters.is_empty() => {
+                (DecipheredAs::ItIsStored, Deciphering::Refused)
+            }
+            KeyInUse::Missing => (DecipheredAs::WithoutTheKeyItNeeds, Deciphering::Refused),
+            KeyInUse::Known(decryption) => {
+                let is_a_file = object.marks.has(Mark::EmbeddedFile);
+                let deciphered_as = if is_a_file {
+                    DecipheredAs::AnEmbeddedFile
+                } else {
+                    DecipheredAs::AStream
+                };
+                (deciphered_as, decryption.of_a_stream(object.id, is_a_file))
+            }
+        }
+    }
+
+    fn strings_decided(&self, object: &PdfObject) -> (DecipheredAs, ScriptStrings) {
+        match self.key {
+            KeyInUse::NotUsed => (DecipheredAs::ItIsStored, ScriptStrings::AsStored),
+            KeyInUse::Known(decryption) => (
+                DecipheredAs::AString,
+                ScriptStrings::Decrypted(decryption.of_a_string(object.id)),
+            ),
+            KeyInUse::Missing => (
+                DecipheredAs::WithoutTheKeyItNeeds,
+                ScriptStrings::Decrypted(Deciphering::Refused),
+            ),
+        }
+    }
+
+    pub fn find_the_members_again(
+        &mut self,
+        index: usize,
+        stream: u32,
+        work: WorkMeter,
+    ) -> Result<(), InputError> {
+        let Some((start, bounds)) = self
+            .table
+            .get(index)
+            .and_then(|object| Some((object.start, object.stream?)))
+        else {
+            return Ok(());
+        };
+        let dictionary_length = bounds.start.saturating_sub(start);
+        let Some(layout) = object_stream_layout(self.document, start, dictionary_length) else {
+            return Ok(());
+        };
+        self.streams.find_the_members_again(
+            stream,
+            layout,
+            self.document.object(),
+            &mut FoundObjects {
+                holder: index,
+                table: self.table,
+                flags: self.flags,
+                document: self.document,
+                work,
+            },
+        )
     }
 
     pub fn wanted_again(&self, index: usize, before: ExtractedBefore) -> Option<Wanted> {
@@ -174,19 +398,20 @@ impl<'o> Extraction<'_, 'o> {
         &mut self,
         index: usize,
         object: &PdfObject,
-        stream: StreamBounds,
+        StreamDecided {
+            bounds: stream,
+            dictionary_length,
+            declared,
+            length,
+            deciphered_as,
+            deciphering,
+        }: StreamDecided,
         wanted: Wanted,
         context: &mut ModuleContext,
     ) -> Result<Extracted<'o>, ModuleError> {
-        let dictionary_length = stream.start.saturating_sub(object.start);
-        let declared = declared_length(
-            self.document,
-            self.table,
-            index,
-            object.start,
-            dictionary_length,
-        );
-        let length = self.length_telling_of_a_short_one(object, stream, declared);
+        if states_too_short_a_length(stream, declared) {
+            self.flags.set(DocumentFlag::LengthTooShort);
+        }
         if length == 0 {
             *self.read_by_the_reference = Some(ReadByTheReference::as_empty(stream.start));
             return Ok(Extracted::Nothing);
@@ -202,21 +427,17 @@ impl<'o> Extraction<'_, 'o> {
         } else {
             Keeping::APart
         };
-        let (window, measured) =
-            self.deciphered_and_measured(window, object, dictionary_length, &mut keeping, context)?;
+        let is_left_encoded = deciphered_as == DecipheredAs::WithoutTheKeyItNeeds;
+        let (window, measured) = match deciphering {
+            Deciphering::Refused => (window, refused_deciphering(is_left_encoded)),
+            Deciphering::Copied => self.measured(window, object, &mut keeping, context)?,
+            Deciphering::Deciphered(cipher) => {
+                let window = window.deciphered_with(cipher);
+                self.measured(window, object, &mut keeping, context)?
+            }
+        };
         let window = window.resuming_at(measured.retry_points);
-        if let Some(needed) = measured.verdict.needed_beyond_the_limit {
-            context.charge_noting_any_refusal(needed);
-        }
-        let filters_applied = object.filters_without_repeated_keys().len();
-        let damaged = measured
-            .verdict
-            .first_filter_damaged
-            .is_some_and(|damaged| damaged < filters_applied)
-            && !self.still_encrypted;
-        if damaged && !is_read_by_the_format_too(context) {
-            context.reached_silently(Limit::DamagedStructure);
-        }
+        let damaged = self.named_damage(object, &measured.verdict, context);
         *self.read_by_the_reference =
             Some(ReadByTheReference::of(&window, &measured.verdict, damaged));
         let layout = layout.filter(|_| {
@@ -370,54 +591,42 @@ impl<'o> Extraction<'_, 'o> {
         Ok(Some(part))
     }
 
-    fn deciphered_and_measured(
+    fn named_damage(
+        &self,
+        object: &PdfObject,
+        verdict: &ChainVerdict,
+        context: &mut ModuleContext,
+    ) -> bool {
+        if let Some(needed) = verdict.needed_beyond_the_limit {
+            context.charge_noting_any_refusal(needed);
+        }
+        let filters_applied = object.filters_without_repeated_keys().len();
+        let damaged = verdict
+            .first_filter_damaged
+            .is_some_and(|damaged| damaged < filters_applied)
+            && !self.still_encrypted;
+        if damaged && !is_read_by_the_format_too(context) {
+            context.reached_silently(Limit::DamagedStructure);
+        }
+        damaged
+    }
+
+    fn measured(
         &mut self,
         window: StreamWindow<'o>,
         object: &PdfObject,
-        dictionary_length: u64,
         keeping: &mut Keeping,
         context: &ModuleContext,
     ) -> Result<(StreamWindow<'o>, Measured), ModuleError> {
-        let filters = object.filters.in_order();
-        let window = match stream_deciphering(self.key, self.document, object, dictionary_length) {
-            Deciphering::Copied => window,
-            Deciphering::Deciphered(cipher) => window.deciphered_with(cipher),
-            Deciphering::Refused => {
-                let left_encoded = self.key == KeyInUse::Missing && !filters.is_empty();
-                return Ok((window, refused_deciphering(left_encoded)));
-            }
-        };
-        let measured = measure(&window, &filters, keeping, context)?;
+        let measured = measure(&window, &object.filters.in_order(), keeping, context)?;
         self.flags
             .set_every_one_of(damage_told_of(object.marks, &measured.verdict));
         Ok((window, measured))
     }
 
-    fn script_strings(&self, object: &PdfObject) -> ScriptStrings {
-        match self.key {
-            KeyInUse::NotUsed => ScriptStrings::AsStored,
-            KeyInUse::Known(decryption) => {
-                ScriptStrings::Decrypted(decryption.of_a_string(object.id))
-            }
-            KeyInUse::Missing => ScriptStrings::Decrypted(Deciphering::Refused),
-        }
-    }
-
     fn may_want_page_text(&self, object: &PdfObject) -> bool {
         self.page_text_wanted == PageTextWanted::WhereMarkedOnceProgramsRan
             || object.marks.has(Mark::Contents)
-    }
-
-    fn length_telling_of_a_short_one(
-        &mut self,
-        object: &PdfObject,
-        stream: StreamBounds,
-        declared: u64,
-    ) -> u64 {
-        if states_too_short_a_length(stream, declared) {
-            self.flags.set(DocumentFlag::LengthTooShort);
-        }
-        self.stream_length(object, stream, declared)
     }
 
     fn stream_length(&self, object: &PdfObject, stream: StreamBounds, declared: u64) -> u64 {
@@ -450,17 +659,17 @@ impl<'o> Extraction<'_, 'o> {
     fn scripts(
         &mut self,
         object: &PdfObject,
+        strings: &ScriptStrings,
         context: &mut ModuleContext,
     ) -> Result<Extracted<'o>, ModuleError> {
         let mut production = context.produce()?;
         let most_written = context.most_written_before_admission();
         let work = context.work();
-        let strings = self.script_strings(object);
         let mut scripts = ScriptsWriter {
             admitted: &mut |so_far: u64| context.admit(so_far).is_ok(),
             production: production.as_mut(),
             most_written,
-            strings: &strings,
+            strings,
             work: &work,
         };
         let length = match object.home {
@@ -627,32 +836,6 @@ fn kept_from_a_reading_again(
         )));
     }
     Ok(admitted(part, length, context))
-}
-
-pub fn stream_deciphering(
-    key: KeyInUse<'_>,
-    document: &DocumentBytes<'_>,
-    object: &PdfObject,
-    dictionary_length: u64,
-) -> Deciphering {
-    let decryption = match key {
-        KeyInUse::NotUsed => return Deciphering::Copied,
-        KeyInUse::Known(decryption) => Some(decryption),
-        KeyInUse::Missing => None,
-    };
-    let names_a_cross_reference_stream = document
-        .find(
-            CROSS_REFERENCE_STREAM_NAME,
-            object.start,
-            object.start.saturating_add(dictionary_length),
-        )
-        .is_some();
-    if object.marks.has(Mark::Crypt) || names_a_cross_reference_stream {
-        return Deciphering::Copied;
-    }
-    decryption.map_or(Deciphering::Refused, |decryption| {
-        decryption.of_a_stream(object.id, object.marks.has(Mark::EmbeddedFile))
-    })
 }
 
 fn pulled_into_the_store(

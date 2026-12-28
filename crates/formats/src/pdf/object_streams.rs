@@ -169,6 +169,16 @@ impl<'o> ObjectStreams<'o> {
             self.refused_for_memory = true;
             return;
         };
+        self.find_objects_of(stream, text, layout, found);
+    }
+
+    fn find_objects_of<T: Searchable + ?Sized>(
+        &mut self,
+        stream: u32,
+        text: &T,
+        layout: ObjectStreamLayout,
+        found: &mut FoundObjects<'_, '_>,
+    ) {
         let left = objects_found_in(text, layout, stream, PlaceInAStream::default(), found);
         if let Some(from) = left {
             let left = StreamLeftAtTheCount {
@@ -234,27 +244,61 @@ impl<'o> ObjectStreams<'o> {
             from,
             holder: _,
         } = left;
-        let (text, decoded) = match numbered(&self.streams, stream) {
-            None => return Ok(()),
-            Some(StreamText::InTheDocument { offset, length }) => {
-                let Some(window) = document.window(*offset, *length) else {
-                    return Ok(());
-                };
-                (window, None)
+        let Some(text) = self.text_read_again(stream, document, &found.work) else {
+            return Ok(());
+        };
+        let _left_only_where_memory_is_refused =
+            objects_found_in(&text.bytes, layout, stream, from, found);
+        text.let_go()
+    }
+
+    pub fn find_the_members_again(
+        &mut self,
+        stream: u32,
+        layout: ObjectStreamLayout,
+        document: &Object<'o>,
+        found: &mut FoundObjects<'_, '_>,
+    ) -> Result<(), InputError> {
+        let Some(text) = self.text_read_again(stream, document, &found.work) else {
+            return Ok(());
+        };
+        self.find_objects_of(stream, &text.bytes, layout, found);
+        text.let_go()
+    }
+
+    pub fn are_walked_again(&mut self) {
+        self.left_at_the_count.clear();
+        self.next_left_at_the_count = 0;
+        self.one_left_at_the_count_had_no_room = false;
+    }
+
+    pub fn latest(&self) -> Option<u32> {
+        u32::try_from(self.streams.len().checked_sub(1)?).ok()
+    }
+
+    fn text_read_again(
+        &self,
+        stream: u32,
+        document: &Object<'o>,
+        work: &WorkMeter,
+    ) -> Option<TextReadAgain<'o>> {
+        let (text, decoded) = match numbered(&self.streams, stream)? {
+            StreamText::InTheDocument { offset, length } => {
+                (document.window(*offset, *length)?, None)
             }
-            Some(StreamText::Kept(kept)) => (Object::kept(kept.unit(), found.work.clone()), None),
-            Some(StreamText::DecodedAgain(decoded)) => {
+            StreamText::Kept(kept) => (Object::kept(kept.unit(), work.clone()), None),
+            StreamText::DecodedAgain(decoded) => {
                 let read_again: Rc<dyn ObjectBytes + 'o> = Rc::<DecodedAgain<'o>>::clone(decoded);
-                (Object::kept(read_again, found.work.clone()), Some(decoded))
+                (
+                    Object::kept(read_again, work.clone()),
+                    Some(Rc::clone(decoded)),
+                )
             }
         };
-        let text = DocumentBytes::new(text);
-        let _left_only_where_memory_is_refused =
-            objects_found_in(&text, layout, stream, from, found);
-        if let Some(decoded) = decoded {
-            decoded.release_reading();
-        }
-        text.take_failure()
+        Some(TextReadAgain {
+            bytes: DocumentBytes::new(text),
+            decoded,
+        })
     }
 
     pub fn add_in_the_document(
@@ -354,6 +398,20 @@ impl<'o> ObjectStreams<'o> {
                     .map(MemberText::DecodedAgain)
             }
         }
+    }
+}
+
+struct TextReadAgain<'o> {
+    bytes: DocumentBytes<'o>,
+    decoded: Option<Rc<DecodedAgain<'o>>>,
+}
+
+impl TextReadAgain<'_> {
+    fn let_go(self) -> Result<(), InputError> {
+        if let Some(decoded) = self.decoded {
+            decoded.release_reading();
+        }
+        self.bytes.take_failure()
     }
 }
 

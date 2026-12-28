@@ -3,11 +3,13 @@ use std::cell::{Cell, RefCell};
 use crate::document_at_a_hook_point::{DocumentAtAHookPoint, DocumentObject, NoSuchObject};
 use crate::held_bytes::BoundedMemory;
 use crate::pdf::document_flags::DocumentFlags;
+use crate::pdf::extraction::DECIDE_EXTRACTION;
 use crate::pdf::objects::{Marks, ObjectTable, PdfObject};
 
 pub struct DocumentSeenByPrograms {
     table: RefCell<ObjectTable>,
     flags: Cell<DocumentFlags>,
+    a_mark_that_decides_extraction_was_changed: Cell<bool>,
     header_at: u32,
     length_from_its_header: u32,
 }
@@ -21,6 +23,7 @@ impl DocumentSeenByPrograms {
         Self {
             table: RefCell::new(ObjectTable::within(memory)),
             flags: Cell::new(DocumentFlags::NONE),
+            a_mark_that_decides_extraction_was_changed: Cell::new(false),
             header_at: low_word_of(header_at),
             length_from_its_header: low_word_of(length_from_its_header),
         }
@@ -32,6 +35,10 @@ impl DocumentSeenByPrograms {
 
     pub fn show_flags(&self, flags: DocumentFlags) {
         self.flags.set(flags);
+    }
+
+    pub const fn a_mark_that_decides_extraction_was_changed(&self) -> bool {
+        self.a_mark_that_decides_extraction_was_changed.get()
     }
 
     pub const fn flags_left(&self) -> DocumentFlags {
@@ -58,7 +65,11 @@ impl DocumentAtAHookPoint for DocumentSeenByPrograms {
         let index = usize::try_from(index).map_err(|_| NoSuchObject)?;
         let mut table = self.table.borrow_mut();
         let object = table.get_mut(index).ok_or(NoSuchObject)?;
-        object.marks = Marks::from(flags);
+        let marks = Marks::from(flags);
+        if marks.differ_on(object.marks, &DECIDE_EXTRACTION) {
+            self.a_mark_that_decides_extraction_was_changed.set(true);
+        }
+        object.marks = marks;
         Ok(())
     }
 

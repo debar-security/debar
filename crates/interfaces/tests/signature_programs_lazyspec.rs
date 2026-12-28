@@ -30,7 +30,8 @@ use debar::for_the_debar_program::run_measuring_tool;
 use debar::{EffectiveSettings, FileResult, GivenSettings, Provenance, json_line, text_line};
 use debar_formats::{
     ContentCollected, DocumentHookPoint, DocumentPhase, ProgramBounds, ProgramBuffersInMemory,
-    ProgramHost, RunEnd, ScanTimeCharge, TriggerFacts, WhereAProgramRuns, run_program_charged,
+    ProgramHost, RunEnd, ScanTimeCharge, TriggerFacts, WhereAProgramRuns,
+    run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, ByteSet, Category, Comparison, ContentKinds,
@@ -6614,6 +6615,79 @@ fn what_a_program_of_a_pdf_changes_there_decides_what_is_extracted_and_told() {
     );
 
     the_flags_as_programs_left_them_are_told(requirement, &scanned);
+    no_change_of_a_mark_loses_a_detection(requirement);
+}
+
+fn no_change_of_a_mark_loses_a_detection(requirement: &str) {
+    let script = [
+        b"<< /S /JavaScript /JS (".as_slice(),
+        FIRST_OF_THE_STREAMS,
+        b") >>",
+    ]
+    .concat();
+    let page = pdf_of_objects(
+        &[
+            &encoded_stream(SECOND_OF_THE_STREAMS),
+            b"<< /Type /Page /Contents 1 0 R >>",
+        ],
+        "/Root 2 0 R",
+    );
+    let inside = [b"5 0 ".as_slice(), &script].concat();
+    let inside = format!(
+        "<< /Type /ObjStm /N 1 /First 4 /Length {} >>\nstream\n{}\nendstream",
+        inside.len(),
+        String::from_utf8(inside).unwrap()
+    );
+    for (what, file, name) in [
+        (
+            "a script",
+            pdf_of_objects(&[&script], "/Root 1 0 R"),
+            FIRST_STREAM_NAME,
+        ),
+        (
+            "a script in an object stream",
+            pdf_of_objects(&[inside.as_bytes()], "/Root 1 0 R"),
+            FIRST_STREAM_NAME,
+        ),
+        (
+            "a stream",
+            pdf_of_objects(&[&encoded_stream(FIRST_OF_THE_STREAMS)], "/Root 1 0 R"),
+            FIRST_STREAM_NAME,
+        ),
+        ("the text of a page", page, PAGE_TEXT_NAME),
+    ] {
+        for word in (0..32)
+            .map(|bit| 1u64 << bit)
+            .chain([0, u64::from(u32::MAX)])
+        {
+            let marking = [Given::Number(0), Given::Number(word)];
+            let marking = [(
+                HostCall::OnTheDocument(DocumentCall::SetObjectFlags),
+                marking.as_slice(),
+            )];
+            let program = [calling_at(ONCE_ITS_OBJECTS_ARE_FOUND, &marking)];
+            let image = image_running_in_a_pdf(&program);
+            let image = Image::open(&image).unwrap();
+            let scanned = Scanned::under(&image, &file, &every_match());
+            assert!(
+                names_reported(&scanned)
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(name)),
+                "{requirement}: {what} whose marks are {word:#x}: {}",
+                scanned.native_line()
+            );
+            let mut without_extra_content = every_match();
+            without_extra_content.limits.extra_content.most_files = 0;
+            let scanned = Scanned::under(&image, &file, &without_extra_content);
+            assert_ne!(
+                scanned.verdict,
+                Verdict::NothingFound,
+                "{requirement}: {what} whose marks are {word:#x}, with no room for extra content: {}",
+                scanned.native_line()
+            );
+        }
+    }
 }
 
 fn the_flags_as_programs_left_them_are_told(

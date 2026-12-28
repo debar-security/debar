@@ -19,24 +19,26 @@ use crate::document_at_a_hook_point::DocumentPhase::{
 use crate::document_at_a_hook_point::{DocumentAtAHookPoint, DocumentPhase};
 use crate::facts::Fact;
 use crate::held_bytes::ProducedBytesHeld;
+use crate::limits::Reached;
 use crate::module::{ModuleOutput, PartBytes, PartSource};
 use crate::object::Object;
 use crate::pdf::document_flags::DocumentFlags;
 use crate::pdf::objects::Marks;
 
-const COMPARED: ScannedFor = ScannedFor::AComparisonReport(UnprovedExtraContent::LeftOut);
+pub(super) const COMPARED: ScannedFor =
+    ScannedFor::AComparisonReport(UnprovedExtraContent::LeftOut);
 const ROOM: u64 = 16 * 1024 * 1024;
 const OBJECTS_OF_THE_COUNT: usize = 64 * 1024;
-const FORCED: u32 = 1 << 20;
-const STREAM: u32 = 1;
-const URI: u32 = 1 << 25;
-const CONTENTS: u32 = 1 << 24;
+pub(super) const FORCED: u32 = 1 << 20;
+pub(super) const STREAM: u32 = 1;
+pub(super) const URI: u32 = 1 << 25;
+pub(super) const CONTENTS: u32 = 1 << 24;
 const UNKNOWN_FLAG: u32 = 1 << 30;
-const ENCRYPTED: u32 = 1 << 17;
-const DECRYPTABLE: u32 = 1 << 19;
+pub(super) const ENCRYPTED: u32 = 1 << 17;
+pub(super) const DECRYPTABLE: u32 = 1 << 19;
 const ESCAPED: u32 = 1 << 11;
 
-type Words = (u32, Vec<u32>);
+pub(super) type Words = (u32, Vec<u32>);
 
 #[derive(Debug, PartialEq, Eq)]
 struct Seen {
@@ -45,10 +47,11 @@ struct Seen {
     ended: Words,
 }
 
-struct Read {
-    points: Vec<(DocumentPhase, Words)>,
-    parts: Vec<Vec<u8>>,
-    facts: Vec<Fact>,
+pub(super) struct Read {
+    pub(super) points: Vec<(DocumentPhase, Words)>,
+    pub(super) parts: Vec<Vec<u8>>,
+    pub(super) facts: Vec<Fact>,
+    pub(super) named: Vec<Reached>,
 }
 
 struct ExtraWork(WorkMeter);
@@ -59,10 +62,10 @@ impl WorkBeyondTheReference for ExtraWork {
     }
 }
 
-type AtAPoint<'c> = &'c mut dyn FnMut(DocumentPhase, &dyn DocumentAtAHookPoint) -> Told;
+pub(super) type AtAPoint<'c> = &'c mut dyn FnMut(DocumentPhase, &dyn DocumentAtAHookPoint) -> Told;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Told {
+pub(super) enum Told {
     GoOn,
     Stop,
 }
@@ -94,7 +97,7 @@ fn read(document: &[u8], given: HookPoints, at_a_point: AtAPoint<'_>) -> Read {
     read_for(COMPARED, document, given, at_a_point)
 }
 
-fn read_for(
+pub(super) fn read_for(
     scanned_for: ScannedFor,
     document: &[u8],
     given: HookPoints,
@@ -108,6 +111,7 @@ fn read_for(
         points: Vec::new(),
         parts: Vec::new(),
         facts: Vec::new(),
+        named: Vec::new(),
     };
     let mut last_part = None;
     loop {
@@ -117,7 +121,9 @@ fn read_for(
             .keeping_bytes_beyond_the_reference_in(&StoreInMemory)
             .metering_work_beyond_the_reference_by(&extra_work)
             .scanned_for(scanned_for);
-        let Some(output) = parts.next(&mut context).unwrap() else {
+        let output = parts.next(&mut context).unwrap();
+        read.named.extend(context.into_refusals());
+        let Some(output) = output else {
             return read;
         };
         last_part = None;
@@ -189,12 +195,12 @@ fn seen(document: &[u8]) -> Seen {
     seen_after(document, |_| {})
 }
 
-struct Written {
-    before: Vec<u8>,
-    header: &'static [u8],
-    trailer: &'static [u8],
-    start_of_the_table: Option<&'static [u8]>,
-    end_mark: &'static [u8],
+pub(super) struct Written {
+    pub(super) before: Vec<u8>,
+    pub(super) header: &'static [u8],
+    pub(super) trailer: &'static [u8],
+    pub(super) start_of_the_table: Option<&'static [u8]>,
+    pub(super) end_mark: &'static [u8],
 }
 
 impl Default for Written {
@@ -210,7 +216,7 @@ impl Default for Written {
 }
 
 impl Written {
-    fn with(&self, objects: &[&[u8]]) -> Vec<u8> {
+    pub(super) fn with(&self, objects: &[&[u8]]) -> Vec<u8> {
         let mut document = self.header.to_vec();
         for (number, object) in (1..).zip(objects) {
             document.extend(format!("{number} 0 obj\n").bytes());
@@ -231,11 +237,11 @@ impl Written {
     }
 }
 
-fn pdf(objects: &[&[u8]]) -> Vec<u8> {
+pub(super) fn pdf(objects: &[&[u8]]) -> Vec<u8> {
     Written::default().with(objects)
 }
 
-fn stream(dictionary: &str, data: &[u8]) -> Vec<u8> {
+pub(super) fn stream(dictionary: &str, data: &[u8]) -> Vec<u8> {
     stream_of_length(dictionary, data, data.len())
 }
 
@@ -248,7 +254,7 @@ fn stream_of_length(dictionary: &str, data: &[u8], length: usize) -> Vec<u8> {
     .concat()
 }
 
-fn flate(data: &[u8]) -> Vec<u8> {
+pub(super) fn flate(data: &[u8]) -> Vec<u8> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(data).unwrap();
     encoder.finish().unwrap()
