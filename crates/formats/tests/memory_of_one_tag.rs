@@ -339,3 +339,131 @@ fn a_tag_is_written_again_whole_or_the_limit_is_named_at_every_small_amount_of_m
         }
     }
 }
+
+struct ArgumentRead {
+    source: String,
+    name: usize,
+    value: usize,
+}
+
+impl ArgumentRead {
+    fn of(source: impl Into<String>, name: usize, value: usize) -> Self {
+        Self {
+            source: source.into(),
+            name,
+            value,
+        }
+    }
+
+    fn bytes_that_always_sufficed(&self) -> u64 {
+        const FOR_AN_ARGUMENT: usize = 112;
+        const FOR_EACH_TEXT_OF_IT: usize = 16;
+        let texts = [self.name, self.value];
+        let held = texts
+            .into_iter()
+            .filter(|length| *length > 0)
+            .map(|length| length + FOR_EACH_TEXT_OF_IT)
+            .sum::<usize>();
+        u64::try_from(FOR_AN_ARGUMENT + held).unwrap()
+    }
+}
+
+fn arguments_of_every_form() -> Vec<ArgumentRead> {
+    let long = |length: usize| format!("a=\"{}\" ", "V".repeat(length));
+    vec![
+        ArgumentRead::of("b ", 1, 0),
+        ArgumentRead::of("defer=1 ", 5, 1),
+        ArgumentRead::of("a='B c' ", 1, 3),
+        ArgumentRead::of("a='' ", 1, 0),
+        ArgumentRead::of("a=\"&lt;x&#65;&amp;\" ", 1, 4),
+        ArgumentRead::of(long(40), 1, 40),
+        ArgumentRead::of(long(300), 1, 300),
+        ArgumentRead::of(long(1000), 1, 1000),
+        ArgumentRead::of(long(100_000), 1, 1022),
+        ArgumentRead::of(format!("{} ", "n".repeat(700)), 700, 0),
+    ]
+}
+
+fn generated_tags() -> Vec<Vec<ArgumentRead>> {
+    const MOST_BYTES_OF_ROOM: u64 = 120 * 1024;
+    const COUNTS: [usize; 11] = [1, 2, 3, 4, 6, 10, 17, 33, 50, 100, 700];
+    let forms = arguments_of_every_form().len();
+    let mut chosen: Vec<Vec<usize>> = COUNTS
+        .into_iter()
+        .flat_map(|count| (0..forms).map(move |form| vec![form; count]))
+        .collect();
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut number = |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state >> 33).unwrap() % below
+    };
+    for _ in 0..60 {
+        let count = COUNTS[number(COUNTS.len())];
+        let kinds = [number(forms), number(forms), number(forms)];
+        chosen.push((0..count).map(|_| kinds[number(kinds.len())]).collect());
+    }
+    chosen
+        .into_iter()
+        .map(|tag| {
+            tag.into_iter()
+                .map(|form| arguments_of_every_form().swap_remove(form))
+                .collect::<Vec<_>>()
+        })
+        .filter(|tag| room_that_always_sufficed(tag) <= MOST_BYTES_OF_ROOM)
+        .collect()
+}
+
+fn room_that_always_sufficed(tag: &[ArgumentRead]) -> u64 {
+    tag.iter()
+        .chain([&ArgumentRead::of(
+            ENCODED,
+            "language".len(),
+            "jscript.encode".len(),
+        )])
+        .map(ArgumentRead::bytes_that_always_sufficed)
+        .sum()
+}
+
+#[test]
+fn a_tag_is_whole_in_every_room_that_held_its_arguments_each_by_itself() {
+    const ROOMS_TRIED_BELOW: u64 = 24;
+    let _alone = MEASURED_ALONE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let tags = generated_tags();
+    assert!(tags.len() > 100, "{}", tags.len());
+    let mut cut_below = 0;
+    for (number, tag) in tags.iter().enumerate() {
+        let arguments: String = tag
+            .iter()
+            .map(|argument| argument.source.as_str())
+            .collect();
+        let page = if number % 2 == 0 {
+            format!("<html><script {ENCODED}{arguments}{CLOSED}")
+        } else {
+            format!("<html><script {arguments}{ENCODED}{CLOSED}")
+        };
+        let whole = first_view_within(page.as_bytes(), None);
+        assert!(!whole.names_the_limit, "tag {number}");
+        let sufficed = room_that_always_sufficed(tag);
+        let across = usize::try_from(sufficed / ROOMS_TRIED_BELOW + 1).unwrap();
+        let rooms = (0..sufficed * 2)
+            .step_by(across)
+            .chain([sufficed - 1, sufficed, sufficed + 1]);
+        for room in rooms {
+            let view = first_view_within(page.as_bytes(), Some(room));
+            let is_whole = view.bytes == whole.bytes;
+            assert!(view.most_charged_to_the_reading <= room, "tag {number}");
+            assert_ne!(is_whole, view.names_the_limit, "tag {number} in {room}");
+            assert!(
+                is_whole || room < sufficed,
+                "tag {number} of {} arguments is cut in {room} bytes, where {sufficed} sufficed",
+                tag.len()
+            );
+            cut_below += u32::from(!is_whole);
+        }
+    }
+    assert!(cut_below > 1000, "{cut_below}");
+}

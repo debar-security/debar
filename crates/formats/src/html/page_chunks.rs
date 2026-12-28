@@ -455,9 +455,6 @@ impl<'o> PageInChunks<'o> {
     }
 
     fn go_on_in_the_chunk_from(&mut self, place: PlaceInTheText) {
-        if let ScriptResumedIn::Ended(LeftByAScript::Written(_)) = self.script_it_resumed_in {
-            self.script_it_resumed_in = ScriptResumedIn::None;
-        }
         self.normaliser.write_more_of_the_rewritten_tag();
         if self.normaliser.a_script_tag_is_being_rewritten() {
             self.waiting_in_the_chunk = Some(place);

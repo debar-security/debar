@@ -959,6 +959,48 @@ mod tests {
         assert_eq!(shared.held(), 0);
     }
 
+    fn encoded_script_tag(arguments: usize, letters_at_its_end: usize) -> String {
+        const ARGUMENT: &str = "defer=\"deferred\" ";
+        format!(
+            "<script language=jscript.encode {}{}>",
+            ARGUMENT.repeat(arguments),
+            "b ".repeat(letters_at_its_end)
+        )
+    }
+
+    #[test]
+    fn a_page_is_made_again_from_places_noted_behind_tags_written_again_in_part() {
+        const ARGUMENTS_WRITTEN_IN_TWO_PARTS: usize = 4_100;
+        let page = (0..12).fold(String::from("<html>"), |page, tag| {
+            page + &encoded_script_tag(ARGUMENTS_WRITTEN_IN_TWO_PARTS, tag)
+                + &format!("x{tag}=1;</script>")
+                + &format!("words behind tag {tag} ").repeat(300)
+        });
+        assert_made_again_as_in_one_pass("tags written again in part", page.as_bytes());
+    }
+
+    #[test]
+    fn a_tag_written_again_in_part_costs_the_same_wherever_it_ends_in_what_is_read_at_once() {
+        const ARGUMENTS_WRITTEN_IN_TWO_PARTS: usize = 4_700;
+        const LETTERS_MORE: usize = 256;
+        const MOST_APART: u64 = 1_200;
+        let work_with = |letters: usize| {
+            let page =
+                encoded_script_tag(ARGUMENTS_WRITTEN_IN_TWO_PARTS, letters) + "x</script>after";
+            let work = WorkMeter::unlimited();
+            let page = Object::held(page.into_bytes(), work.clone());
+            let _ = one_pass_over(&page, &reading());
+            work.spent()
+        };
+        let costs: Vec<u64> = (0..40)
+            .map(|times| work_with(times * LETTERS_MORE))
+            .collect();
+        let of_the_letters: Vec<u64> = costs.windows(2).map(|costs| costs[1] - costs[0]).collect();
+        let least = of_the_letters.iter().min().unwrap();
+        let most = of_the_letters.iter().max().unwrap();
+        assert!(most - least <= MOST_APART, "{of_the_letters:?}");
+    }
+
     #[test]
     fn places_are_charged_for_the_arguments_a_script_tag_holds_open() {
         let charged = |arguments: &str| {
