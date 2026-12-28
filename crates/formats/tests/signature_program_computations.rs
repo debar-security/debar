@@ -846,7 +846,11 @@ fn units_of(globals: &[u8], before: &[Asked], call: Asked) -> u64 {
         run.work
     };
     let arguments = u64::try_from(call.given.len()).unwrap();
-    work(&[before, &[call]].concat()) - work(before) - THE_CALL_ITSELF - arguments
+    work(&[before, &[call]].concat())
+        .checked_sub(work(before))
+        .and_then(|units| units.checked_sub(THE_CALL_ITSELF))
+        .and_then(|units| units.checked_sub(arguments))
+        .unwrap()
 }
 
 fn over_bytes(computation: Computation, bytes: Given, length: usize) -> Asked {
