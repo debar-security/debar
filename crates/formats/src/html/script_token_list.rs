@@ -7,7 +7,7 @@ use debar_matching::PageStep;
 use crate::html::growing::pushed;
 use crate::html::script_memory::{held_by, widened};
 use crate::html::script_token_search::{BlockHolds, TokenSearch};
-use crate::html::script_tokeniser::{KEYWORDS, Keyword, OPERATORS, Operator};
+use crate::html::script_tokeniser::{KEYWORDS_FROM_THE_SHORTEST, Keyword, OPERATORS, Operator};
 use crate::html::script_tokens::{NameId, ScopeId, TextRef, Token};
 use crate::html::view_work::ViewWork;
 
@@ -29,7 +29,7 @@ const STRING: u8 = 0xe7;
 const INTEGER: u8 = 0xe8;
 const FLOAT: u8 = 0xe9;
 
-const _: () = assert!(OPERATORS.len() == 39 && KEYWORDS.len() == 57);
+const _: () = assert!(OPERATORS.len() == 39 && KEYWORDS_FROM_THE_SHORTEST.len() == 57);
 
 const CONTINUED: u8 = 0x80;
 const SEVEN_BITS: u64 = 0x7f;

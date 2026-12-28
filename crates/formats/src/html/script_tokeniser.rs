@@ -3,64 +3,64 @@ use std::ops::Range;
 use crate::html::script_escapes::{BYTES_OF_A_UNICODE_ESCAPE, decode_string_part};
 use crate::html::script_numbers::{float_value, integer_value};
 
-pub const KEYWORDS: [&[u8]; 57] = [
-    b"break",
-    b"case",
-    b"catch",
-    b"continue",
-    b"default",
-    b"delete",
+pub const KEYWORDS_FROM_THE_SHORTEST: [&[u8]; 57] = [
     b"do",
-    b"else",
-    b"finally",
-    b"for",
     b"if",
     b"in",
-    b"instanceof",
+    b"for",
     b"new",
-    b"return",
-    b"switch",
-    b"this",
-    b"throw",
     b"try",
-    b"typeof",
+    b"int",
+    b"case",
+    b"else",
+    b"this",
     b"void",
-    b"while",
     b"with",
-    b"abstract",
-    b"boolean",
     b"byte",
     b"char",
-    b"class",
-    b"const",
-    b"debugger",
-    b"double",
     b"enum",
-    b"export",
-    b"extends",
-    b"final",
-    b"float",
     b"goto",
-    b"implements",
-    b"import",
-    b"int",
-    b"interface",
     b"long",
-    b"native",
-    b"package",
-    b"private",
-    b"protected",
-    b"public",
-    b"short",
-    b"static",
-    b"super",
-    b"synchronized",
-    b"throws",
-    b"transient",
-    b"volatile",
     b"null",
     b"true",
+    b"break",
+    b"catch",
+    b"throw",
+    b"while",
+    b"class",
+    b"const",
+    b"final",
+    b"float",
+    b"short",
+    b"super",
     b"false",
+    b"delete",
+    b"return",
+    b"switch",
+    b"typeof",
+    b"double",
+    b"export",
+    b"import",
+    b"native",
+    b"public",
+    b"static",
+    b"throws",
+    b"default",
+    b"finally",
+    b"boolean",
+    b"extends",
+    b"package",
+    b"private",
+    b"continue",
+    b"abstract",
+    b"debugger",
+    b"volatile",
+    b"interface",
+    b"protected",
+    b"transient",
+    b"instanceof",
+    b"implements",
+    b"synchronized",
 ];
 
 pub const OPERATORS: [&[u8]; 39] = [
@@ -82,8 +82,21 @@ const CAPACITY_KEPT_BETWEEN_TOKENS: usize = 64 * 1024;
 pub struct Keyword(pub u8);
 
 impl Keyword {
+    fn named(name: &[u8]) -> Option<Self> {
+        let shorter =
+            KEYWORDS_FROM_THE_SHORTEST.partition_point(|keyword| keyword.len() < name.len());
+        let among_its_length = KEYWORDS_FROM_THE_SHORTEST
+            .get(shorter..)?
+            .iter()
+            .take_while(|keyword| keyword.len() == name.len())
+            .position(|keyword| keyword.first() == name.first() && *keyword == name)?;
+        u8::try_from(shorter.saturating_add(among_its_length))
+            .ok()
+            .map(Self)
+    }
+
     pub fn text(self) -> &'static [u8] {
-        KEYWORDS
+        KEYWORDS_FROM_THE_SHORTEST
             .get(usize::from(self.0))
             .copied()
             .unwrap_or_default()
@@ -396,11 +409,7 @@ impl Tokeniser {
         match self.text.as_slice() {
             b"var" => Lexeme::Var,
             b"function" => Lexeme::Function,
-            name => KEYWORDS
-                .iter()
-                .position(|keyword| *keyword == name)
-                .and_then(|index| u8::try_from(index).ok())
-                .map_or(Lexeme::Name(name), |index| Lexeme::Keyword(Keyword(index))),
+            name => Keyword::named(name).map_or(Lexeme::Name(name), Lexeme::Keyword),
         }
     }
 }
@@ -503,6 +512,18 @@ mod tests {
             texts(&[b"abc", b"def 12", b"34 "]),
             ["name abcdef", "integer 1234"]
         );
+    }
+
+    #[test]
+    fn every_keyword_is_read_as_the_keyword_it_is() {
+        for keyword in KEYWORDS_FROM_THE_SHORTEST {
+            let mut read = Vec::new();
+            let text = [keyword, b" "].concat();
+            Tokeniser::new().read(&text, 0..text.len(), &mut |lexeme| {
+                read.push(matches!(lexeme, Lexeme::Keyword(found) if found.text() == keyword));
+            });
+            assert_eq!(read, [true], "{}", String::from_utf8_lossy(keyword));
+        }
     }
 
     #[test]
