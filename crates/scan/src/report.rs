@@ -123,6 +123,13 @@ impl fmt::Display for ScanFailure {
 impl std::error::Error for ScanFailure {}
 
 impl ScanFailure {
+    pub(crate) const fn leaves_out_only_what_was_to_be_kept(&self) -> bool {
+        matches!(
+            self,
+            Self::Store(StoreFault::SpillNotSetUp(_) | StoreFault::SpillNotWritten(_))
+        )
+    }
+
     pub(crate) const fn ends_only_the_object_it_came_from(&self) -> bool {
         match self {
             Self::PartOutsideItsObject { .. }

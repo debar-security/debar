@@ -105,6 +105,7 @@ fn matching_state_of(counts: MatchingCounts) -> u64 {
         counts
             .program_trigger_subsignatures
             .saturating_mul(MAP_ENTRY_BYTES),
+        counts.program_trigger_place_bytes,
         counts
             .part_ends_in_reach
             .saturating_mul(RANGE_OF_PART_ENDS_BYTES),
@@ -170,5 +171,17 @@ mod tests {
                     .saturating_mul(SLOTS_WHILE_A_FULL_QUEUE_GROWS)
                     .saturating_mul(1_000)
         );
+    }
+
+    #[test]
+    fn the_places_an_image_states_for_its_programs_add_the_memory_they_take() {
+        let stating = |program_trigger_place_bytes| {
+            matching_state_of(MatchingCounts {
+                program_trigger_place_bytes,
+                ..MatchingCounts::default()
+            })
+        };
+
+        assert_eq!(stating(1_000).saturating_sub(stating(0)), 1_000);
     }
 }
