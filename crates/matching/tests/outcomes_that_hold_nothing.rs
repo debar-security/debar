@@ -36,7 +36,7 @@ fn an_outcome_that_leads_to_anything_does_not_hold_nothing() {
         };
     }));
     assert!(holds_something(|outcomes| {
-        outcomes.logical.do_not_cache = true;
+        outcomes.logical.levels_up_a_condition_failed = 1;
     }));
     assert!(holds_something(|outcomes| {
         outcomes.regular_expressions_skipped = true;

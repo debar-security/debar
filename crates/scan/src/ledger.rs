@@ -157,6 +157,10 @@ impl Ledger {
         self.room().admit(needed)
     }
 
+    pub(crate) fn files_counted(&self) -> u64 {
+        self.counts.files.get()
+    }
+
     pub(crate) const fn work(&mut self) -> &mut WorkMeter {
         &mut self.work
     }

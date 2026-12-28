@@ -45,6 +45,7 @@ pub(crate) struct NamesHeldBack {
     pub(crate) texts: TextsRead,
     names: Vec<NameHeldBack>,
     room: RoomForNames,
+    times_told: u64,
 }
 
 impl NamesHeldBack {
@@ -53,8 +54,13 @@ impl NamesHeldBack {
             readings: ReadingsOfOtherParts::kept_in(accounts),
             texts: TextsRead::kept_in(RoomForNames::within(accounts, extra_content)),
             names: Vec::new(),
+            times_told: 0,
             room: RoomForNames::within(accounts, extra_content),
         }
+    }
+
+    pub(crate) const fn times_told(&self) -> u64 {
+        self.times_told
     }
 
     pub(crate) fn hold_back(
@@ -63,6 +69,7 @@ impl NamesHeldBack {
         name: Name,
         accounts: &Accounts,
     ) -> Result<(), Name> {
+        self.times_told = self.times_told.saturating_add(1);
         let nothing_can_answer = match met_in {
             MetIn::AReadingOfOtherParts(_) => false,
             MetIn::ATextOfAMessage(name) => !self.texts.may_answer(name),

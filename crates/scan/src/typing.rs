@@ -266,6 +266,23 @@ pub fn kind_after_full_scan(
     Ok(if retypes { winner } else { kind })
 }
 
+pub(crate) fn its_holder_decides_the_kind_after_full_scan(
+    image: &Image<'_>,
+    kind: ObjectKind,
+    types_found: &[TypeFound],
+) -> Result<bool, TypingError> {
+    if types_found.is_empty() {
+        return Ok(false);
+    }
+    let held_by_nothing = kind_after_full_scan(image, kind, None, types_found)?;
+    for (holder, _) in NOT_RETYPED_WHEN_TAKEN_FROM {
+        if kind_after_full_scan(image, kind, Some(holder), types_found)? != held_by_nothing {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn text_kind(first_bytes: &[u8], text_bytes: &ByteSet) -> ObjectKind {
     if first_bytes.iter().all(|byte| text_bytes.contains(*byte)) {
         return ObjectKind::Text;

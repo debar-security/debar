@@ -366,6 +366,10 @@ impl Regenerable for ChainedStream<'_> {
         0
     }
 
+    fn may_tell_its_container_of_fragments(&self) -> bool {
+        true
+    }
+
     fn fragments_in_its_container(
         &self,
         sorted_starts: &[u64],
@@ -605,6 +609,10 @@ impl Regenerable for InsideAStream<'_> {
 
     fn most_reading_state_bytes(&self) -> u64 {
         self.bytes.most_reading_state_bytes()
+    }
+
+    fn may_tell_its_container_of_fragments(&self) -> bool {
+        self.bytes.may_tell_its_container_of_fragments()
     }
 
     fn fragments_in_its_container(

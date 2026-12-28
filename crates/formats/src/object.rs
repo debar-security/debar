@@ -23,6 +23,10 @@ pub trait Regenerable: ObjectBytes {
         Ok(Vec::new())
     }
 
+    fn may_tell_its_container_of_fragments(&self) -> bool {
+        false
+    }
+
     fn waits_holding_only_its_place(&self) -> bool {
         false
     }
@@ -431,6 +435,12 @@ impl Regenerable for Object<'_> {
             .map_or(Ok(Vec::new()), |producer| {
                 producer.fragments_in_its_container(sorted_starts, apart)
             })
+    }
+
+    fn may_tell_its_container_of_fragments(&self) -> bool {
+        self.its_own_producer
+            .as_ref()
+            .is_some_and(|producer| producer.may_tell_its_container_of_fragments())
     }
 }
 

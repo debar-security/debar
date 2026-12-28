@@ -67,6 +67,9 @@ use crate::carried_bytes::{
     ArchivesSought, BytesPartsCarry, CarriedStretch, EmbeddedObjectFound, LastPart, OwnBytesSearch,
     PartSearched, ScannedInAPart, stretches_of, where_the_carrier_holds,
 };
+use crate::content_telling_nothing::{
+    AsItIsRead, ContentTellingNothing, ContentToLookFor, WhatItsScanLeft,
+};
 use crate::evidence::{Alerting, Evidence, Repeats};
 use crate::extra_work::ExtraWork;
 use crate::finds_kept::{ActedOn, FindsKept, room_for_finds_past_the_count};
@@ -106,7 +109,8 @@ use crate::settings::{
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
 use crate::texts_read::{MessageOpen, Place, PlaceOfAName, TextId, Within};
 use crate::typing::{
-    TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure,
+    TypedFromFirstBytes, TypingError, its_holder_decides_the_kind_after_full_scan,
+    kind_after_full_scan, kind_from_first_bytes_and_structure,
 };
 use debar_formats::WorkBeyondTheReference as _;
 
@@ -133,6 +137,10 @@ pub trait ObjectObserver {
         false
     }
 
+    fn is_told_of_content_met_again(&self) -> bool {
+        true
+    }
+
     fn sighted(&mut self, sighting: Sighting) {
         let _ = sighting;
     }
@@ -146,6 +154,10 @@ pub struct Unobserved;
 
 impl ObjectObserver for Unobserved {
     fn object_finished(&mut self, _object: &FinishedObject<'_>) {}
+
+    fn is_told_of_content_met_again(&self) -> bool {
+        false
+    }
 }
 
 pub fn scan(
@@ -315,6 +327,15 @@ fn scan_stopped_by(
             &extra_content_memory(settings, &held_beyond_the_reference),
         ),
         bytes_holding_nothing: BytesHoldingNothing::default(),
+        content_telling_nothing: ContentTellingNothing::default(),
+        work_to_know_content_again: work_meter_for(
+            settings
+                .limits
+                .longest_scan
+                .map(ScanTime::share_to_know_content_again),
+            stop,
+        ),
+        told_before_it_is_listed: 0,
         damage_in_the_lines_at: None,
         lines_handed_on: None,
         accounts,
@@ -876,6 +897,12 @@ impl Content {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ScannedAndTold {
+    objects: u64,
+    told: u64,
+}
+
 #[derive(Clone, Default)]
 struct PlacesOfAPart {
     read_from: Option<PlaceInAContainer>,
@@ -955,6 +982,9 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     accounts: Accounts,
     names_held_back: NamesHeldBack,
     bytes_holding_nothing: BytesHoldingNothing,
+    content_telling_nothing: ContentTellingNothing,
+    work_to_know_content_again: WorkMeter,
+    told_before_it_is_listed: u64,
     damage_in_the_lines_at: Option<u64>,
     lines_handed_on: Option<LinesRead>,
     last_part_scanned: Option<LastPart<'o>>,
@@ -1376,14 +1406,135 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Child, ScanFailure> {
         self.layers.push(arrival, bytes, self.ledger.work());
         self.current_mut().tables_read = begins.tables_read;
+        self.current_mut().lies_in_its_container = begins.lies_in_its_container;
         if begins.reading_of_other_parts.is_some() {
             self.current_mut().reading_of_other_parts = begins.reading_of_other_parts;
         }
         self.the_current_is(begins.text);
+        let before = self.scanned_and_told();
         let flow = self.object_steps(given_kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
+        if matches!(flow, Ok(Flow::Continue)) {
+            self.remember_the_current_if_it_told_nothing_since(before, given_kind);
+        }
         self.popped_after(flow)
+    }
+
+    fn scanned_and_told(&self) -> ScannedAndTold {
+        ScannedAndTold {
+            objects: self.ledger.files_counted(),
+            told: self
+                .told_before_it_is_listed
+                .saturating_add(self.results.times_told())
+                .saturating_add(self.names_held_back.times_told()),
+        }
+    }
+
+    const fn something_is_told(&mut self) {
+        self.told_before_it_is_listed = self.told_before_it_is_listed.saturating_add(1);
+    }
+
+    fn the_current_as_it_is_read(&self, given_kind: Option<ObjectKind>) -> Option<AsItIsRead> {
+        let current = self.current();
+        let is_read_as_its_bytes_alone_say = current.arrival == Arrival::Part
+            && given_kind != Some(ObjectKind::Untyped)
+            && current.within == Within::Nothing
+            && current.reading_of_other_parts.is_none()
+            && !current.lies_in_its_container
+            && !self.ledger.charges_signature_trust();
+        if !is_read_as_its_bytes_alone_say || self.observer.is_told_of_content_met_again() {
+            return None;
+        }
+        Some(AsItIsRead {
+            length: current.bytes.length(),
+            kind: current.kind?,
+            its_container_gave_the_kind: given_kind.is_some(),
+            is_extra_content: self.content == Content::Extra,
+        })
+    }
+
+    fn the_current_to_look_for(&mut self, read_as: AsItIsRead) -> Option<ContentToLookFor> {
+        const NEED: DigestNeed = DigestNeed {
+            md5: false,
+            sha1: false,
+            sha256: true,
+        };
+        let work = self.work_to_know_content_again.clone();
+        work.charge_within_the_budget(UNITS_TO_LOOK_UP).ok()?;
+        let current = self.current_mut();
+        if !current.digests.missing_from(NEED).is_empty() {
+            let read_apart = current
+                .bytes
+                .clone()
+                .read_again_and_metered_by(work.clone());
+            let digests = digests_of(&read_apart, NEED, work).ok()?;
+            current.digests = current.digests.joined_with(digests);
+        }
+        Some(ContentToLookFor {
+            read_as,
+            sha256: current.digests.sha256?,
+        })
+    }
+
+    fn the_current_told_nothing_before(&mut self, given_kind: Option<ObjectKind>) -> bool {
+        let Some(read_as) = self
+            .the_current_as_it_is_read(given_kind)
+            .filter(|read_as| self.content_telling_nothing.holds_any_read_as(*read_as))
+        else {
+            return false;
+        };
+        let Some(left) = self
+            .the_current_to_look_for(read_as)
+            .and_then(|content| self.content_telling_nothing.left_by(&content))
+        else {
+            return false;
+        };
+        let current = self.current_mut();
+        let its_container_asks_for_its_members = left.members_scanned_where_they_start
+            && current.bytes.may_tell_its_container_of_fragments();
+        if its_container_asks_for_its_members {
+            return false;
+        }
+        let deepest = current.depth.saturating_add(left.levels_scanned_inside);
+        if deepest > self.settings.limits.deepest_level.level() {
+            return false;
+        }
+        let current = self.current_mut();
+        current.levels_scanned_inside = left.levels_scanned_inside;
+        current.own_bytes_pass = OwnBytesPass::PassedOver;
+        true
+    }
+
+    fn remember_the_current_if_it_told_nothing_since(
+        &mut self,
+        before: ScannedAndTold,
+        given_kind: Option<ObjectKind>,
+    ) {
+        let now = self.scanned_and_told();
+        let current = self.current();
+        let its_count_and_one_inside = 2;
+        let is_worth_it = now.objects.saturating_sub(before.objects) >= its_count_and_one_inside
+            && current.own_bytes_pass != OwnBytesPass::PassedOver
+            && self.content_telling_nothing.has_room();
+        let told_nothing = now.told == before.told
+            && !current.trusted
+            && !current.do_not_cache
+            && !current.hangs_on_what_holds_it
+            && !current.evidence.holds_any();
+        if !is_worth_it || !told_nothing {
+            return;
+        }
+        let left = WhatItsScanLeft {
+            levels_scanned_inside: current.levels_scanned_inside,
+            members_scanned_where_they_start: !current.members_scanned_where_they_start.is_empty(),
+        };
+        if let Some(content) = self
+            .the_current_as_it_is_read(given_kind)
+            .and_then(|read_as| self.the_current_to_look_for(read_as))
+        {
+            self.content_telling_nothing.remember(content, left);
+        }
     }
 
     fn scan_view(
@@ -1653,6 +1804,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(Child::Queued);
         }
+        self.something_is_told();
         let parent = self.current().id;
         if let Some(limit) = self.no_place_in_the_queue() {
             self.left_out_of_the_queue(limit, parent);
@@ -1832,6 +1984,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn object_steps(&mut self, given_kind: Option<ObjectKind>) -> Result<Flow, ScanFailure> {
         let flow = self.steps_of_the_object(given_kind)?;
+        if self.current().own_bytes_pass == OwnBytesPass::PassedOver {
+            return Ok(flow);
+        }
         if flow == Flow::Continue && !self.current().trusted_by_its_signature {
             self.archives_inside_settled()?;
         }
@@ -1865,6 +2020,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.current_mut().kind = Some(kind);
         if self.settings.object_steps == ObjectSteps::RawOnly {
             return self.raw_only_pass();
+        }
+        if self.the_current_told_nothing_before(given_kind) {
+            return Ok(Flow::Continue);
         }
         self.current_mut().hooks_reached_as = Some(kind);
         let volume = self.note_the_disk_its_bytes_lay_out(kind)?;
@@ -3138,6 +3296,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(());
         }
         self.scanned.as_stated_when_opened()?;
+        self.something_is_told();
         self.layers.trust_the_current_by_its_signature();
         Ok(())
     }
@@ -3518,6 +3677,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let mut places = self.places_of(&part, its_own_windows.as_slice());
         places.begins.text = self.text_read_in(&part);
+        places.begins.lies_in_its_container = !its_own_windows.as_slice().is_empty();
         self.last_popped = LastPopped::NotScanned;
         let in_the_account = PartInTheAccount::taken_from(&mut part.bytes);
         self.last_part_scanned = None;
@@ -4874,6 +5034,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         facts: TriggerFacts<'_>,
         executable: Option<&ExecutableFacts>,
     ) -> Result<EndOfARun, ScanFailure> {
+        self.something_is_told();
         let rules = self.program_rules()?;
         let program_work = self.ledger.program_work();
         let mut allowance = run_allowance(
@@ -5163,6 +5324,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let taken_from = self.layers.kind_the_current_was_taken_from();
         let found_kind = kind_after_full_scan(self.image, kind, taken_from, &types_found)?;
+        if its_holder_decides_the_kind_after_full_scan(self.image, kind, &types_found)? {
+            self.layers.mark_each_below_the_ancestor_looked_at(1);
+        }
         let finds = FindsKept::of(types_found, &self.finds_past_the_count, |found| {
             self.when_a_find_is_acted_on(found)
         })?;
@@ -5258,13 +5422,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.settings.matching == Matching::FirstMatch
             && self.alerts_waiting_for_required_content.hold_a_detection()
         {
+            self.something_is_told();
             return Ok(Flow::Continue);
         }
         let object = self.current().id;
         let work = self.work_beyond_the_reference();
         match self.trusted_above_without_charge_to_required_content(&work) {
             Ok(false) => {}
-            Ok(true) => return Ok(Flow::Continue),
+            Ok(true) => {
+                self.something_is_told();
+                return Ok(Flow::Continue);
+            }
             Err(failure) => {
                 self.left_out_of_the_queue(extra_content_left_out_by(failure)?, object);
                 return Ok(Flow::Continue);
@@ -6396,8 +6564,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             _room: self.results.charged_with(logical.held_bytes()),
             events: std::mem::take(&mut logical.events),
         };
-        if logical.do_not_cache {
+        if logical.levels_up_a_condition_failed > 0 {
             self.current_mut().do_not_cache = true;
+            self.layers
+                .mark_each_below_the_ancestor_looked_at(logical.levels_up_a_condition_failed);
         }
         if logical.asked_for_past_the_room {
             self.record_left_unscanned(ASKED_FOR_PAST_THE_ROOM);
@@ -6773,6 +6943,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             return Ok(Flow::Continue);
         }
+        self.something_is_told();
         let trust_work = match self.content {
             Content::Required => TrustWork::UnstoppedForADetection,
             Content::Extra => TrustWork::Charged,
@@ -7384,7 +7555,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .saturating_add(self.matched_alone.work_spent())
                 .saturating_add(self.matched_alone.program_work_spent())
                 .saturating_add(self.extra_work.spent())
-                .saturating_add(self.accounts.work().spent()),
+                .saturating_add(self.accounts.work().spent())
+                .saturating_add(self.work_to_know_content_again.spent()),
             work_spent_on_extra_content: self.extra_work.spent(),
             pages_opened_from_the_spill: self.kept.pages_opened_from_the_spill(),
             most_bytes_kept: self.kept.most_bytes_kept(),

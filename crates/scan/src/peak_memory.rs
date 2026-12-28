@@ -12,6 +12,7 @@ use crate::account_of_an_object::ROOM_FOR_THE_ACCOUNTS;
 use crate::byte_store::CHUNK_LENGTH;
 use crate::bytes_holding_nothing::BYTES_HOLDING_NOTHING_REMEMBERED_BYTES;
 use crate::carried_bytes::EmbeddedObjectFound;
+use crate::content_telling_nothing::CONTENT_TELLING_NOTHING_REMEMBERED_BYTES;
 use crate::layers::{MemberLeftOut, StartOfAMember};
 use crate::scan::{HASH_TRUST_GRANTED_BYTES, WAITING_OBJECT_BYTES};
 use crate::settings::ScanSettings;
@@ -62,6 +63,7 @@ impl ScanSettings<'_> {
             Some(SCAN_FIXED_STATE_BYTES),
             Some(ROOM_FOR_THE_ACCOUNTS),
             Some(BYTES_HOLDING_NOTHING_REMEMBERED_BYTES),
+            Some(CONTENT_TELLING_NOTHING_REMEMBERED_BYTES),
             self.decoders_beside_matching_or_a_picture_or_a_script(),
             limits.most_produced_bytes_held,
             Some(self.byte_store_working_bytes()),

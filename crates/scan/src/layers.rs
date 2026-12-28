@@ -193,6 +193,7 @@ pub(crate) enum Naming {
 pub(crate) enum OwnBytesPass {
     NotRun,
     NotRunForThisKind,
+    PassedOver,
     Finished,
 }
 
@@ -200,7 +201,7 @@ impl OwnBytesPass {
     pub(crate) const fn is_over(self) -> bool {
         match self {
             Self::NotRun => false,
-            Self::NotRunForThisKind | Self::Finished => true,
+            Self::NotRunForThisKind | Self::PassedOver | Self::Finished => true,
         }
     }
 }
@@ -231,6 +232,9 @@ pub(crate) struct Layer<'o> {
     pub(crate) trusted_by_its_signature: bool,
     pub(crate) own_bytes_pass: OwnBytesPass,
     pub(crate) do_not_cache: bool,
+    pub(crate) hangs_on_what_holds_it: bool,
+    pub(crate) levels_scanned_inside: u32,
+    pub(crate) lies_in_its_container: bool,
     pub(crate) its_last_pass_led_to: LedTo,
     pub(crate) digests: ObjectDigests,
     pub(crate) digests_paid_beyond_the_reference: ObjectDigests,
@@ -290,6 +294,7 @@ pub(crate) struct Begins {
     pub(crate) tables_read: TablesRead,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
     pub(crate) text: Option<TextId>,
+    pub(crate) lies_in_its_container: bool,
 }
 
 impl Begins {
@@ -344,6 +349,9 @@ impl<'o> Layer<'o> {
             trusted_by_its_signature: false,
             own_bytes_pass: OwnBytesPass::NotRun,
             do_not_cache: false,
+            hangs_on_what_holds_it: false,
+            levels_scanned_inside: 0,
+            lies_in_its_container: false,
             its_last_pass_led_to: LedTo::Something,
             digests: ObjectDigests::default(),
             digests_paid_beyond_the_reference: ObjectDigests::default(),
@@ -536,6 +544,12 @@ impl<'o> Layers<'o> {
 
     pub(crate) fn pop(&mut self) -> Option<Layer<'o>> {
         let popped = self.nested.pop()?;
+        let holder = self.current_mut();
+        let levels_down = popped
+            .depth
+            .saturating_sub(holder.depth)
+            .saturating_add(popped.levels_scanned_inside);
+        holder.levels_scanned_inside = holder.levels_scanned_inside.max(levels_down);
         if !popped.trusted {
             self.current_mut().evidence.merge(popped.evidence);
         }
@@ -680,6 +694,19 @@ impl<'o> Layers<'o> {
             if layer.id == highest {
                 break;
             }
+        }
+    }
+
+    pub(crate) fn mark_each_below_the_ancestor_looked_at(&mut self, levels_up: usize) {
+        let mut holding = 0usize;
+        for layer in self.each_from_the_current_up() {
+            if layer.arrival.is_held_by_the_layer_it_was_taken_from() {
+                if holding == levels_up {
+                    break;
+                }
+                holding = holding.saturating_add(1);
+            }
+            layer.hangs_on_what_holds_it = true;
         }
     }
 

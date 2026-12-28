@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/scan/src/content_telling_nothing.rs"
+name = "MOST_CONTENT_REMEMBERED"
+security = "a file that holds different objects without end cannot make a scan hold more than a fixed memory for what it has scanned; past the bound the same content is scanned again, and the limits name what is left"

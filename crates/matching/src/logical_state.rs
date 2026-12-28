@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -192,7 +193,7 @@ impl SignatureOutcome {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LogicalFindings {
     pub events: Vec<LogicalEvent>,
-    pub do_not_cache: bool,
+    pub levels_up_a_condition_failed: usize,
     pub unlisted: DetectionsLeftUnlisted,
     pub asked_for_past_the_room: bool,
     pub repeated_rescans_left_out: bool,
@@ -231,11 +232,13 @@ impl LogicalFindings {
     }
 
     pub(crate) fn hold_nothing(&self) -> bool {
-        self.events.is_empty() && !self.do_not_cache && self.is_whole()
+        self.events.is_empty() && self.levels_up_a_condition_failed == 0 && self.is_whole()
     }
 
     pub(crate) fn followed_by(&mut self, others: &Self) {
-        self.do_not_cache |= others.do_not_cache;
+        self.levels_up_a_condition_failed = self
+            .levels_up_a_condition_failed
+            .max(others.levels_up_a_condition_failed);
         self.unlisted = self.unlisted.joined_with(others.unlisted);
         self.asked_for_past_the_room |= others.asked_for_past_the_room;
         self.repeated_rescans_left_out |= others.repeated_rescans_left_out;
@@ -480,6 +483,7 @@ pub(crate) struct LogicalState<'m> {
     left_incomplete: Box<[u64]>,
     counted_starts_held: u32,
     second_pass_wanted: bool,
+    levels_up_a_condition_failed: Cell<usize>,
 }
 
 fn bit_is_set(bits: &[u64], index: u32) -> bool {
@@ -527,6 +531,7 @@ impl<'m> LogicalState<'m> {
             left_incomplete: Box::default(),
             counted_starts_held: 0,
             second_pass_wanted: false,
+            levels_up_a_condition_failed: Cell::new(0),
         }
     }
 
@@ -1006,7 +1011,12 @@ impl<'m> LogicalState<'m> {
         };
         Ok(match conditions_before_the_outcome(conditions, object) {
             ConditionsOutcome::Hold => true,
-            ConditionsOutcome::FailOnAncestors | ConditionsOutcome::Fail => false,
+            ConditionsOutcome::FailOnAncestors { levels_up } => {
+                self.levels_up_a_condition_failed
+                    .set(self.levels_up_a_condition_failed.get().max(levels_up));
+                false
+            }
+            ConditionsOutcome::Fail => false,
         })
     }
 
@@ -1018,7 +1028,10 @@ impl<'m> LogicalState<'m> {
         room: &mut RoomForFinds,
         work: &WorkMeter,
     ) -> Result<LogicalFindings, PatternScanError> {
-        let mut findings = LogicalFindings::default();
+        let mut findings = LogicalFindings {
+            levels_up_a_condition_failed: self.levels_up_a_condition_failed.get(),
+            ..LogicalFindings::default()
+        };
         let mut rescans_past_the_room = BTreeSet::new();
         let mut candidates: Vec<u32> = self.armed_in_order.clone();
         candidates.extend(self.view.holding_with_no_matches().map(|id| id.0));
@@ -1055,8 +1068,9 @@ impl<'m> LogicalState<'m> {
             if let Some(conditions) = &conditions {
                 match conditions_before_the_outcome(conditions, object) {
                     ConditionsOutcome::Hold => {}
-                    ConditionsOutcome::FailOnAncestors => {
-                        findings.do_not_cache = true;
+                    ConditionsOutcome::FailOnAncestors { levels_up } => {
+                        findings.levels_up_a_condition_failed =
+                            findings.levels_up_a_condition_failed.max(levels_up);
                         continue;
                     }
                     ConditionsOutcome::Fail => continue,
@@ -1148,7 +1162,7 @@ fn reported_under_the_settings(
 
 enum ConditionsOutcome {
     Hold,
-    FailOnAncestors,
+    FailOnAncestors { levels_up: usize },
     Fail,
 }
 
@@ -1175,11 +1189,13 @@ fn conditions_before_the_outcome(
             KindCondition::Kind(kind) => kind == parent,
         };
         if !holds {
-            return ConditionsOutcome::FailOnAncestors;
+            return ConditionsOutcome::FailOnAncestors { levels_up: 1 };
         }
     }
     if !object.context.lies_within(&conditions.intermediates) {
-        return ConditionsOutcome::FailOnAncestors;
+        return ConditionsOutcome::FailOnAncestors {
+            levels_up: conditions.intermediates.len(),
+        };
     }
     if conditions
         .file_size

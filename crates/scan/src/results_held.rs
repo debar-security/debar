@@ -98,6 +98,7 @@ pub(crate) struct ResultsHeld {
     not_scanned: Vec<ContentNotScanned>,
     some_content_was_not_scanned: bool,
     some_found_no_room: bool,
+    times_told: u64,
 }
 
 pub(crate) struct Results {
@@ -131,6 +132,7 @@ impl ResultsHeld {
             not_scanned: Vec::new(),
             some_content_was_not_scanned: false,
             some_found_no_room: false,
+            times_told: 0,
         }
     }
 
@@ -155,7 +157,16 @@ impl ResultsHeld {
         self.some_content_was_not_scanned
     }
 
+    pub(crate) const fn times_told(&self) -> u64 {
+        self.times_told
+    }
+
+    const fn told_once_more(&mut self) {
+        self.times_told = self.times_told.saturating_add(1);
+    }
+
     pub(crate) const fn something_found_no_room(&mut self) {
+        self.told_once_more();
         self.some_found_no_room = true;
     }
 
@@ -166,6 +177,7 @@ impl ResultsHeld {
         repeats: Repeats,
         at: MadeAt,
     ) {
+        self.told_once_more();
         let has_room = match self.matching {
             Matching::FirstMatch => self.latest_listed(name, alerting, at),
             Matching::EveryMatch => match repeats {
@@ -374,6 +386,7 @@ impl ResultsHeld {
     }
 
     pub(crate) fn list_a_limit(&mut self, reached: LimitEvent) {
+        self.told_once_more();
         if self.limits.holds(reached) {
             return;
         }
@@ -388,6 +401,7 @@ impl ResultsHeld {
     }
 
     pub(crate) fn list_a_fact(&mut self, found: ObjectFact) {
+        self.told_once_more();
         if self.facts.contains(&found) {
             return;
         }
@@ -399,16 +413,18 @@ impl ResultsHeld {
     }
 
     pub(crate) fn tell_of_content_not_scanned(
-        &self,
+        &mut self,
         what: &WhatWasNotScanned,
         cause: NotScannedCause,
     ) -> bool {
+        self.told_once_more();
         self.not_scanned
             .iter()
             .any(|listed| listed.what == *what && listed.cause == cause)
     }
 
     pub(crate) fn list_content_not_scanned(&mut self, left: ContentNotScanned) {
+        self.told_once_more();
         self.some_content_was_not_scanned = true;
         if self.tell_of_content_not_scanned(&left.what, left.cause) {
             return;
