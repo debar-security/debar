@@ -32,6 +32,7 @@ const BEYOND_THE_REFERENCE_MARK: &[u8] = b"BEYONDMARK";
 const EMBEDDED_BODY: &[u8] = b"EMBEDDEDBODY";
 const WEAK_BODY: &[u8] = b"WEAKBODY";
 const RESCAN_BODY: &[u8] = b"RESCANBODY";
+const RESCAN_AS_IT_IS_BODY: &[u8] = b"RESCANASITISBODY";
 const INSIDE_BODY: &[u8] = b"INSIDEBINARYBODY";
 const INSTALLER_SHIFT: u16 = 4;
 
@@ -268,7 +269,16 @@ fn image(trusted: &[&[u8]]) -> Vec<u8> {
         "Test.Rescanned",
         RESCAN_BODY,
         &LogicalConditions {
-            handler_type: Some(ObjectKind::Pdf),
+            handler_type: Some(KindCondition::Kind(ObjectKind::Pdf)),
+            ..LogicalConditions::default()
+        },
+    );
+    add_logical(
+        &mut builder,
+        "Test.RescannedAsItIs",
+        RESCAN_AS_IT_IS_BODY,
+        &LogicalConditions {
+            handler_type: Some(KindCondition::AnyKind),
             ..LogicalConditions::default()
         },
     );
@@ -399,6 +409,15 @@ fn every_match() -> ScanSettings<'static> {
 
 fn scanned(object: &[u8]) -> Scanned {
     scanned_with(&image(&[]), object, &every_match())
+}
+
+fn limits_of(scanned: &Scanned) -> Vec<Limit> {
+    scanned
+        .report
+        .limits
+        .iter()
+        .map(|event| event.limit)
+        .collect()
 }
 
 fn binary_with(parts: &[&[u8]]) -> Vec<u8> {
@@ -713,6 +732,122 @@ fn a_handler_type_rescans_the_object_as_a_retyped_child_which_reports_it_by_name
     );
     assert_eq!(scanned.names_on(0), Vec::<&str>::new());
     assert_eq!(scanned.names_on(1), ["Test.Rescanned"]);
+}
+
+#[test]
+fn a_handler_type_for_any_kind_rescans_the_object_as_the_kind_its_bytes_show() {
+    let object = binary_with(&[ARCHIVE_MARK, RESCAN_AS_IT_IS_BODY]);
+
+    let scanned = scanned(&object);
+
+    let kinds_at = |depth, rescanned| -> Vec<_> {
+        scanned
+            .children()
+            .into_iter()
+            .filter(|child| child.depth == depth)
+            .filter(|child| {
+                scanned.names_on(child.id).contains(&"Test.RescannedAsItIs") == rescanned
+            })
+            .map(|child| child.kind.unwrap())
+            .collect()
+    };
+    assert_eq!(kinds_at(1, true), [ObjectKind::BinaryData]);
+    assert_eq!(kinds_at(1, false), [ObjectKind::Rar]);
+    assert_eq!(kinds_at(2, false), [ObjectKind::Rar]);
+    assert_eq!(kinds_at(2, true), [ObjectKind::RarSelfExtracting]);
+    assert_eq!(kinds_at(3, true), [ObjectKind::RarSelfExtracting]);
+}
+
+#[test]
+fn an_object_is_rescanned_once_for_any_kind_and_once_for_each_kind_named() {
+    let object = binary_with(&[
+        RESCAN_BODY,
+        RESCAN_AS_IT_IS_BODY,
+        RESCAN_BODY,
+        RESCAN_AS_IT_IS_BODY,
+    ]);
+
+    let scanned = scanned(&object);
+
+    let mut kinds: Vec<_> = scanned.children().iter().map(|child| child.kind).collect();
+    kinds.sort();
+    let mut expected = [Some(ObjectKind::BinaryData), Some(ObjectKind::Pdf)];
+    expected.sort();
+    assert_eq!(kinds, expected);
+}
+
+#[test]
+fn an_object_rescanned_for_any_kind_counts_against_every_limit_of_an_object() {
+    let object = binary_with(&[RESCAN_AS_IT_IS_BODY]);
+    let length = u64::try_from(object.len()).unwrap();
+    let with = |limits: Limits| ScanSettings {
+        limits,
+        ..every_match()
+    };
+    let of_one_object = |files| Limits {
+        most_files: Some(files),
+        ..Limits::default()
+    };
+    let of_bytes = |scanned_bytes| Limits {
+        largest_scan: Some(scanned_bytes),
+        ..Limits::default()
+    };
+    let of_levels = |levels| Limits {
+        deepest_level: DeepestLevel::new(levels).unwrap(),
+        ..Limits::default()
+    };
+
+    for (too_little, just_enough, named) in [
+        (of_one_object(1), of_one_object(2), Limit::MostFiles),
+        (
+            of_bytes(2 * length - 1),
+            of_bytes(2 * length),
+            Limit::LargestScan,
+        ),
+        (of_levels(0), of_levels(1), Limit::DeepestLevel),
+    ] {
+        let refused = scanned_with(&image(&[]), &object, &with(too_little));
+        assert_eq!(refused.children(), Vec::<&Object>::new(), "{named:?}");
+        assert_eq!(limits_of(&refused), [named]);
+
+        let admitted = scanned_with(&image(&[]), &object, &with(just_enough));
+        assert_eq!(admitted.children().len(), 1, "{named:?}");
+        assert_eq!(limits_of(&admitted), Vec::<Limit>::new());
+    }
+}
+
+#[test]
+fn an_object_rescanned_for_any_kind_leaves_less_room_for_the_objects_after_it() {
+    let object = binary_with(&[RESCAN_AS_IT_IS_BODY, ARCHIVE_MARK]);
+    let length = u64::try_from(object.len()).unwrap();
+
+    for (limits, named) in [
+        (
+            Limits {
+                most_files: Some(2),
+                ..Limits::default()
+            },
+            Limit::MostFiles,
+        ),
+        (
+            Limits {
+                largest_scan: Some(2 * length),
+                ..Limits::default()
+            },
+            Limit::LargestScan,
+        ),
+    ] {
+        let settings = ScanSettings {
+            limits,
+            ..every_match()
+        };
+
+        let scanned = scanned_with(&image(&[]), &object, &settings);
+
+        let kinds: Vec<_> = scanned.children().iter().map(|child| child.kind).collect();
+        assert_eq!(kinds, [Some(ObjectKind::BinaryData)], "{named:?}");
+        assert!(limits_of(&scanned).contains(&named), "{named:?}");
+    }
 }
 
 #[test]

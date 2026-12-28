@@ -8,10 +8,10 @@ use debar_formats::{
 };
 use debar_image::{
     ByteSet, Category, ContentSubsignature, EmbeddedObject, Expression, FoundAtAnOffset,
-    HeldStarts, Hosts, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions,
-    LogicalOutcome, LogicalSignature, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded,
-    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, SignatureGroup, Subsignature, TypeFinding, TypingRules,
+    HeldStarts, Hosts, Image, ImageBuilder, Indicator, KindCondition, KindDescription,
+    LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, MaskedByte, ObjectKind,
+    OffsetsRecorded, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
+    Placement, RecognitionRank, SignatureGroup, Subsignature, TypeFinding, TypingRules,
 };
 use debar_scan::{
     DeepestLevel, FinishedObject, FormatModules, Limit, Matching, ObjectObserver, ScanReport,
@@ -197,7 +197,7 @@ fn image() -> Vec<u8> {
         &mut builder,
         (GENERIC, "Test.Rescanned", RESCANNED),
         &LogicalConditions {
-            handler_type: Some(ObjectKind::Pdf),
+            handler_type: Some(KindCondition::Kind(ObjectKind::Pdf)),
             ..LogicalConditions::default()
         },
     );

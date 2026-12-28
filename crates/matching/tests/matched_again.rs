@@ -11,9 +11,10 @@ use std::collections::BTreeSet;
 
 use debar_image::{
     ByteSet, Category, ContentSubsignature, Expression, Image, ImageBuilder, Indicator,
-    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MaskedByte, ObjectKind,
-    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, ReportWindows, SignatureGroup, Subsignature, TypeFinding, TypingRules,
+    KindCondition, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
+    MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
+    Placement, RecognitionRank, ReportWindows, SignatureGroup, Subsignature, TypeFinding,
+    TypingRules,
 };
 use debar_matching::{
     GroupSelection, MatchedGroups, ObjectContext, PatternOutcomes, PatternRequest, PatternScan,
@@ -365,7 +366,7 @@ fn nothing_matched_before_reuses_nothing() {
     assert_eq!(as_matched_alone(&reusing), as_matched_alone(&alone));
 }
 
-fn kinds_rescanned(outcomes: &PatternOutcomes) -> BTreeSet<ObjectKind> {
+fn kinds_rescanned(outcomes: &PatternOutcomes) -> BTreeSet<KindCondition> {
     outcomes.logical.rescans().collect()
 }
 
@@ -502,7 +503,11 @@ fn image_of_a_detection_before_a_rescan() -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     for (group, name, handler_type) in [
         (OTHER_DATA, "Test.Detected", None),
-        (GENERIC, "Test.Rescanned", Some(ObjectKind::Pdf)),
+        (
+            GENERIC,
+            "Test.Rescanned",
+            Some(KindCondition::Kind(ObjectKind::Pdf)),
+        ),
     ] {
         builder
             .add_logical_signature(&LogicalSignature {
@@ -563,6 +568,9 @@ fn a_strong_detection_that_finds_no_room_ends_a_first_match_like_one_that_does()
 
     for room in [None, Some(0)] {
         assert_eq!(rescans(false, room), BTreeSet::new());
-        assert_eq!(rescans(true, room), BTreeSet::from([ObjectKind::Pdf]));
+        assert_eq!(
+            rescans(true, room),
+            BTreeSet::from([KindCondition::Kind(ObjectKind::Pdf)])
+        );
     }
 }

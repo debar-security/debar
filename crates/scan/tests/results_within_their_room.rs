@@ -6,9 +6,10 @@ use std::collections::BTreeSet;
 use debar_image::{
     ByteSet, Category, ContentSubsignature, Digest, EmbeddedObject, Expression, FoundAtAnOffset,
     HashPurpose, HashSignature, HashedSize, HeldStarts, Hosts, Image, ImageBuilder, Indicator,
-    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MaskedByte, ObjectKind,
-    OffsetsRecorded, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
-    Placement, RecognitionRank, SignatureGroup, Subsignature, TypeFinding, TypingRules,
+    KindCondition, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
+    MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, RecognitionRank, SignatureGroup, Subsignature, TypeFinding,
+    TypingRules,
 };
 use debar_matching::{DigestNeed, ObjectDigests};
 use debar_scan::{
@@ -121,7 +122,7 @@ fn add_rescans(builder: &mut ImageBuilder) {
                     patterns: vec![exactly(RESCANNED)],
                 })],
                 conditions: &LogicalConditions {
-                    handler_type: Some(ObjectKind::Pdf),
+                    handler_type: Some(KindCondition::Kind(ObjectKind::Pdf)),
                     ..LogicalConditions::default()
                 },
             })

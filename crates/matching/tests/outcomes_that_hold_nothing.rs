@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use debar_image::{Indicator, NameId, ObjectKind};
+use debar_image::{Indicator, KindCondition, NameId, ObjectKind};
 use debar_matching::{
     BacktrackingBound, DetectionsLeftUnlisted, LogicalEvent, LogicalFindings, PatternDetection,
     PatternOutcomes, Recording, TypeFindsHeld, TypeFound,
@@ -31,7 +31,7 @@ fn an_outcome_that_leads_to_anything_does_not_hold_nothing() {
     }));
     assert!(holds_something(|outcomes| {
         outcomes.logical = LogicalFindings {
-            events: vec![LogicalEvent::Rescan(ObjectKind::Zip)],
+            events: vec![LogicalEvent::Rescan(KindCondition::Kind(ObjectKind::Zip))],
             ..LogicalFindings::default()
         };
     }));

@@ -114,7 +114,7 @@ impl ProgramTrigger {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogicalEvent {
     Detection(PatternDetection),
-    Rescan(ObjectKind),
+    Rescan(KindCondition),
     ProgramTrigger(Box<ProgramTrigger>),
     IfIconsMatch {
         asked_by: SignatureOnIcons,
@@ -210,7 +210,7 @@ impl LogicalFindings {
         })
     }
 
-    pub fn rescans(&self) -> impl Iterator<Item = ObjectKind> {
+    pub fn rescans(&self) -> impl Iterator<Item = KindCondition> {
         self.events.iter().filter_map(|event| match event {
             LogicalEvent::Rescan(kind) => Some(*kind),
             LogicalEvent::Detection(_)
@@ -251,8 +251,8 @@ impl LogicalFindings {
 
     fn keep_a_rescan(
         &mut self,
-        kind: ObjectKind,
-        past_the_room: &mut BTreeSet<ObjectKind>,
+        kind: KindCondition,
+        past_the_room: &mut BTreeSet<KindCondition>,
         room: &mut RoomForFinds,
     ) {
         let rescan = LogicalEvent::Rescan(kind);
