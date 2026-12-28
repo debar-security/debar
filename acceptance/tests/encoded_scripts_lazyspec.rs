@@ -567,6 +567,11 @@ fn a_block_that_another_encoding_may_read_past_its_end_is_named_as_damaged() {
         ("a block at once", next.clone(), false),
         ("an escape without its end", goes_on[..4].to_vec(), true),
         (
+            "a high byte and the end stated",
+            [b"\x81\x81", &goes_on[2..]].concat(),
+            true,
+        ),
+        (
             "a high byte and an end",
             [b"\x81\x81", &goes_on[1..]].concat(),
             true,
