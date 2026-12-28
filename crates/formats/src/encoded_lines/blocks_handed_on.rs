@@ -10,6 +10,7 @@ pub struct BlocksHandedOn {
     of_a_text: ObjectKind,
     blocks: RefCell<ChargedList<EncodedLines>>,
     are_sorted: Cell<bool>,
+    each_reading_is_wanted: bool,
 }
 
 impl BlocksHandedOn {
@@ -19,7 +20,20 @@ impl BlocksHandedOn {
             of_a_text: kind,
             blocks: RefCell::new(ChargedList::within(memory)),
             are_sorted: Cell::new(true),
+            each_reading_is_wanted: false,
         }
+    }
+
+    #[must_use]
+    pub fn with_each_reading_of_a_block(self) -> Self {
+        Self {
+            each_reading_is_wanted: true,
+            ..self
+        }
+    }
+
+    pub(crate) const fn each_reading_is_wanted(&self) -> bool {
+        self.each_reading_is_wanted
     }
 
     pub(crate) const fn kind_of_the_text(&self) -> ObjectKind {

@@ -78,6 +78,7 @@ pub struct EveryBlock<'o> {
     other_content_is_looked_for_up_to: u64,
     shown_and_not_met: Option<u64>,
     is_made_again_as_it_is_read: bool,
+    each_reading_is_wanted: bool,
     decoded_last: Option<Rc<DecodedLast>>,
     decoded_before: Option<Rc<dyn ObjectBytes>>,
     found: VecDeque<Found>,
@@ -117,6 +118,7 @@ impl<'o> EveryBlock<'o> {
         Ok(Some(Self {
             read_by_another_walk: wide,
             other_content_is_looked_for_up_to,
+            each_reading_is_wanted: each_reading_is_wanted(context),
             ..Self::of(text.clone(), text, characters, read_already, left)
         }))
     }
@@ -137,7 +139,10 @@ impl<'o> EveryBlock<'o> {
                 bytes_each: 2,
             };
             let text = Object::kept(Rc::new(wide), beyond.work());
-            Self::of(text, written, characters, ReadAlready::Nothing, left)
+            Self {
+                each_reading_is_wanted: each_reading_is_wanted(context),
+                ..Self::of(text, written, characters, ReadAlready::Nothing, left)
+            }
         }))
     }
 
@@ -157,6 +162,7 @@ impl<'o> EveryBlock<'o> {
             text,
             characters,
             is_made_again_as_it_is_read: written.is_regenerated(),
+            each_reading_is_wanted: false,
             recognised: EncodedDataInAText::new(written).in_a_shell_archive_too(),
             read_already,
             start_passed_over,
@@ -464,16 +470,21 @@ impl<'o> EveryBlock<'o> {
         }
         self.left.data_was_not_decoded |=
             block.goes_on_after_padding || block.goes_on_within_a_group;
-        self.found.push_back(Found::Lines(EncodedLines {
+        let as_it_starts = EncodedLines {
             from: block.from,
             to: block.to,
-            decoded: if block.goes_on_after_padding {
-                Decoded::Base64StartedAgainAfterPadding
-            } else {
-                block.decoded
-            },
+            decoded: block.decoded,
             characters_before_each,
-        }));
+        };
+        if !block.goes_on_after_padding || self.each_reading_is_wanted {
+            self.found.push_back(Found::Lines(as_it_starts));
+        }
+        if block.goes_on_after_padding {
+            self.found.push_back(Found::Lines(EncodedLines {
+                decoded: Decoded::Base64StartedAgainAfterPadding,
+                ..as_it_starts
+            }));
+        }
     }
 
     fn decoded(
@@ -574,6 +585,12 @@ fn kind_of_the_text(context: &ModuleContext) -> ObjectKind {
     context
         .blocks_handed_on()
         .map_or(context.current_kind(), BlocksHandedOn::kind_of_the_text)
+}
+
+fn each_reading_is_wanted(context: &ModuleContext) -> bool {
+    context
+        .blocks_handed_on()
+        .is_some_and(BlocksHandedOn::each_reading_is_wanted)
 }
 
 enum Next<'o> {

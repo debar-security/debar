@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use crate::encoded_lines::line_decoding::whole_length_of_a_uuencoded_line;
 use crate::encoded_text::{CHECKSUM_AND_PADDING_CHARACTERS, characters_before_a_quoted_line};
+use crate::text_search::contains;
 
 const CHARACTERS_THAT_SHOW_DATA: usize = 16;
 const FEWEST_CHARACTERS_OF_A_CUT_LINE: usize = 12;
@@ -15,6 +16,12 @@ pub fn shows_encoded_data(line: &[u8]) -> bool {
     let behind_its_quotes = line.get(quoted..).unwrap_or_default();
     let starts_blank = line.first().is_some_and(u8::is_ascii_whitespace);
     is_data(behind_its_quotes) || (!starts_blank && is_data(&line))
+}
+
+pub fn holds_references(line: &[u8]) -> bool {
+    LETTERS_WRITTEN_AS_REFERENCES
+        .iter()
+        .any(|(written, _)| contains(line, written))
 }
 
 fn is_data(line: &[u8]) -> bool {

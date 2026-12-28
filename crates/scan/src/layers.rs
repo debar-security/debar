@@ -174,6 +174,7 @@ impl OwnBytesPass {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LayIn {
     AnEncodedBlock,
+    AnEncodedBlockOfAMessage,
     #[default]
     AnythingElse,
 }

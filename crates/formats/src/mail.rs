@@ -124,6 +124,7 @@ impl FormatModule for MailMessages {
     }
 }
 
+pub(crate) use marker_lines::is_a_binhex_notice;
 pub use messages_opened::MessagesOpened;
 pub use places_once_decoded::{
     BytesBefore, PlacesOnceDecoded, base64_is_the_same_once_decoded_up_to,

@@ -30,15 +30,17 @@ What a scan finds in files written out as text by `uuencode`, as a user of the s
 ## Encoded Data That No Block Holds Is Named
 
 - In a file that shows uuencoded data, a line of encoded data that belongs to no block names `uuencoded-file`: one behind an inner `end`, one that bare carriage returns hide in the first line, and one of a block that Debar does not read because of its mode, its quotes or its short lines.
-- So does a block in base64 that goes on after its padding, or whose lines break its groups of four characters, since decoders read it in more than one way. One reading of it is scanned.
+- So does a block in base64 that goes on after its padding, or whose lines break its groups of four characters, since decoders read it in more than one way. One reading of it is scanned, and in a block of a message each.
 - So does a line that belongs to no block and holds bytes no text holds, as a packed file does, or starts an RTF, PDF or XML document, a web page or a script.
 - In what a block holds, a `begin` line in other letters, with tabs for its spaces, or before a line shorter than a full one, names `uuencoded-file` when it has a mode and a name and a line of data follows it.
+- So does a line of data there that follows a `begin` line with a name and that neither the reader of uuencoded files nor, in a message, the reader of mail decodes.
+- An encrypted text or a BinHex file in a block of a message is named as `specs/mail-messages.lazyspec.md` says.
 - Words in any language, rules of dashes, padding and other lines that hold no encoded data name nothing.
 
 ## A Block In A Mail Message's Text Is Scanned Once
 
 - The blocks of a message's text are scanned as `specs/mail-messages.lazyspec.md` says, and not again as a uuencoded file's.
-- So is a block of a text that its first lines show to be a message and that no signature takes for one, and a message in such a block, however many hold each other.
+- So is a block of a text that its first lines show to be a message and that no signature takes for one, and a message in such a block, however many hold each other. A web page or any other content in such a block is read for blocks of its own.
 
 ## Encoded Blocks A Limit Leaves Out Are Named
 

@@ -3,25 +3,25 @@ use debar_formats::{
     AuxiliaryContentKept, BlocksHandedOn, BoundedMemory, ByteStore, CharacterReferences,
     ChargedList, ChargedRoom, ContainerEntry, ContentBeingScanned, ContentSwitches,
     ContextOfTheObject, Decoded, DecoderHistoryHeld, EncodedDataInAText, EncodedText,
-    ExecutableFacts, ExtentFound, Fact, FileInfector, FileSystemVolume, FormatModule, GrowingRoom,
-    HandedBack, HeaderCheck, HookPoints, ImportsDigested, ImportsWanted, InfectorLookedFor,
-    ItsMember, JudgedBytesInNoMember, LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail,
-    ListedMember, LzwStreams, MagistrBody, MembersReadInside, MessagesOpened, ModuleContext,
-    ModuleError, ModuleOutput, NamesOfMailParts, NormalisedText, Object, ObjectWindow,
-    ObjectWindows, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PartitionTablesOpened, PictureFingerprint, PlacesHandedOn, PlacesOnceDecoded,
-    ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
-    Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RoomAsked,
-    RoomForVersionInformation, RoomToMatchAlone, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded,
-    ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept,
-    Stage, StoreError, TablesRead, TakenByTheScan, TextsFoundToBePages, TriggerFacts, TrustJudged,
-    TrustJudgement, TrustMemory, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by,
-    disk_layouts_of, ends_told_by_the_format_of, executable_icons, fingerprint_picture,
-    formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
-    holds_the_start_of_an_encoded_block, links_in, office_document_in_xml,
-    only_text_belongs_behind_the_end_of, program_executable_facts, recognised_picture,
-    released_unfinished, run_program_charged, stands_unopened, unopened_format,
+    EncryptedContent, ExecutableFacts, ExtentFound, Fact, FileInfector, FileSystemVolume,
+    FormatModule, GrowingRoom, HandedBack, HeaderCheck, HeldByABlock, HookPoints, ImportsDigested,
+    ImportsWanted, InfectorLookedFor, ItsMember, JudgedBytesInNoMember, LeftByASwitch,
+    LeftOutOfAFind, Limit, LinesRead, LinesReadBy, LinksInMail, ListedMember, LzwStreams,
+    MagistrBody, MembersReadInside, MessagesOpened, ModuleContext, ModuleError, ModuleOutput,
+    NamesOfMailParts, NormalisedText, Object, ObjectWindow, ObjectWindows, PageScripts, Part,
+    PartBytes, PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint,
+    PlacesHandedOn, PlacesOnceDecoded, ProducedBytesHeld, Production, ProgramBounds,
+    ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom,
+    ReadingCharged, Regenerable, RoomAsked, RoomForVersionInformation, RoomToMatchAlone, RunEnd,
+    RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled,
+    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
+    TextsFoundToBePages, TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat,
+    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, ViewOf, WhereAVolumeIsSought,
+    WhyNoFingerprint, bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
+    fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
+    links_in, office_document_in_xml, only_text_belongs_behind_the_end_of,
+    program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
+    stands_unopened, unopened_format, what_a_block_holds,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -6339,9 +6339,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn uuencoded_data_in_its_text_opened(&mut self) -> Result<Flow, ScanFailure> {
+        let a_block_starts = self.a_block_starts_in_what_lay_in_one()?;
         let shown = match self.current_mut().uuencoded_data_shown.take() {
             Some(shown) => shown,
-            None if self.a_block_starts_in_what_lay_in_one()? => {
+            None if a_block_starts => {
                 return self.each_uuencoded_block_opened_by_its_readers(UuencodedDataShown {
                     first_at: None,
                     in_a: self.current_kind(),
@@ -6349,7 +6350,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             None => return Ok(Flow::Continue),
         };
-        if !KINDS_OF_PLAIN_TEXT.contains(&self.current_kind()) {
+        if !a_block_starts && !KINDS_OF_PLAIN_TEXT.contains(&self.current_kind()) {
             self.name_uuencoded_data(shown.first_at)?;
             return Ok(Flow::Continue);
         }
@@ -6371,15 +6372,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         shown: UuencodedDataShown,
     ) -> Result<Flow, ScanFailure> {
-        let blocks = BlocksHandedOn::of_a_text(
+        let mut blocks = BlocksHandedOn::of_a_text(
             shown.in_a,
             &BoundedMemory::sharing(
                 &self.held_beyond_the_reference,
                 self.settings.limits.extra_content.most_bytes_held,
             ),
         );
-        self.current_mut().blocks_handed_on = Some(Rc::new(blocks));
         self.current_mut().being_read_for = BeingReadFor::ItsEncodedBlocks;
+        if self.what_a_part_of_it_lies_in() == LayIn::AnEncodedBlockOfAMessage {
+            blocks = blocks.with_each_reading_of_a_block();
+        }
+        self.current_mut().blocks_handed_on = Some(Rc::new(blocks));
         let flow = self.run_those(self.modules.claiming(ObjectKind::Uuencoded));
         self.current_mut().being_read_for = BeingReadFor::AnythingElse;
         flow
@@ -6387,36 +6391,86 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn what_a_part_of_it_lies_in(&self) -> LayIn {
         let current = self.current();
-        if current.being_read_for == BeingReadFor::ItsEncodedBlocks
-            || current.kind == Some(ObjectKind::Uuencoded)
+        let is_of_a_message = current.lay_in == LayIn::AnEncodedBlockOfAMessage
+            || current
+                .kind
+                .is_some_and(|kind| MAIL_MESSAGE_KINDS.contains(&kind));
+        if current.being_read_for != BeingReadFor::ItsEncodedBlocks
+            && current.kind != Some(ObjectKind::Uuencoded)
         {
-            LayIn::AnEncodedBlock
-        } else {
             LayIn::AnythingElse
+        } else if is_of_a_message {
+            LayIn::AnEncodedBlockOfAMessage
+        } else {
+            LayIn::AnEncodedBlock
         }
     }
 
-    fn a_block_starts_in_what_lay_in_one(&mut self) -> Result<bool, ScanFailure> {
+    fn a_block_is_sought_in_what_lay_in_one(&self) -> Result<bool, ScanFailure> {
         let kind = self.current_kind();
-        let may_hold_one = self.current().lay_in == LayIn::AnEncodedBlock
-            && (KINDS_OF_PLAIN_TEXT.contains(&kind) || kind == ObjectKind::BinaryData)
+        let its_lines_are_looked_at = match self.current().lay_in {
+            LayIn::AnythingElse => false,
+            LayIn::AnEncodedBlock => KINDS_LOOKED_THROUGH_FOR_BLOCKS.contains(&kind),
+            LayIn::AnEncodedBlockOfAMessage => kind != ObjectKind::Uuencoded,
+        };
+        Ok(its_lines_are_looked_at
             && self.asks_for_what_the_reference_passes_over()
-            && !self.is_a_text_of_a_message()
-            && self.uuencoded_data_is_opened()?;
-        if !may_hold_one {
+            && (MAIL_MESSAGE_KINDS.contains(&kind) || !self.is_a_text_of_a_message())
+            && self.uuencoded_data_is_opened()?)
+    }
+
+    fn a_block_starts_in_what_lay_in_one(&mut self) -> Result<bool, ScanFailure> {
+        if !self.a_block_is_sought_in_what_lay_in_one()? {
             return Ok(false);
         }
+        let kind = self.current_kind();
+        let is_mail = MAIL_MESSAGE_KINDS.contains(&kind);
+        let read_by = if is_mail {
+            LinesReadBy::TheReaderOfMail
+        } else {
+            LinesReadBy::TheReaderOfUuencodedFiles
+        };
         let read_apart = self
             .current()
             .bytes
             .clone()
             .read_again_and_metered_by(self.work_beyond_the_reference());
-        match holds_the_start_of_an_encoded_block(&read_apart, kind) {
-            Ok(starts) => Ok(starts),
+        let held = match what_a_block_holds(&read_apart, kind, read_by) {
+            Ok(held) => held,
             Err(failure) => {
                 let parent = self.current().id;
                 self.left_out_of_the_queue(extra_content_left_out_by(failure.into())?, parent);
-                Ok(false)
+                return Ok(false);
+            }
+        };
+        let is_of_a_message = self.current().lay_in == LayIn::AnEncodedBlockOfAMessage;
+        if is_of_a_message && !is_mail {
+            self.name_what_the_mail_reader_names(held);
+        }
+        if held.data_to_read_or_name && is_mail {
+            self.name_uuencoded_data(None)?;
+        }
+        Ok(held.data_to_read_or_name && !is_mail)
+    }
+
+    fn name_what_the_mail_reader_names(&mut self, held: HeldByABlock) {
+        let encrypted = Fact::Encrypted {
+            content: EncryptedContent::MailPart,
+            decryptable: false,
+        };
+        let binhex_is_opened = self
+            .current()
+            .opened_at_a_mark_as
+            .contains(&ObjectKind::BinHex);
+        for (is_held, fact) in [
+            (held.encrypted_text, encrypted),
+            (
+                held.binhex_file && !binhex_is_opened,
+                Fact::Unsupported(Unsupported::BinhexFile),
+            ),
+        ] {
+            if is_held && let Some(left) = left_unscanned_by(fact) {
+                self.record_left_unscanned(left);
             }
         }
     }
@@ -7676,6 +7730,20 @@ pub(crate) const KINDS_OPENED_AND_NAMED_ALL_THE_SAME: [ObjectKind; 5] = [
     ObjectKind::MasterBootRecord,
     ObjectKind::GuidPartitionTable,
     ObjectKind::ApplePartitionMap,
+];
+const KINDS_LOOKED_THROUGH_FOR_BLOCKS: [ObjectKind; 12] = [
+    ObjectKind::Text,
+    ObjectKind::TextUtf8,
+    ObjectKind::TextUtf16LittleEndian,
+    ObjectKind::TextUtf16BigEndian,
+    ObjectKind::BinaryData,
+    ObjectKind::Html,
+    ObjectKind::HtmlUtf16,
+    ObjectKind::RichText,
+    ObjectKind::Script,
+    ObjectKind::PostScript,
+    ObjectKind::Mail,
+    ObjectKind::Mhtml,
 ];
 const KINDS_OF_TWO_BYTES_A_CHARACTER: [ObjectKind; 2] = [
     ObjectKind::TextUtf16LittleEndian,

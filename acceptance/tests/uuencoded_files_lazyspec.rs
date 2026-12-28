@@ -451,6 +451,7 @@ fn encoded_data_that_no_block_holds_is_named() {
     }
     a_block_announced_otherwise_in_what_a_block_holds_is_named(&made, REQUIREMENT);
     data_cut_short_in_what_a_block_holds_is_named(&made, REQUIREMENT);
+    what_a_message_in_a_block_leaves_is_named(&made, REQUIREMENT);
     for behind in [
         "and other words\n",
         "\0\0\0\0\0\0\u{1a}",
@@ -486,6 +487,8 @@ fn a_block_announced_otherwise_in_what_a_block_holds_is_named(
         (full.replacen("begin ", "begin\t", 1), true),
         (full.replacen("begin", "BEGIN", 1), true),
         (short.replacen("begin", "Begin", 1), true),
+        (full.replacen("begin 644 a", "begin a.exe", 1), true),
+        (full.replacen("begin 644 a", "begin rw- a.exe", 1), true),
         (short, true),
         (full, false),
         (
@@ -512,6 +515,34 @@ fn a_block_announced_otherwise_in_what_a_block_holds_is_named(
                 assert_eq!(named_in(&record), named, "{requirement}: {inner}: {record}");
             }
         }
+    }
+}
+
+fn what_a_message_in_a_block_leaves_is_named(
+    made: &(ScratchDirectory, CompiledImage),
+    requirement: &str,
+) {
+    let header = b"From: a@b.c\nTo: d@e.f\nSubject: s\n\n";
+    let block = uuencoded("b", &words(40));
+    let written_as_html = String::from_utf8(block.clone())
+        .unwrap()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;");
+    let encrypted = b"words\n-----BEGIN PGP MESSAGE-----\n\nhQEMA\n-----END PGP MESSAGE-----\n";
+    for (held, named) in [
+        ([header, &block[..]].concat(), vec![]),
+        (
+            [header, &each_line_after("X", &block)[..]].concat(),
+            vec!["uuencoded-file"],
+        ),
+        (
+            [header, written_as_html.as_bytes()].concat(),
+            vec!["uuencoded-file"],
+        ),
+        (encrypted.to_vec(), vec!["encrypted-mail-part"]),
+    ] {
+        let record = scanned(made, &a_message_known_by_its_header(&held), &[]);
+        assert_eq!(named_in(&record), named, "{requirement}: {record}");
     }
 }
 
@@ -600,6 +631,12 @@ fn a_block_in_a_mail_messages_text_is_scanned_once() {
         each_line_after("X", &block),
         [b"\x01\x02\n", &block[..]].concat(),
         [&b"BEGIN"[..], &block[5..]].concat(),
+        [
+            b"<html><body><pre>\n",
+            &block[..],
+            b"</pre></body></html>\n",
+        ]
+        .concat(),
         [
             &b"\0\x01\x02\x80\xff\n".repeat(3),
             &b"BEGIN"[..],

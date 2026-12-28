@@ -9,7 +9,7 @@ mod prefixed_blocks;
 mod start_of_a_block;
 mod what_was_left;
 
-pub use start_of_a_block::holds_the_start_of_an_encoded_block;
+pub use start_of_a_block::{HeldByABlock, LinesReadBy, what_a_block_holds};
 
 use std::rc::Rc;
 
