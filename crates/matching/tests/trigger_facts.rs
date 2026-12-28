@@ -665,27 +665,68 @@ fn work_running_out_while_places_are_counted_is_never_taken_for_no_match() {
     assert!(ran_out > 0);
 }
 
-fn in_parts_with_alternatives_before_the_bytes_that_place_the_last(
+fn form_with_alternatives_before_the_bytes_that_place_the_last(
+    begins: u8,
     lengths: &[usize],
-) -> Subsignature {
+    placed_by: &[u8],
+) -> Pattern {
     let mut elements = bytes(b"XY");
     elements.push(PatternElement::PartBreak {
         minimum: 0,
         maximum: None,
     });
-    elements.extend(bytes(&[0; 4]));
+    elements.extend(bytes(&[begins; 4]));
     elements.push(PatternElement::Choice(
         lengths
             .iter()
             .map(|length| vec![MaskedByte::ANY; *length])
             .collect(),
     ));
-    elements.extend(bytes(b"ABC"));
+    elements.extend(bytes(placed_by));
+    pattern(elements)
+}
+
+fn in_parts_with_alternatives_before_the_bytes_that_place_the_last(
+    lengths: &[usize],
+) -> Subsignature {
     Subsignature::Content(ContentSubsignature {
         in_either_case: false,
         placement: Placement::Anywhere,
-        patterns: vec![pattern(elements)],
+        patterns: vec![form_with_alternatives_before_the_bytes_that_place_the_last(
+            0, lengths, b"ABC",
+        )],
     })
+}
+
+#[test]
+fn a_trigger_is_told_of_a_place_found_far_below_one_counted_before() {
+    let longest = 300;
+    let image = trigger_image(
+        &leaf(0),
+        &[in_parts_with_alternatives_before_the_bytes_that_place_the_last(&[longest, 1])],
+    );
+    let mut object = b"XY\0\0\0\0\0\0ABC".to_vec();
+    object.resize(b"XY\0\0\0\0".len() + longest, b'.');
+    object.extend(b"ABC");
+    assert_eq!(facts(&image, &object), [seen(2, 0)]);
+}
+
+#[test]
+fn a_trigger_of_two_forms_is_told_of_the_places_of_both() {
+    let lengths = [10_000, 1];
+    let image = trigger_image(
+        &leaf(0),
+        &[Subsignature::Content(ContentSubsignature {
+            in_either_case: false,
+            placement: Placement::Anywhere,
+            patterns: vec![
+                form_with_alternatives_before_the_bytes_that_place_the_last(0, &lengths, b"ABC"),
+                form_with_alternatives_before_the_bytes_that_place_the_last(1, &lengths, b"DEF"),
+            ],
+        })],
+    );
+    let object = b"XY\0\0\0\0.ABC\x01\x01\x01\x01.DEF";
+    assert_eq!(facts(&image, object), [seen(2, 0)]);
 }
 
 #[test]

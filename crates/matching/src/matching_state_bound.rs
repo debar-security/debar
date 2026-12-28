@@ -172,4 +172,16 @@ mod tests {
                     .saturating_mul(1_000)
         );
     }
+
+    #[test]
+    fn the_places_an_image_states_for_its_programs_add_the_memory_they_take() {
+        let stating = |program_trigger_place_bytes| {
+            matching_state_of(MatchingCounts {
+                program_trigger_place_bytes,
+                ..MatchingCounts::default()
+            })
+        };
+
+        assert_eq!(stating(1_000).saturating_sub(stating(0)), 1_000);
+    }
 }
