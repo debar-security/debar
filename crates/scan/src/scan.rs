@@ -14,11 +14,12 @@ use debar_formats::{
     Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RoomAsked,
     RoomForVersionInformation, RoomToMatchAlone, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded,
     ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept,
-    SoughtInAText, Stage, StoreError, TablesRead, TakenByTheScan, TextInMail, TextsFoundToBePages,
-    TextsInMail, TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat, Unpacker,
-    UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint,
-    bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
-    fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
+    SoughtInAText, Stage, StoreError, TablesRead, TakenByTheScan, TextInMail,
+    TextWithEncodedBlocks, TextsFoundToBePages, TextsInMail, TriggerFacts, TrustJudged,
+    TrustJudgement, TrustMemory, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
+    UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by,
+    disk_layouts_of, ends_told_by_the_format_of, executable_icons, fingerprint_picture,
+    formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
     is_one_plain_uuencoded_block, office_document_in_xml, program_executable_facts,
     recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
@@ -327,10 +328,6 @@ fn scan_stopped_by(
         kept_to_match_alone: &kept_to_match_alone,
         extra_ledger: None,
         extra_work: &extra_work,
-        plain_form_work: ExtraWork::allowing(
-            settings.limits.extra_content.longest_added_scan,
-            stop.cloned(),
-        ),
         scanned_for,
         content: Content::Required,
         waiting: VecDeque::new(),
@@ -916,18 +913,20 @@ struct WaitingObject<'o> {
     text: Option<TextId>,
 }
 
+pub(crate) const MOST_BYTES_COPIED_TO_BE_READ_AGAIN: u64 = 1024 * 1024;
+
 struct AfterAllElse<'r, 'o> {
     read_again: VecDeque<ReadAgainAfterAllElse<'r, 'o>>,
-    is_scanned: bool,
-    trust_work: ExtraWork,
+    copies: ProducedBytesHeld,
+    work_before_it: ExtraWork,
 }
 
 impl AfterAllElse<'_, '_> {
     fn none_yet(settings: &ScanSettings<'_>, stop: Option<&ScanStop>) -> Self {
         Self {
             read_again: VecDeque::new(),
-            is_scanned: false,
-            trust_work: ExtraWork::allowing(
+            copies: ProducedBytesHeld::default(),
+            work_before_it: ExtraWork::allowing(
                 settings.limits.extra_content.longest_added_scan,
                 stop.cloned(),
             ),
@@ -957,7 +956,6 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     kept_to_match_alone: &'b KeptBytesMeteredBy<'b>,
     extra_ledger: Option<Ledger>,
     extra_work: &'b ExtraWork,
-    plain_form_work: ExtraWork,
     scanned_for: ScannedFor,
     content: Content,
     waiting: VecDeque<WaitingObject<'o>>,
@@ -1060,9 +1058,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         while let Some(waiting) = self.waiting.pop_front() {
             self.omission_recorded_at(limit, waiting.place.parent(), OmittedContent::Extra);
         }
-        while let Some(read_again) = self.after_all_else.read_again.pop_front() {
-            self.omission_recorded_at(limit, read_again.place.parent(), OmittedContent::Extra);
-        }
     }
 
     fn extra_content_scanned(&mut self) -> Result<Flow, ScanFailure> {
@@ -1079,13 +1074,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn each_read_again_after_all_else(&mut self) -> Result<Flow, ScanFailure> {
-        self.after_all_else.is_scanned = true;
         while let Some(mut read_again) = self.after_all_else.read_again.pop_front() {
             let parent = read_again.place.parent();
             if self.ledger.scan_time_spent() {
-                self.after_all_else.read_again.push_front(read_again);
-                self.extra_content_left_waiting_named(Limit::AddedScanTime);
-                return Ok(Flow::Abort);
+                return Ok(Flow::Continue);
             }
             let held_while_read = read_again.room.take();
             let read = self.read_again_by(read_again);
@@ -1099,7 +1091,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     return Ok(Flow::Abort);
                 }
                 Ok(Flow::Continue) => {}
-                Err(failure) if failure.ends_only_the_object_it_came_from() => {
+                Err(failure) if failure.ends_only_a_reading_after_all_else() => {
                     self.record_the_limit_at(Limit::ExtraContentFailed, parent);
                 }
                 Err(failure) => return Err(failure),
@@ -1137,42 +1129,29 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
-    fn read_last(&mut self, module: &'r dyn FormatModule) -> Result<Flow, ScanFailure> {
-        if !self.asks_for_what_the_reference_passes_over() {
+    fn read_last(
+        &mut self,
+        module: &'r dyn FormatModule,
+        parts: &mut dyn PartSource<'o>,
+    ) -> Result<Flow, ScanFailure> {
+        if !self.asks_for_what_the_reference_passes_over()
+            || self.has_no_place_for_one_more_read_again()
+        {
             return Ok(Flow::Continue);
         }
-        let parent = self.current().id;
-        if self.has_no_place_for_one_more_read_again() {
-            self.left_out_of_the_queue(Limit::ExtraFiles, parent);
-            return Ok(Flow::Continue);
-        }
-        let trust_work = self.after_all_else.trust_work.meter();
-        match self.trusted_above_without_charge_to_required_content(&trust_work) {
-            Ok(false) => {}
+        let work = self.after_all_else.work_before_it.meter();
+        let waits = match self.trusted_above_without_charge_to_required_content(&work) {
             Ok(true) => return Ok(Flow::Continue),
-            Err(failure) => {
-                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
-                return Ok(Flow::Continue);
-            }
-        }
-        let work = self.extra_work.meter();
-        let bytes = self.current().bytes.clone();
-        let is_held_for_required_content =
-            matches!(self.content, Content::Required) && bytes.is_kept();
-        let held = if is_held_for_required_content || bytes.waits_holding_only_its_place() {
-            HeldWhileItWaits::InPlace(bytes.read_again_and_metered_by(work))
-        } else if self.after_all_else.is_scanned {
-            self.found_held_while_it_waits(bytes, &work)?
-        } else {
-            HeldWhileItWaits::LeftOut(Limit::ExtraSize)
+            Ok(false) => self.waits_to_be_read_again(parts, &work),
+            Err(failure) => Err(failure),
         };
-        let (bytes, room) = match held {
-            HeldWhileItWaits::InPlace(bytes) => (bytes, None),
-            HeldWhileItWaits::Held { bytes, room } => (bytes, Some(room)),
-            HeldWhileItWaits::LeftOut(limit) => {
-                self.left_out_of_the_queue(limit, parent);
+        let (bytes, room) = match waits {
+            Ok(Some(waits)) => waits,
+            Ok(None) => return Ok(Flow::Continue),
+            Err(failure) if failure.ends_only_a_reading_after_all_else() => {
                 return Ok(Flow::Continue);
             }
+            Err(failure) => return Err(failure),
         };
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
         let read_again = ReadAgainAfterAllElse {
@@ -1186,6 +1165,25 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(Flow::Continue)
     }
 
+    fn waits_to_be_read_again(
+        &self,
+        parts: &mut dyn PartSource<'o>,
+        work: &WorkMeter,
+    ) -> Result<Option<(Object<'o>, Option<ChargedRoom>)>, ScanFailure> {
+        let read_with = self.extra_work.meter();
+        let bytes = &self.current().bytes;
+        if bytes.is_read_from_the_scanned_input() {
+            let bytes = bytes.clone().read_again_and_metered_by(read_with);
+            return Ok(Some((bytes, None)));
+        }
+        let copies = &self.after_all_else.copies;
+        let most = MOST_BYTES_COPIED_TO_BE_READ_AGAIN.saturating_sub(copies.bytes());
+        Ok(parts.copy_to_read_again(most, work.clone())?.map(|copy| {
+            let room = ChargedRoom::charged_to(copies, bytes_held_by(&copy));
+            (Object::held(copy, read_with), Some(room))
+        }))
+    }
+
     fn has_no_place_for_one_more_read_again(&self) -> bool {
         let held = self
             .waiting
@@ -1195,14 +1193,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn give_up_what_is_read_again_for_one_more_waiting(&mut self) {
-        if self.has_no_place_for_one_more_read_again()
-            && let Some(given_up) = self.after_all_else.read_again.pop_back()
-        {
-            self.omission_recorded_at(
-                Limit::ExtraFiles,
-                given_up.place.parent(),
-                OmittedContent::Extra,
-            );
+        if self.has_no_place_for_one_more_read_again() {
+            self.after_all_else.read_again.pop_back();
         }
     }
 
@@ -2865,7 +2857,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             Ok(Some(ModuleOutput::TextReadAsAPage(text))) => self.text_in_mail(text, run, room)?,
             Ok(Some(ModuleOutput::Links(links))) => self.links_checked(links)?,
-            Ok(Some(ModuleOutput::ReadAgainAfterAllElse(module))) => self.read_last(module)?,
+            Ok(Some(ModuleOutput::ReadAgainAfterAllElse(by))) => self.read_last(by, parts)?,
             Ok(Some(ModuleOutput::EmbeddedCertificate(certificate))) => {
                 run.blocked.saw(self.blocking_rules()?, &certificate);
                 Flow::Continue
@@ -6504,7 +6496,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .current()
             .bytes
             .clone()
-            .read_again_and_metered_by(self.plain_form_work.meter());
+            .read_again_and_metered_by(self.after_all_else.work_before_it.meter());
         match is_one_plain_uuencoded_block(&read_apart) {
             Ok(is_plain) => Ok(is_plain),
             Err(failure) => extra_content_left_out_by(failure.into()).map(|_| false),
@@ -6551,11 +6543,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn each_uuencoded_block_opened(&mut self) -> Result<Flow, ScanFailure> {
-        let can_wait = self.current().bytes.waits_holding_only_its_place();
-        if !can_wait && !self.after_all_else.is_scanned {
-            return Ok(Flow::Continue);
-        }
-        self.read_last(&ENCODED_BLOCKS)
+        let mut text = TextWithEncodedBlocks(self.current().bytes.clone());
+        self.read_last(&ENCODED_BLOCKS, &mut text)
     }
 
     fn pass(
@@ -7641,6 +7630,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             (verdict, _) => verdict,
         };
+        let work_spent_on_extra_content = self.work_spent_on_extra_content();
         let Results {
             strong: mut reported,
             potentially_unwanted,
@@ -7669,13 +7659,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .saturating_add(self.ledger.program_work_spent())
                 .saturating_add(self.matched_alone.work_spent())
                 .saturating_add(self.matched_alone.program_work_spent())
-                .saturating_add(self.extra_work.spent())
+                .saturating_add(work_spent_on_extra_content)
                 .saturating_add(self.accounts.work().spent()),
-            work_spent_on_extra_content: self.extra_work.spent(),
+            work_spent_on_extra_content,
             pages_opened_from_the_spill: self.kept.pages_opened_from_the_spill(),
             most_bytes_kept: self.kept.most_bytes_kept(),
             most_extra_bytes_held: self.held_beyond_the_reference.most_bytes(),
         }
+    }
+
+    fn work_spent_on_extra_content(&self) -> u64 {
+        self.extra_work
+            .spent()
+            .saturating_add(self.after_all_else.work_before_it.spent())
     }
 
     fn sighted(&mut self, sight: Sight) {

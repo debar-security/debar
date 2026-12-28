@@ -27,6 +27,12 @@ What Debar scans beyond what the signature format's reference scanner scans, and
 - A file whose hash is listed as a false positive is `clean`, however much extra content they leave out.
 - None of them changes what the file's other objects give.
 
+## What Is Read Again After All Else Takes No Place From Other Extra Content
+
+- An object a format reads once more after all else, such as a text named for its uuencoded data (`specs/uuencoded-files.lazyspec.md`), is read when no other extra content waits. What is found in it is scanned at once, as extra content.
+- It counts among the objects that wait under `limits.extra-content-objects`. Where one more object is found while that many wait, the last one that waits to be read again gives up its place.
+- What it waits with takes nothing of `memory.extra-content`, and what it is read with is spent of `limits.extra-content-work` only after the other extra content. Where that is spent by then, it is not read again. An object that is not read again is named for what its other readings left out, and for nothing more.
+
 ## limits.scan-work And limits.extra-content-work Each Say A Scan With Extra Content Can Do The Work Of Both
 
 - What `debar settings --describe` says `limits.scan-work` does and what it says `limits.extra-content-work` does each say that a scan with extra content can do the work of `limits.scan-work` and `limits.extra-content-work` together.

@@ -5,7 +5,7 @@ mod one_byte_a_character;
 mod one_plain_block;
 mod prefixed_blocks;
 
-pub use encoded_blocks::{ENCODED_BLOCKS, EncodedBlocks};
+pub use encoded_blocks::{ENCODED_BLOCKS, EncodedBlocks, TextWithEncodedBlocks};
 pub use one_plain_block::is_one_plain_uuencoded_block;
 
 use debar_image::ObjectKind;

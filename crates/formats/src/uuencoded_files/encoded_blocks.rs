@@ -1,4 +1,6 @@
 use debar_image::ObjectKind;
+use debar_matching::WorkMeter;
+use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
@@ -33,6 +35,29 @@ impl FormatModule for EncodedBlocks {
             in_two_bytes_too: blocks.is_some().then_some(text),
             blocks,
         }))
+    }
+}
+
+pub struct TextWithEncodedBlocks<'o>(pub Object<'o>);
+
+impl<'o> PartSource<'o> for TextWithEncodedBlocks<'o> {
+    fn next(&mut self, _: &mut ModuleContext) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        Ok(None)
+    }
+
+    fn copy_to_read_again(
+        &mut self,
+        most_bytes: u64,
+        work: WorkMeter,
+    ) -> Result<Option<Vec<u8>>, InputError> {
+        let length = self.0.length();
+        if length > most_bytes {
+            return Ok(None);
+        }
+        let mut copy = vec![0; usize::try_from(length).unwrap_or(0)];
+        let text = self.0.clone().read_again_and_metered_by(work);
+        text.read_at(0, &mut copy)?;
+        Ok(Some(copy))
     }
 }
 

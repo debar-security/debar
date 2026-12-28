@@ -293,7 +293,8 @@ pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use tnef::{TNEF_FILES, TnefFiles};
 pub use unopened_format::{UnopenedFormat, unopened_format};
 pub use uuencoded_files::{
-    ENCODED_BLOCKS, EncodedBlocks, UUENCODED_FILES, UuencodedFiles, is_one_plain_uuencoded_block,
+    ENCODED_BLOCKS, EncodedBlocks, TextWithEncodedBlocks, UUENCODED_FILES, UuencodedFiles,
+    is_one_plain_uuencoded_block,
 };
 pub use where_it_ends::{
     EndsOfAnObject, WhereItEnds, ends_told_by_the_format_of, is_followed_behind_another,

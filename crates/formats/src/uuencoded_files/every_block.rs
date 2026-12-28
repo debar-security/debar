@@ -4,11 +4,10 @@ use std::rc::Rc;
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::accounts::{DecodingEnd, ReadFrom, WhereItLies};
 use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
 use crate::encoded_lines::decoded_text::{DecodedLast, DecodedText};
-use crate::encoded_lines::decoding::{Decoding, EncodedLines};
+use crate::encoded_lines::decoding::EncodedLines;
 use crate::encoded_lines::encoded_blocks::{BlockEnded, BlockSearch, EncodedBlock, starts_a_block};
 use crate::encoded_lines::lines::{LineReader, RawLine, Reading, charge_work_on};
 use crate::encoded_text::characters_before_a_quoted_line;
@@ -23,7 +22,6 @@ use crate::uuencoded_files::prefixed_blocks::{EndedBehindAPrefix, PrefixedBlocks
 const UTF_8_MARK: &[u8] = b"\xef\xbb\xbf";
 const WORK_OF_LOOKING_FOR_BLOCKS_IN_A_LINE_IN_BYTES: usize = 48;
 const WORK_OF_A_BLOCK_IN_BYTES: usize = 1024;
-const BYTES_WRITTEN_TOGETHER: usize = 8 * 1024;
 
 struct Characters {
     first_at: u64,
@@ -46,7 +44,6 @@ pub struct EveryBlock<'o> {
     prefixed: Option<PrefixedBlocks>,
     a_line_goes_on: bool,
     read_by_another_walk: Option<OneByteACharacter<'o>>,
-    is_made_again_as_it_is_read: bool,
     decoded_last: Option<Rc<DecodedLast>>,
     found: VecDeque<EncodedLines>,
     finished: bool,
@@ -71,10 +68,9 @@ impl<'o> EveryBlock<'o> {
             first_at: 0,
             bytes_each: 1,
         };
-        let is_regenerated = text.is_regenerated();
         Ok(Some(Self {
             read_by_another_walk: wide,
-            ..Self::of(text, is_regenerated, characters, read_already)
+            ..Self::of(text, characters, read_already)
         }))
     }
 
@@ -93,21 +89,15 @@ impl<'o> EveryBlock<'o> {
                 bytes_each: 2,
             };
             let text = Object::kept(Rc::new(wide), beyond.work());
-            Self::of(text, written.is_regenerated(), characters, None)
+            Self::of(text, characters, None)
         }))
     }
 
-    fn of(
-        text: Object<'o>,
-        is_made_again_as_it_is_read: bool,
-        characters: Characters,
-        read_already: Option<LinesOfABlock>,
-    ) -> Self {
+    fn of(text: Object<'o>, characters: Characters, read_already: Option<LinesOfABlock>) -> Self {
         Self {
             lines: LineReader::new(&text, 0, text.length(), Reading::Again),
             text,
             characters,
-            is_made_again_as_it_is_read,
             read_already,
             search: BlockSearch::default(),
             prefixed: None,
@@ -282,11 +272,7 @@ impl<'o> EveryBlock<'o> {
             return Err(ModuleError::Store(StoreError::Refused(limit)));
         }
         charge_work_on(&self.text, WORK_OF_A_BLOCK_IN_BYTES)?;
-        let bytes = if self.is_made_again_as_it_is_read {
-            self.kept_whole(lines, beyond)?
-        } else {
-            self.made_again_as_it_is_read(lines, beyond)?
-        };
+        let bytes = self.made_again_as_it_is_read(lines, beyond)?;
         Ok((bytes.length() > 0).then_some(Part {
             bytes,
             role: PartRole::Child {
@@ -294,31 +280,6 @@ impl<'o> EveryBlock<'o> {
                 found_by: FoundBy::DebarAlone,
             },
         }))
-    }
-
-    fn kept_whole(
-        &mut self,
-        lines: EncodedLines,
-        beyond: &ModuleContext,
-    ) -> Result<PartBytes<'o>, ModuleError> {
-        let mut production = beyond.produce()?;
-        let mut decoding = Decoding::of(&self.text, lines);
-        let mut piece = Vec::new();
-        while decoding.next_line(&mut piece)? {
-            if piece.len() >= BYTES_WRITTEN_TOGETHER {
-                production.write(&piece)?;
-                piece.clear();
-            }
-        }
-        production.write(&piece)?;
-        let kept = production.finished();
-        let mut where_read = WhereItLies::noted_in(beyond.accounts());
-        where_read.read_on_from(self.window_of(lines));
-        Ok(PartBytes::Decoded {
-            kept,
-            from: ReadFrom::TheObject(Box::new(where_read)),
-            ended: DecodingEnd::WhereTheFormatEndsIt,
-        })
     }
 
     fn made_again_as_it_is_read(

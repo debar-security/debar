@@ -5,6 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::io::Write as _;
 use std::path::Path;
 
 use acceptance::uuencoded_text::{each_line_after, in_base64, lines_without_an_end, uuencoded};
@@ -13,6 +14,8 @@ use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
     native_scan, scratch_directory, write_file,
 };
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -78,6 +81,12 @@ fn words(count: usize) -> Vec<u8> {
     (0..count)
         .flat_map(|line| format!("line {line} of an encoded file\n").into_bytes())
         .collect()
+}
+
+fn in_gzip(text: &[u8]) -> Vec<u8> {
+    let mut packed = GzEncoder::new(Vec::new(), Compression::default());
+    packed.write_all(text).unwrap();
+    packed.finish().unwrap()
 }
 
 fn in_utf_16(text: &[u8]) -> Vec<u8> {
@@ -505,6 +514,35 @@ fn a_block_in_a_mail_messages_text_is_scanned_once() {
 }
 
 #[test]
+fn every_encoded_block_of_a_text_is_scanned_in_native_mode_while_its_copy_fits() {
+    const REQUIREMENT: &str = "Every Encoded Block Of A Text Is Scanned In Native Mode";
+    const MOST_BYTES_COPIED: usize = 1024 * 1024;
+    let made = databases("uuencoded-copied-texts");
+    let block = uuencoded("b", &[words(50), b"MEMBERBODY\n".to_vec()].concat());
+    let text_of = |length: usize| {
+        let line = b"other words of a text\n";
+        let mut text: Vec<u8> = line.iter().copied().cycle().take(length).collect();
+        text.truncate(length - block.len() - 1);
+        [&text, &b"\n"[..], &block].concat()
+    };
+    for (length, verdict) in [
+        (MOST_BYTES_COPIED, "detected"),
+        (MOST_BYTES_COPIED + 1, "incomplete"),
+    ] {
+        let text = text_of(length);
+        let record = scanned(&made, &in_gzip(&text), &[]);
+        assert_eq!(record["verdict"], verdict, "{REQUIREMENT}: {record}");
+        assert_eq!(
+            named_in(&record),
+            ["uuencoded-file"],
+            "{REQUIREMENT}: {record}"
+        );
+        let as_it_stands = scanned(&made, &text, &[]);
+        assert_eq!(as_it_stands["verdict"], "detected", "{REQUIREMENT}");
+    }
+}
+
+#[test]
 fn encoded_blocks_a_limit_leaves_out_are_named() {
     const REQUIREMENT: &str = "Encoded Blocks A Limit Leaves Out Are Named";
     let made = databases("uuencoded-limits");
@@ -512,7 +550,6 @@ fn encoded_blocks_a_limit_leaves_out_are_named() {
         .flat_map(|at| uuencoded("a", &words(at + 5)))
         .collect::<Vec<u8>>();
     let nested = (0..5).fold(words(5), |inner, _| uuencoded("a", &inner));
-    let large_in_base64 = in_base64("a", &in_base64("a", &words(20_000)));
     for (case, text, setting, limit) in [
         (
             "many blocks",
@@ -522,9 +559,9 @@ fn encoded_blocks_a_limit_leaves_out_are_named() {
         ),
         ("nested", &nested, "--limits.depth=3", "depth"),
         (
-            "nested in base64, too large to hold",
-            &large_in_base64,
-            "--memory.extra-content=256KiB",
+            "no memory to decode in",
+            &many,
+            "--memory.extra-content=1KiB",
             "extra-content",
         ),
     ] {

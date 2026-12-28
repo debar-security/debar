@@ -204,7 +204,7 @@ fn what_is_read_again_after_all_else_takes_no_place_from_other_extra_content() {
             "{REQUIREMENT}: it leaves its place to the other objects"
         );
         assert_eq!(found.read_again, 0, "{REQUIREMENT}");
-        assert_eq!(named(&report), [Limit::ExtraFiles], "{REQUIREMENT}");
+        assert_eq!(named(&report), [], "{REQUIREMENT}");
 
         let (found, report) = scanned_within(
             ExtraContentLimits {

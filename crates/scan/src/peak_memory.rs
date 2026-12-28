@@ -13,7 +13,9 @@ use crate::byte_store::CHUNK_LENGTH;
 use crate::bytes_holding_nothing::BYTES_HOLDING_NOTHING_REMEMBERED_BYTES;
 use crate::carried_bytes::EmbeddedObjectFound;
 use crate::layers::{MemberLeftOut, StartOfAMember};
-use crate::scan::{HASH_TRUST_GRANTED_BYTES, WAITING_OBJECT_BYTES};
+use crate::scan::{
+    HASH_TRUST_GRANTED_BYTES, MOST_BYTES_COPIED_TO_BE_READ_AGAIN, WAITING_OBJECT_BYTES,
+};
 use crate::settings::ScanSettings;
 
 pub const SCAN_FIXED_STATE_BYTES: u64 = 8 * 1024 * 1024;
@@ -81,6 +83,7 @@ impl ScanSettings<'_> {
             limits.most_signature_trust_memory,
             limits.largest_program_state,
             Some(limits.extra_content.most_bytes_held),
+            Some(MOST_BYTES_COPIED_TO_BE_READ_AGAIN),
         ]
         .into_iter()
         .try_fold(0u64, |sum, term| sum.checked_add(term?))
