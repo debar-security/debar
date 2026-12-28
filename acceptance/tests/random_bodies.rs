@@ -12,7 +12,7 @@ use std::path::Path;
 use acceptance::{comparison_report_with, compile, detections, target_directory, write_file};
 
 const SIGNATURES: usize = 400;
-const SMALL_FILES: usize = 100;
+const SMALL_FILES: usize = 200;
 const FILES_OVER_A_BLOCK: usize = 3;
 const LETTERS: [u8; 4] = [0x81, 0x82, 0x91, 0x92];
 const FILLER: u8 = 0xF0;
@@ -158,14 +158,16 @@ impl Element {
         match random.below(6) {
             0 => {
                 let count = random.within(2..=3);
-                Self::OneOf(
-                    (0..count)
-                        .map(|_| {
-                            let length = random.within(1..=3);
-                            random.letters(length)
-                        })
-                        .collect(),
-                )
+                let mut strings: Vec<Vec<u8>> = (0..count)
+                    .map(|_| {
+                        let length = random.within(1..=3);
+                        random.letters(length)
+                    })
+                    .collect();
+                if random.one_in(3) {
+                    strings.insert(random.within(0..=count), Vec::new());
+                }
+                Self::OneOf(strings)
             }
             1 => {
                 let width = random.within(1..=2);
@@ -282,6 +284,29 @@ fn begins_with_two_single_bytes_after_longer_strings(elements: &[Element]) -> bo
         >= 2
 }
 
+fn found_by(elements: &[Element]) -> usize {
+    let fixed = |element: &Element| {
+        matches!(
+            element,
+            Element::Byte(Nibbles {
+                high: Some(_),
+                low: Some(_),
+            })
+        )
+    };
+    let together = |length: usize| {
+        (0..elements.len()).filter(move |start| {
+            elements
+                .get(*start..start + length)
+                .is_some_and(|run| run.iter().all(fixed))
+        })
+    };
+    together(3)
+        .next()
+        .or_else(|| together(2).next_back())
+        .unwrap()
+}
+
 struct Part {
     lone_before: Option<LoneByte>,
     elements: Vec<Element>,
@@ -338,10 +363,15 @@ impl Part {
             return BTreeSet::new();
         }
         let mut reached = BTreeSet::from([start]);
-        for element in &self.elements {
+        let found_by = found_by(&self.elements);
+        for (index, element) in self.elements.iter().enumerate() {
             reached = reached
                 .into_iter()
-                .flat_map(|at| element.ends(bytes, at))
+                .flat_map(|at| {
+                    let mut ends = element.ends(bytes, at);
+                    ends.retain(|end| index > found_by || *end > at);
+                    ends
+                })
                 .collect();
         }
         reached.retain(|end| {

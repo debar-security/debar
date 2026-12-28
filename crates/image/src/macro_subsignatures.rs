@@ -19,7 +19,6 @@ const LONGEST_MEETING_RUN: usize = 3;
 const THE_ONLY_PART: u32 = 0;
 const FIRST_OF_SEVERAL_PARTS: u32 = 1;
 const SHORTEST_MEETING_RUN: usize = 2;
-const BYTE_WITHOUT_ITS_CASE: u8 = !0x20;
 const ENDS_AFTER_THE_START: u32 = 0;
 const ENDS_BEFORE_THE_END: u32 = 1;
 const SEEN_FOR_A_GROUP: u32 = 0;
@@ -431,7 +430,7 @@ fn plain_byte(element: &PlacedElement<'_>) -> Option<u8> {
 }
 
 fn byte_of_either_case(byte: MaskedByte) -> Option<u8> {
-    (byte.is_exact() || byte.mask == BYTE_WITHOUT_ITS_CASE).then_some(byte.value)
+    byte.is_exact_but_for_its_case().then_some(byte.value)
 }
 
 fn plain_bytes_from<'e>(
@@ -843,7 +842,7 @@ mod tests {
 
     use super::*;
     use crate::byte_rarity::MatchedContent;
-    use crate::model::{Pattern, PatternElement};
+    use crate::model::{BYTE_WITHOUT_ITS_CASE, Pattern, PatternElement};
     use crate::pattern_program::segments_of;
 
     fn segment_written(body: &str) -> Segment {

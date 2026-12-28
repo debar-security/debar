@@ -162,6 +162,34 @@ pub struct TypingRules {
 pub struct TextNormalisation {
     pub normalised_in_pieces_of: u32,
     pub of_texts_found_to_be_pages: bool,
+    pub trusted: NormalisedTextTrusted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NormalisedTextTrusted {
+    WithItsTextAlone,
+    ByItsOwnHashToo,
+    ByItsOwnHashTooWhereUnwantedSignaturesAreMatched,
+}
+
+impl NormalisedTextTrusted {
+    const ALL: [Self; 3] = [
+        Self::WithItsTextAlone,
+        Self::ByItsOwnHashToo,
+        Self::ByItsOwnHashTooWhereUnwantedSignaturesAreMatched,
+    ];
+
+    const fn code(self) -> u32 {
+        match self {
+            Self::WithItsTextAlone => 0,
+            Self::ByItsOwnHashToo => 1,
+            Self::ByItsOwnHashTooWhereUnwantedSignaturesAreMatched => 2,
+        }
+    }
+
+    fn of_code(code: u32) -> Option<Self> {
+        Self::ALL.into_iter().find(|trusted| trusted.code() == code)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,6 +222,7 @@ struct KindsHeader {
     most_found_at_offsets: U32,
     text_normalised_in_pieces_of: U32,
     texts_found_to_be_pages_normalised: U32,
+    normalised_text_trusted: U32,
     kind_count: U32,
     group_count: U32,
     retype_count: U32,
@@ -398,6 +427,10 @@ pub fn build(
         texts_found_to_be_pages_normalised: U32::new(u32::from(
             text.is_some_and(|text| text.of_texts_found_to_be_pages),
         )),
+        normalised_text_trusted: U32::new(
+            text.map_or(NormalisedTextTrusted::WithItsTextAlone, |text| text.trusted)
+                .code(),
+        ),
         kind_count: U32::new(count(entries.len())?),
         group_count: U32::new(count(groups.len())?),
         retype_count: U32::new(count(retypes.len())?),
@@ -563,6 +596,8 @@ impl<'m> ObjectKinds<'m> {
                     normalised_in_pieces_of,
                     of_texts_found_to_be_pages: header.texts_found_to_be_pages_normalised.get()
                         != 0,
+                    trusted: NormalisedTextTrusted::of_code(header.normalised_text_trusted.get())
+                        .ok_or(KindsMalformed::Layout)?,
                 }),
             },
             entries,
@@ -737,8 +772,8 @@ mod tests {
 
     use super::{
         FOUND_BY_DEBAR_ALONE, FoundAtAnOffset, FoundBy, Hosts, KindDescription, KindsHeader,
-        KindsMalformed, KindsNotBuilt, OWN_BYTES_MATCHED, ObjectKind, ObjectKinds, OwnBytes,
-        RecognitionRank, build,
+        KindsMalformed, KindsNotBuilt, NormalisedTextTrusted, OWN_BYTES_MATCHED, ObjectKind,
+        ObjectKinds, OwnBytes, RecognitionRank, TextNormalisation, build,
     };
 
     const FLAGS_IN_AN_ENTRY_AT: usize = 6;
@@ -795,6 +830,28 @@ mod tests {
 
         assert!(matches!(
             kinds.describe(ObjectKind::AppleDiskImage),
+            Err(KindsMalformed::Layout)
+        ));
+    }
+
+    #[test]
+    fn an_image_that_states_no_known_trust_of_a_normalised_text_is_refused_when_read() {
+        const NONE_KNOWN: u8 = 9;
+        let text = TextNormalisation {
+            normalised_in_pieces_of: 4096,
+            of_texts_found_to_be_pages: true,
+            trusted: NormalisedTextTrusted::ByItsOwnHashToo,
+        };
+        let mut bytes = build(&BTreeMap::new(), None, Some(text), &BTreeMap::new()).unwrap();
+        assert_eq!(
+            ObjectKinds::read(&bytes).unwrap().text_normalisation(),
+            Some(text)
+        );
+
+        bytes[std::mem::offset_of!(KindsHeader, normalised_text_trusted)] = NONE_KNOWN;
+
+        assert!(matches!(
+            ObjectKinds::read(&bytes),
             Err(KindsMalformed::Layout)
         ));
     }
