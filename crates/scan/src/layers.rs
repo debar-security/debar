@@ -206,6 +206,12 @@ impl OwnBytesPass {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UuencodedData {
+    Shown,
+    NotShown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LedTo {
     Nothing,
     Something,
@@ -222,6 +228,8 @@ pub(crate) struct Layer<'o> {
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) hooks_reached_as: Option<ObjectKind>,
     pub(crate) opened_at_a_mark_as: Vec<ObjectKind>,
+    pub(crate) uuencoded_data: UuencodedData,
+    pub(crate) is_one_plain_uuencoded_block: Option<bool>,
     pub(crate) laid_out_as: Vec<ObjectKind>,
     pub(crate) tables_read: TablesRead,
     pub(crate) programs_waiting_at_its_hook_points: Vec<SignatureProgramId>,
@@ -335,6 +343,8 @@ impl<'o> Layer<'o> {
             kind: None,
             hooks_reached_as: None,
             opened_at_a_mark_as: Vec::new(),
+            uuencoded_data: UuencodedData::NotShown,
+            is_one_plain_uuencoded_block: None,
             laid_out_as: Vec::new(),
             tables_read: TablesRead::default(),
             programs_waiting_at_its_hook_points: Vec::new(),

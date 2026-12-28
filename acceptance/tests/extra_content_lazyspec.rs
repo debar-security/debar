@@ -15,6 +15,7 @@ use std::process::Command;
 
 use acceptance::coded_streams::imploded_with_a_copy_of_no_length;
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::uuencoded_text::uuencoded;
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
@@ -793,4 +794,46 @@ fn limits_scan_work_and_limits_extra_content_work_each_say_a_scan_with_extra_con
         let does = what_the_setting_does(&described, name);
         assert!(does.contains(SUM), "{REQUIREMENT}: {name} does {does}");
     }
+}
+
+#[test]
+fn a_uuencoded_text_read_again_after_all_else_takes_no_place_from_other_extra_content() {
+    const REQUIREMENT: &str =
+        "What Is Read Again After All Else Takes No Place From Other Extra Content";
+    const MOST_OBJECTS: usize = 5;
+    let in_an_archive = text_holding(b"", "a file in an archive behind a program", 9);
+    let in_a_text = text_holding(b"", "a file a text holds uuencoded", 9);
+    let (directory, compiled) = databases("extra-content-read-again", &in_an_archive, &in_a_text);
+    let program = self_extractor(&rar_archive(
+        Format::Rar5,
+        &[Entry::file("inside.txt", &in_an_archive)],
+    ));
+    let text = [&b"words\n"[..], &uuencoded("a", &in_a_text)].concat();
+    let texts = vec![Member::stored("text.txt", &text); 9];
+    let after_the_texts = [&texts[..], &[Member::stored("program.exe", &program)]].concat();
+    let alone = zip_archive(&[Member::stored("program.exe", &program)]);
+    let beside_texts = zip_archive(&after_the_texts);
+    let scanned = |archive: &[u8], settings: &[&str]| {
+        debar_scan(&directory, &compiled.image, archive, settings).detections
+    };
+
+    assert_eq!(
+        scanned(&beside_texts, &[]),
+        [MEMBER, INNER],
+        "{REQUIREMENT}"
+    );
+    let settings = (0..MOST_OBJECTS)
+        .map(|objects| format!("--limits.extra-content-objects={objects}"))
+        .chain(["--memory.extra-content=0B".to_owned()]);
+    let mut found_alone = 0;
+    for setting in settings {
+        let found = scanned(&alone, &[&setting]).contains(&MEMBER.to_owned());
+        found_alone += usize::from(found);
+        assert_eq!(
+            scanned(&beside_texts, &[&setting]).contains(&MEMBER.to_owned()),
+            found,
+            "{REQUIREMENT}: {setting}"
+        );
+    }
+    assert!((2..=MOST_OBJECTS).contains(&found_alone), "{REQUIREMENT}");
 }

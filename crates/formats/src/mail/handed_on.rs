@@ -1,7 +1,7 @@
 use crate::charged_list::ChargedList;
+use crate::encoded_lines::line_decoding::Decoding;
 use crate::held_bytes::BoundedMemory;
 use crate::mail::left_out::LeftOut;
-use crate::mail::line_decoding::Decoding;
 use crate::mail::output::Output;
 use crate::mail::stored::LinesGiven;
 

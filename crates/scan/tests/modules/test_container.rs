@@ -27,7 +27,7 @@ pub static MOST_READING_STATE_BYTES_HELD: AtomicU64 = AtomicU64::new(0);
 pub static READING_STATES_MADE: AtomicU64 = AtomicU64::new(0);
 pub const READING_STATE_LENGTH: u64 = 64 * 1024;
 
-pub const TEST_CONTAINER: ObjectKind = ObjectKind::CryptFf;
+pub const TEST_CONTAINER: ObjectKind = ObjectKind::MicrosoftSzdd;
 pub const FOUND_TEST_CONTAINER: ObjectKind = ObjectKind::SelfExtracting;
 pub const MAGIC: &[u8] = b"TOYC";
 pub const HEADER_LENGTH: u64 = 8;
@@ -1375,7 +1375,7 @@ pub fn describe_a_test_container_found_by_debar_alone(
 pub fn signed_test_container_image_builder() -> Result<ImageBuilder, BuildError> {
     let mut builder = test_container_image_builder()?;
     builder.set_engine_features(&[
-        EngineFeature::OtherCryptFf,
+        EngineFeature::ArchiveSzdd,
         EngineFeature::ExecutableCertificates,
     ]);
     builder.add_certificate_rule(CertificateRule {

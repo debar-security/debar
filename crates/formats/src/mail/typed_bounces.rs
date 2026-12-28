@@ -2,12 +2,13 @@ use debar_image::{MagicTable, ObjectKind, TypeMagic};
 use debar_platform::input::InputError;
 
 use crate::charged_list::{ChargedItems, ChargedList};
+use crate::encoded_lines::lines::{Reading, charge_work_on};
 use crate::held_bytes::BoundedMemory;
-use crate::mail::header_text::{contains, contains_ignoring_case, starts_with_ignoring_case};
-use crate::mail::lines::{Reading, charge_work_on};
+use crate::mail::header_text::contains_ignoring_case;
 use crate::mail::output::TextSegment;
 use crate::mail::text_lines::{TextLine, TextLines, TextPosition};
 use crate::object::Object;
+use crate::text_search::{contains, starts_with_ignoring_case};
 
 const WORK_OF_LOOKING_AT_A_RULE_IN_BYTES: usize = 2;
 const SHORTEST_BOUNCE_START: usize = 6;

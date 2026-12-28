@@ -9,6 +9,11 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::beyond_the_reference::contained_beyond_the_reference;
 use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, OpenedAs};
+use crate::encoded_lines::decoded_text::{DecodedLast, DecodedText};
+use crate::encoded_lines::encoded_blocks::{
+    BlockEnded, BlockSearch, EncodedBlock, starts_a_block, without_marks_of_a_quoted_line,
+};
+use crate::encoded_lines::lines::{LineReader, RawLine, Reading as Pass, charge_work_on};
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
@@ -17,10 +22,6 @@ use crate::mail::accounts::{Accounts, AlreadyScanned, Unaccounted, reading_of};
 use crate::mail::content_left::{
     ContentLeft, Decoded, Irregular, announces_an_encoded_block, as_written_in, first_line_of,
 };
-use crate::mail::decoded_text::{DecodedLast, DecodedText};
-use crate::mail::encoded_blocks::{
-    BlockEnded, BlockSearch, EncodedBlock, starts_a_block, without_marks_of_a_quoted_line,
-};
 use crate::mail::generous_headers::{
     AS_WRITTEN, BINHEX_FILE, ENCRYPTED_PART, EncodingNames, Encodings, HeadersRead, Stated,
     StatedType, changes_how_what_follows_is_read, has_blanks_before_its_colon, is_a_content_header,
@@ -28,7 +29,6 @@ use crate::mail::generous_headers::{
 };
 use crate::mail::handed_on::{HandedOn, Reading};
 use crate::mail::line_work::{charge_a_header_line, charge_a_part};
-use crate::mail::lines::{LineReader, RawLine, Reading as Pass, charge_work_on};
 use crate::mail::mailbox_separator::{MAILBOX_SEPARATOR, is_dated_as_a_mailbox_separator};
 use crate::mail::marker_lines::is_a_binhex_notice;
 use crate::mail::message_start::message_an_ordinary_reader_opens;
@@ -421,7 +421,9 @@ impl<'o> GenerousReader<'o> {
             let last = DecodedLast::within(&self.memory).ok_or_else(refused)?;
             self.decoded_last.get_or_init(|| last)
         };
-        DecodedText::of(&self.object, left, last)?.ok_or_else(refused)
+        let text =
+            DecodedText::of(&self.object, left.encoded_lines(), last)?.ok_or_else(refused)?;
+        Ok(text.scanned_as(left.lines_read()))
     }
 
     fn typed_as_mail(
@@ -1697,8 +1699,9 @@ impl<'o> GenerousReader<'o> {
         }
         let unquoted = without_marks_of_a_quoted_line(&line.text);
         let is_a_binhex_notice = is_a_binhex_notice(&self.object, unquoted)?;
+        let only_once_decoded = encodings.quoted_printable && !encodings.as_written;
         self.blocks
-            .next(line, line.after(), encodings, is_a_binhex_notice);
+            .next(line, line.after(), only_once_decoded, is_a_binhex_notice);
         let read_in_more_than_one_way =
             self.line_end == LineEnd::AReturnOutOfPlace || line.leaves_bytes_out();
         if read_in_more_than_one_way

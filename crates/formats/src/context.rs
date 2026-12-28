@@ -30,6 +30,12 @@ use crate::tables_read::TablesRead;
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
 
+#[derive(Clone, Copy)]
+enum LinesReadBy {
+    ItsOwnModules,
+    TheMessageAroundIt,
+}
+
 #[derive(Clone)]
 pub struct ModuleContext<'s> {
     room: Room,
@@ -55,6 +61,7 @@ pub struct ModuleContext<'s> {
     rooms_for_the_lines: Vec<Rc<RefCell<GrowingRoom>>>,
     already_read: Vec<AlreadyRead>,
     opening: Option<u64>,
+    its_lines_are_read_by: LinesReadBy,
     lines_handed_on: Option<LinesRead>,
     held_without_a_live_room: u64,
     kept_beyond_without_a_live_room: u64,
@@ -449,6 +456,7 @@ impl<'s> ModuleContext<'s> {
             damaged_in_the_lines_at: Vec::new(),
             already_read: Vec::new(),
             opening: None,
+            its_lines_are_read_by: LinesReadBy::ItsOwnModules,
             lines_handed_on: None,
             held_without_a_live_room: 0,
             kept_beyond_without_a_live_room: 0,
@@ -1020,6 +1028,20 @@ impl<'s> ModuleContext<'s> {
 
     pub fn take_already_read(&mut self) -> Vec<AlreadyRead> {
         std::mem::take(&mut self.already_read)
+    }
+
+    #[must_use]
+    pub const fn whose_lines_the_message_around_it_reads(mut self, reads_them: bool) -> Self {
+        self.its_lines_are_read_by = if reads_them {
+            LinesReadBy::TheMessageAroundIt
+        } else {
+            LinesReadBy::ItsOwnModules
+        };
+        self
+    }
+
+    pub(crate) const fn is_read_by_the_message_around_it(&self) -> bool {
+        matches!(self.its_lines_are_read_by, LinesReadBy::TheMessageAroundIt)
     }
 
     #[must_use]

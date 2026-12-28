@@ -3,9 +3,9 @@ use memchr::memchr;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::ChargedList;
+use crate::encoded_lines::line_decoding::hex_digit;
+use crate::encoded_lines::lines::{LineReader, Reading};
 use crate::held_bytes::BoundedMemory;
-use crate::mail::line_decoding::hex_digit;
-use crate::mail::lines::{LineReader, Reading};
 use crate::object::Object;
 
 const PIECE: usize = 2 * 1024;

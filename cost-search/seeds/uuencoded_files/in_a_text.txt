@@ -1,0 +1,23 @@
+Quarterly notes
+
+The team met on Monday to review the plan.
+Action items:
+  - update the schedule
+  - send the report to finance
+  - book the room for Friday
+begin 644 table.csv
+M:60L;F%M92QA;6]U;G0*,2QA;'!H82PQ,"XU,`HR+&)E=&$L-RXR-0HS+&=A
+8;6UA+#`N.3D*-"QD96QT82PQ,C`N,#`*
+`
+end
+Quarterly notes
+
+The team met on Monday to review the plan.
+Action items:
+  - update the schedule
+  - send the report to finance
+  - book the room for Friday
+> begin-base64 644 source.c
+> I2luY2x1ZGUgPHN0ZGlvLmg+CgppbnQgbWFpbih2b2lkKSB7CiAgICBwcmludGYoImhlbGxvLCB3
+> b3JsZFxuIik7CiAgICByZXR1cm4gMDsKfQo=
+> ====

@@ -88,6 +88,7 @@ use acceptance::binhex::{BinHexFile, LineEnd};
 use acceptance::cabinet::{
     Compression as CabCompression, File as CabFile, Folder as CabFolder, cabinet,
 };
+use acceptance::cryptff_file::cryptff_file;
 use acceptance::help_file::HelpFile;
 use acceptance::hfs_plus_volume::{
     File as HfsPlusFile, HfsPlusVolume, Packed, Value, chunks_between_offsets,
@@ -115,6 +116,7 @@ use acceptance::tnef_file::{
     message_properties, message_text, number_property, packed_rich_text, property, property_list,
     recipients, rendering, rich_text_property, title, tnef_file, version,
 };
+use acceptance::uuencoded_text::{each_line_after, in_base64, uuencoded};
 use acceptance::vba_project::{
     CacheNumbers, Module, compressed as vba_compressed, dir_stream, minimal_vba_project_stream,
     vba_project_stream_caching,
@@ -1159,6 +1161,17 @@ fn binhex() {
     out("binhex", "two_streams.hqx", &two_streams);
 }
 
+fn uuencoded_and_cryptff_files() {
+    let table = uuencoded("table.csv", CSV);
+    let source = in_base64("source.c", C_SOURCE);
+    let folder = "uuencoded_files";
+    out(folder, "one_block.uu", &table);
+    out(folder, "in_base64.uu", &source);
+    let in_a_text = [TEXT, &table, TEXT, &each_line_after("> ", &source)].concat();
+    out(folder, "in_a_text.txt", &in_a_text);
+    out("cryptff", "text.cff", &cryptff_file(TEXT));
+}
+
 fn symbian() {
     let files: [&[u8]; 3] = [TEXT, CSV, C_SOURCE];
     out(
@@ -1192,6 +1205,7 @@ fn symbian() {
 
 fn main() {
     binhex();
+    uuencoded_and_cryptff_files();
     symbian();
     mail_attachments();
     install_shield();

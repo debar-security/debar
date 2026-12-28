@@ -1,8 +1,8 @@
 use debar_platform::input::InputError;
 
+use crate::encoded_lines::lines::{LineReader, RawLine, Reading, charge_work_on};
 use crate::mail::content_left::{ContentLeft, Decoded};
 use crate::mail::generous_headers::Encodings;
-use crate::mail::lines::{LineReader, RawLine, Reading, charge_work_on};
 use crate::mail::message_start::field_of;
 use crate::object::Object;
 

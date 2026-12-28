@@ -27,6 +27,9 @@ mod cabinet;
 #[path = "../../../acceptance/tests/builders/cpio_archive.rs"]
 #[allow(dead_code)]
 mod cpio_archive;
+#[path = "../../../acceptance/src/cryptff_file.rs"]
+#[allow(dead_code)]
+mod cryptff_file;
 #[path = "../../../acceptance/tests/builders/egg_archive.rs"]
 #[allow(dead_code)]
 mod egg_archive;
@@ -105,6 +108,9 @@ mod tar_archive;
 #[path = "../../../acceptance/src/tnef_file.rs"]
 #[allow(dead_code)]
 mod tnef_file;
+#[path = "../../../acceptance/src/uuencoded_text.rs"]
+#[allow(dead_code)]
+mod uuencoded_text;
 #[path = "../../../acceptance/src/xar_archive.rs"]
 #[allow(dead_code)]
 mod xar_archive;
@@ -124,13 +130,14 @@ use autoit_script::{
 use binhex::BinHexFile;
 use bzip2_files::bzip2_file;
 use cpio_archive::{Variant, cpio_archive};
+use cryptff_file::cryptff_file;
 use debar_formats::{
     ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, AfterTheEntry, BINHEX_FILES,
-    CABINET_ARCHIVES, CPIO_ARCHIVES, ContainerEntry, EGG_ARCHIVES, FormatModule,
-    HANGUL_3_DOCUMENTS, HANGUL_XML_DOCUMENTS, HeaderCheck, INSTALL_SHIELD_PACKAGES, LHA_ARCHIVES,
-    ModuleContext, ModuleError, ModuleOutput, NULLSOFT_INSTALLERS, OLE2_DOCUMENTS,
+    CABINET_ARCHIVES, CPIO_ARCHIVES, CRYPTFF_FILES, ContainerEntry, EGG_ARCHIVES, ENCODED_BLOCKS,
+    FormatModule, HANGUL_3_DOCUMENTS, HANGUL_XML_DOCUMENTS, HeaderCheck, INSTALL_SHIELD_PACKAGES,
+    LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput, NULLSOFT_INSTALLERS, OLE2_DOCUMENTS,
     ONENOTE_SECTIONS, Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SYMBIAN_PACKAGES,
-    SZDD_FILES, Stage, TAR_ARCHIVES, TNEF_FILES, WORD_XML_DOCUMENTS, XAR_ARCHIVES,
+    SZDD_FILES, Stage, TAR_ARCHIVES, TNEF_FILES, UUENCODED_FILES, WORD_XML_DOCUMENTS, XAR_ARCHIVES,
     XML_DATA_PACKAGES, ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
@@ -160,6 +167,7 @@ use tnef_file::{
     BODY, TEXT_VALUE, data, message_properties, message_text, packed_rich_text, property,
     property_list, rich_text_property, title, tnef_file, version,
 };
+use uuencoded_text::{in_base64, uuencoded};
 use xar_archive::{Members, Method as XarMethod};
 use xml_document::base64_lines;
 use zip_archive::{Member as ZipMember, zip_archive};
@@ -169,6 +177,30 @@ const END_OF_CHAIN: u32 = 0xffff_fffe;
 const PARTS_OF_THE_HANGUL_DOCUMENT: usize = 9;
 const PARTS_OF_THE_HANGUL_3_DOCUMENT: usize = 12;
 const THE_HISTORY_AS_STORED: usize = 4;
+
+struct EveryBlockOfAUuencodedFile;
+
+impl FormatModule for EveryBlockOfAUuencodedFile {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[ObjectKind::Uuencoded]
+    }
+
+    fn stage(&self) -> Stage {
+        ENCODED_BLOCKS.stage()
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        ENCODED_BLOCKS.accounts_for_itself()
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        ENCODED_BLOCKS.open(object, context)
+    }
+}
 
 struct Forgetting {
     by: &'static dyn FormatModule,
@@ -274,6 +306,25 @@ fn document_and_one_whose_small_sector_stream_runs_on_into_a_large_stream() -> [
 
 fn each_part_forgotten_is_named(by: &'static dyn FormatModule, file: &[u8], parts: usize) {
     assert_eq!(forgotten_silently(by, file, parts), [0usize; 0]);
+}
+
+fn each_part_forgotten_is_named_beside_what_is_not_built(
+    by: &'static dyn FormatModule,
+    file: &[u8],
+    parts: usize,
+) {
+    let causes_without = |the_part| -> Vec<_> {
+        let report = scanned_by(&Forgetting { by, the_part }, file, None);
+        report.not_scanned.iter().map(|left| left.cause).collect()
+    };
+    assert_eq!(causes_without(None), [NotScannedCause::NotBuilt]);
+    for the_part in 0..parts {
+        let causes = causes_without(Some(the_part));
+        assert!(
+            causes.contains(&NotScannedCause::NotAccountedFor),
+            "{the_part}: {causes:?}"
+        );
+    }
 }
 
 fn forgotten_silently(by: &'static dyn FormatModule, file: &[u8], parts: usize) -> Vec<usize> {
@@ -524,6 +575,23 @@ fn a_reading_of_an_szdd_file_a_module_forgets_is_named_whichever_it_is() {
     for (file, readings) in [(read_alike, 1), (for_debar_alone, 1), (a_copy_of_spaces, 2)] {
         each_part_forgotten_is_named(&SZDD_FILES, &file, readings);
     }
+}
+
+#[test]
+fn a_block_of_a_uuencoded_file_or_what_a_cryptff_file_holds_a_module_forgets_is_named() {
+    let blocks = [
+        uuencoded("first", &text(0, 6_000)),
+        uuencoded("second", &text(1, 900)),
+        in_base64("third", &text(2, 900)),
+    ];
+    each_part_forgotten_is_named(&UUENCODED_FILES, &blocks[0], 1);
+    each_part_forgotten_is_named_beside_what_is_not_built(
+        &EveryBlockOfAUuencodedFile,
+        &blocks.concat(),
+        blocks.len() - 1,
+    );
+    let encrypted = cryptff_file(&text(0, 6_000));
+    each_part_forgotten_is_named_beside_what_is_not_built(&CRYPTFF_FILES, &encrypted, 1);
 }
 
 #[test]

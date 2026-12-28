@@ -39,6 +39,7 @@ mod decoding_tally;
 mod deflate_decoder;
 mod disk_layouts;
 mod egg;
+mod encoded_lines;
 mod encoded_scripts;
 mod encoded_text;
 mod executable_layout;
@@ -126,6 +127,7 @@ mod symbian;
 mod szdd;
 mod tables_read;
 mod tar;
+mod text_search;
 mod tnef;
 mod udf;
 mod unix_path;
@@ -233,6 +235,7 @@ pub use binhex::{BINHEX_FILES, BinHexFiles};
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};
+pub use cryptff::{CRYPTFF_FILES, CryptFfFiles};
 pub use egg::{EGG_ARCHIVES, EggArchives};
 pub use flash::{FLASH_FILES, FlashFiles};
 pub use formats::{
@@ -289,6 +292,10 @@ pub use tables_read::TablesRead;
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use tnef::{TNEF_FILES, TnefFiles};
 pub use unopened_format::{UnopenedFormat, unopened_format};
+pub use uuencoded_files::{
+    ENCODED_BLOCKS, EncodedBlocks, TextWithEncodedBlocks, UUENCODED_FILES, UuencodedFiles,
+    is_one_plain_uuencoded_block,
+};
 pub use where_it_ends::{
     EndsOfAnObject, WhereItEnds, ends_told_by_the_format_of, is_followed_behind_another,
 };

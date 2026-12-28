@@ -2,11 +2,10 @@ use crate::facts::{EncryptedContent, Fact, Unsupported};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::mail::encodings_known::{KnownEncoding, encoding_a_mail_reader_knows};
-use crate::mail::header_text::{
-    starts_with_ignoring_case, with_encoded_words_decoded, without_comments_or_as_is,
-};
+use crate::mail::header_text::{with_encoded_words_decoded, without_comments_or_as_is};
 use crate::mail::message::{MOST_HEADER_BYTES, MOST_HEADERS};
 use crate::mail::stated_boundaries::Boundaries;
+use crate::text_search::starts_with_ignoring_case;
 
 pub const BINHEX_FILE: Fact = Fact::Unsupported(Unsupported::BinhexFile);
 const SMIME_MESSAGE: Fact = Fact::Unsupported(Unsupported::SmimeMessage);

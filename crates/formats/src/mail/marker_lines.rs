@@ -1,11 +1,10 @@
 use debar_platform::input::InputError;
 
-use crate::mail::header_text::{
-    contains, find, starts_with_ignoring_case, without_trailing_unprintables,
-};
-use crate::mail::lines::charge_work_on;
+use crate::encoded_lines::lines::charge_work_on;
+use crate::mail::header_text::without_trailing_unprintables;
 use crate::mail::similarity::{LONGEST_COMPARED, similarity};
 use crate::object::Object;
+use crate::text_search::{contains, find, starts_with_ignoring_case};
 
 const YENC_BEGIN: &[u8] = b"=ybegin line=";
 const NAME_IN_A_YENC_LINE: &[u8] = b" name=";

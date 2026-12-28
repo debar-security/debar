@@ -327,6 +327,8 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::DocumentHwp
         | EngineFeature::MailMbox
         | EngineFeature::MailTnef
+        | EngineFeature::OtherUuencoded
+        | EngineFeature::OtherCryptFf
         | EngineFeature::OtherRiff
         | EngineFeature::OtherJpeg
         | EngineFeature::OtherPdfNameObjects
@@ -359,9 +361,7 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ArchiveApm
         | EngineFeature::ArchiveUdf
         | EngineFeature::DocumentMsXml
-        | EngineFeature::OtherUuencoded
         | EngineFeature::OtherScriptEncoder
-        | EngineFeature::OtherCryptFf
         | EngineFeature::OtherDataLossPrevention
         | EngineFeature::OtherMydoomLog
         | EngineFeature::OtherPartitionIntersection => ThingSwitched::DebarLacks,

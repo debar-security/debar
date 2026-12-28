@@ -30,6 +30,7 @@ use samples::autoit::{Version, planted_autoit_script};
 use samples::binhex::planted_binhex_file;
 use samples::cabinet::planted_cabinets;
 use samples::cpio::{Variant, planted_cpio_archive};
+use samples::cryptff::planted_cryptff_file;
 use samples::egg::{
     EGG_MAGIC_BYTES, a_plain_egg_of, a_solid_egg_of, planted_egg_archive,
     planted_solid_egg_archive, small_egg_archives,
@@ -52,6 +53,7 @@ use samples::szdd::{NO_LETTER, planted_szdd_file};
 use samples::tar::planted_tar_archive;
 use samples::tnef::planted_tnef_file;
 use samples::udf::planted_udf_image;
+use samples::uuencoded_files::planted_uuencoded_file;
 use samples::xar_archive::{members_of_every_method, planted_xar_archive};
 use samples::xml_documents::{planted_hwpml_document, planted_package, planted_word_document};
 use samples::zip::planted_zip_archive;
@@ -65,6 +67,8 @@ const MARKERS: Marks = [
     b"FIFTHMARK",
 ];
 const FILE_TYPES: &str = "\
+0:0:b6b9acaefeffffff:CryptFF:CL_TYPE_ANY:CL_TYPE_CRYPTFF
+0:0:626567696e20:UUencoded:CL_TYPE_ANY:CL_TYPE_UUENCODED
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 1:8,12:19040010:SIS:CL_TYPE_ANY:CL_TYPE_SIS
 0:0:45474741:EGG:CL_TYPE_ANY:CL_TYPE_EGG
@@ -389,6 +393,8 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
         planted_tnef_file(&MARKERS),
         planted_iso_9660_image(&MARKERS),
         planted_udf_image(&MARKERS),
+        planted_uuencoded_file(&MARKERS),
+        planted_cryptff_file(&MARKERS),
         planted_szdd_file(&MARKERS, "szdd", NO_LETTER),
         planted_szdd_file(&MARKERS, "szdd-keeping-a-letter", b'l'),
         planted_autoit_script(&MARKERS, Version::Ea05),

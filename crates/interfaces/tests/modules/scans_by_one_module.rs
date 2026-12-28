@@ -12,7 +12,7 @@ use debar_scan::{
 
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const CABINET_MARK: &[u8] = b"ISc(";
-const MAGICS: [(u32, &[u8], ObjectKind); 31] = [
+const MAGICS: [(u32, &[u8], ObjectKind); 33] = [
     (
         0,
         b"(This file must be converted with BinHex 4.0)",
@@ -23,6 +23,8 @@ const MAGICS: [(u32, &[u8], ObjectKind); 31] = [
     (0, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
     (0, b"InstallShield\0", ObjectKind::InstallShieldMsi),
     (0, b"EGGA", ObjectKind::Egg),
+    (0, b"begin ", ObjectKind::Uuencoded),
+    (0, b"\xb6\xb9\xac\xae\xfe\xff\xff\xff", ObjectKind::CryptFf),
     (0, b"ALZ\x01", ObjectKind::Alz),
     (
         0,
@@ -81,7 +83,9 @@ const MAGICS_OF_COMPRESSED_STREAMS: [(u32, &[u8], ObjectKind); 4] = [
     (0, b"CWS", ObjectKind::Flash),
 ];
 
-const KINDS_OF_THE_IMAGE: [ObjectKind; 36] = [
+const KINDS_OF_THE_IMAGE: [ObjectKind; 38] = [
+    ObjectKind::Uuencoded,
+    ObjectKind::CryptFf,
     ObjectKind::BinHex,
     ObjectKind::SymbianInstaller,
     ObjectKind::Hangul3,

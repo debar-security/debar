@@ -165,7 +165,11 @@ fn samples_carrying(marks: &Marks, scanner: &Scanner) -> Vec<Sample> {
                     format,
                     planted,
                     found_alone: seen.detections,
-                    named_alone: seen.named,
+                    named_alone: if format.names_what_it_holds {
+                        Vec::new()
+                    } else {
+                        seen.named
+                    },
                 }
             })
         })
@@ -320,7 +324,7 @@ fn a_format_beside_another_is_read_or_named_but_for_exactly_the_known_limits() {
 }
 
 #[test]
-fn a_format_hands_on_what_it_holds_and_names_nothing() {
+fn a_format_hands_on_what_it_holds_and_names_only_what_it_always_names() {
     let directory = scratch_directory("formats-holding-a-text").unwrap();
     let (_image, scanner) = scanner(&directory);
     for format in FORMATS {
@@ -328,7 +332,14 @@ fn a_format_hands_on_what_it_holds_and_names_nothing() {
             &scanner,
             &(format.holding)(&text_starting_with(MARKS_OF_THE_SECOND[0], 300)),
         );
-        assert!(seen.named.is_empty(), "{}: {:?}", format.name, seen.named);
+        let named = named_in_a_sample_alone(format.name);
+        assert_eq!(
+            seen.named.len(),
+            named.len(),
+            "{}: {:?}",
+            format.name,
+            seen.named
+        );
         assert_eq!(seen.detections.len(), 1, "{}", format.name);
     }
 }
