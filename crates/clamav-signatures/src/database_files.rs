@@ -9,10 +9,10 @@ use debar_clamav_update_rules::{
 use debar_image::{
     BuildError, Category, ContainerSignature, DatabaseRecord, EngineFeature, HashEntryId,
     HashPurpose, HashSignature, HashedSize, IconGroups, ImageBuilder, LogicalOutcome,
-    LogicalSignature, MagicTable, ObjectKind, PartMemory, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, ProgramKind, ProgramProofBounds, ReportWindows,
-    SecondsSinceTheEpoch, SignatureGroup, SignatureProgram, Subsignature, SwitchedOffByALine,
-    TextNormalisation, TypeFinding, UnwantedCategory, ZipCipher,
+    LogicalSignature, MagicTable, NormalisedTextTrusted, ObjectKind, PartMemory, Pattern,
+    PatternElement, PatternOutcome, PatternSignature, Placement, ProgramKind, ProgramProofBounds,
+    ReportWindows, SecondsSinceTheEpoch, SignatureGroup, SignatureProgram, Subsignature,
+    SwitchedOffByALine, TextNormalisation, TypeFinding, UnwantedCategory, ZipCipher,
 };
 
 use crate::account::{
@@ -600,6 +600,7 @@ struct Loader<'i> {
     pages: PagesMatched,
     account: Account,
     longest_parts: BTreeMap<SignatureGroup, u32>,
+    normalised_text_trusted: NormalisedTextTrusted,
     hash_lines: Vec<LinePlace>,
     lines_needing_a_feature: Vec<(LinePlace, EngineFeature)>,
     switch_lines: BTreeMap<SwitchModule, SwitchLine>,
@@ -647,6 +648,7 @@ impl<'i> Loader<'i> {
             pages: PagesMatched::AsTheSwitchesSay,
             account,
             longest_parts: BTreeMap::new(),
+            normalised_text_trusted: NormalisedTextTrusted::WithItsTextAlone,
             hash_lines: Vec::new(),
             lines_needing_a_feature: Vec::new(),
             switch_lines: BTreeMap::new(),
@@ -717,6 +719,7 @@ impl<'i> Loader<'i> {
                     .unwrap_or(0),
             ),
             of_texts_found_to_be_pages: pages_as_written,
+            trusted: self.normalised_text_trusted,
         });
         name_engine_alerts(self.image).map_err(DatabaseError::Image)?;
         self.image.set_engine_features(&enabled);
@@ -1054,6 +1057,7 @@ impl<'i> Loader<'i> {
                 ReadExtendedLine::BodyNotRead => LineOutcome::NotLoaded,
                 ReadExtendedLine::NeverReports(loaded) => {
                     self.lengthen(SignatureGroup(loaded.target), loaded.longest_part);
+                    self.note_a_placement(loaded.target, loaded.category, loaded.placement);
                     LineOutcome::NeverReports
                 }
                 ReadExtendedLine::SeenByMacros(body) => {
@@ -1078,6 +1082,11 @@ impl<'i> Loader<'i> {
                         &unofficial_name
                     };
                     self.lengthen(SignatureGroup(signature.target), signature.longest_part);
+                    self.note_a_placement(
+                        signature.target,
+                        signature.category,
+                        signature.placement,
+                    );
                     if signature.category == Category::PotentiallyUnwanted {
                         self.image
                             .set_unwanted_category(name, unwanted_category_of(signature.name));
@@ -1125,6 +1134,9 @@ impl<'i> Loader<'i> {
                 ReadLogicalLine::Ignored => LineOutcome::Ignored,
                 ReadLogicalLine::NameNotText(loaded) => {
                     self.lengthen(SignatureGroup(loaded.target), loaded.longest_part);
+                    if loaded.holds_a_body_placed_before_the_end {
+                        self.give_the_normalised_form_a_hash_of_its_own(loaded.target, category);
+                    }
                     LineOutcome::NeverReports
                 }
                 ReadLogicalLine::OutsideFunctionalityLevel => {
@@ -1134,6 +1146,9 @@ impl<'i> Loader<'i> {
                 ReadLogicalLine::NotLoaded => LineOutcome::NotLoaded,
                 ReadLogicalLine::NotYetCompiled { loaded, .. } => {
                     self.lengthen(SignatureGroup(loaded.target), loaded.longest_part);
+                    if loaded.holds_a_body_placed_before_the_end {
+                        self.give_the_normalised_form_a_hash_of_its_own(loaded.target, category);
+                    }
                     LineOutcome::NotYetCompiled
                 }
                 ReadLogicalLine::Signature(signature) => {
@@ -1146,6 +1161,9 @@ impl<'i> Loader<'i> {
                         &unofficial_name
                     };
                     self.lengthen(SignatureGroup(signature.target), signature.longest_part);
+                    if signature.holds_a_body_placed_before_the_end {
+                        self.give_the_normalised_form_a_hash_of_its_own(signature.target, category);
+                    }
                     if category == Category::PotentiallyUnwanted {
                         self.image
                             .set_unwanted_category(name, unwanted_category_of(&signature.name));
@@ -1794,6 +1812,7 @@ impl<'i> Loader<'i> {
             format!("{}{UNOFFICIAL_SUFFIX}", signature.name)
         };
         self.lengthen(SignatureGroup(signature.target), signature.longest_part);
+        self.give_the_normalised_form_a_hash_of_its_own(signature.target, Category::Malware);
         self.image
             .add_logical_signature(&LogicalSignature {
                 group: SignatureGroup(signature.target),
@@ -1863,6 +1882,28 @@ impl<'i> Loader<'i> {
     fn lengthen(&mut self, group: SignatureGroup, longest_part: u32) {
         let longest = self.longest_parts.entry(group).or_insert(0);
         *longest = (*longest).max(longest_part);
+    }
+
+    fn note_a_placement(&mut self, target: u32, category: Category, placement: Placement) {
+        if matches!(placement, Placement::BeforeEnd { .. }) {
+            self.give_the_normalised_form_a_hash_of_its_own(target, category);
+        }
+    }
+
+    fn give_the_normalised_form_a_hash_of_its_own(&mut self, target: u32, category: Category) {
+        if SignatureGroup(target) != TEXT_TARGET_GROUP {
+            return;
+        }
+        self.normalised_text_trusted = match (category, self.normalised_text_trusted) {
+            (Category::Malware, _) | (_, NormalisedTextTrusted::ByItsOwnHashToo) => {
+                NormalisedTextTrusted::ByItsOwnHashToo
+            }
+            (
+                Category::PotentiallyUnwanted,
+                NormalisedTextTrusted::WithItsTextAlone
+                | NormalisedTextTrusted::ByItsOwnHashTooWhereUnwantedSignaturesAreMatched,
+            ) => NormalisedTextTrusted::ByItsOwnHashTooWhereUnwantedSignaturesAreMatched,
+        };
     }
 
     fn account_every_line(

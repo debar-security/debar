@@ -7,8 +7,9 @@ use crate::charged_list::{ChargedItems, ChargedList};
 use crate::context::{CharacterReferences, ContentBeingScanned};
 use crate::held_bytes::{BoundedMemory, GrowingRoom, bytes_held_by};
 use crate::html::output::Ready;
-use crate::html::page_chunks::{PageInChunks, Reread};
-use crate::html::page_normaliser::{FULL_STOP_LEAD, View, is_a_full_stop, makes_a_full_stop};
+use crate::html::page_chunks::{PageInChunks, PageReading, Reread};
+use crate::html::page_normaliser::{FULL_STOP_LEAD, is_a_full_stop, makes_a_full_stop};
+use crate::html::style_images::{StyleOfAText, StyleOfATextRead};
 use crate::object::Object;
 
 const MOST_SHOWN_BYTES: usize = 1024;
@@ -20,10 +21,28 @@ const LOWER_CASE: u8 = 0x20;
 const HELD_BESIDE_AN_ADDRESS_BYTES: u64 = 24;
 const HELD_TO_READ_A_PAGE_BYTES: u64 = 64 * 1024;
 
+pub struct TextRead {
+    pub(crate) style: StyleOfAText,
+    pub links: LinksInAText,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoughtInAText {
+    StyleImages,
+    StyleImagesAndLinks,
+}
+
 pub struct LinksInAText {
     links: ChargedItems<Link>,
     had_room: bool,
     _room: GrowingRoom,
+}
+
+impl TextRead {
+    #[must_use]
+    pub const fn style_had_room(&self) -> bool {
+        !matches!(self.style, StyleOfAText::HadNoRoom)
+    }
 }
 
 impl LinksInAText {
@@ -68,42 +87,63 @@ pub enum OpenedElement {
     Another,
 }
 
-pub fn links_in(
+pub fn text_read_as_a_page(
     text: Vec<u8>,
+    sought: SoughtInAText,
     references: CharacterReferences,
     content: ContentBeingScanned,
     work: &WorkMeter,
     memory: &BoundedMemory,
-) -> Result<LinksInAText, InputError> {
+) -> Result<TextRead, InputError> {
+    let mut style = StyleOfATextRead::within(memory);
     let mut collected = LinkCollector::within(memory);
     let text_twice = bytes_held_by(&text).saturating_mul(2);
     let Some(_text_and_reader) =
         memory.room_for(text_twice.saturating_add(HELD_TO_READ_A_PAGE_BYTES))
     else {
         collected.had_room = false;
-        return Ok(collected.finished());
+        return Ok(TextRead {
+            style: StyleOfAText::HadNoRoom,
+            links: collected.finished(),
+        });
     };
     let page = Object::held(text, work.clone());
-    let mut chunks = PageInChunks::for_its_links(page.clone(), references, content);
+    let mut chunks = match sought {
+        SoughtInAText::StyleImages => PageInChunks::new(
+            page.clone(),
+            &PageReading::passing_over_scripts(references, content),
+        ),
+        SoughtInAText::StyleImagesAndLinks => {
+            PageInChunks::for_its_links(page.clone(), references, content)
+        }
+    };
     while chunks.normalise_a_chunk(Reread::Yes)? {
+        style.read(&chunks);
         let events = chunks.link_events();
         let chunk = chunks.text_of_the_chunk();
         collected.read(events, chunk);
-        for view in View::ALL {
-            chunks.output(view).let_go_of(Ready::Every);
-        }
-        chunks.data_uri_files().let_go();
+        chunks.let_go_of_what_is(Ready::Every);
     }
     if chunks.stopped_at_a_style_end() {
-        return Ok(LinkCollector::within(memory).finished());
+        return Ok(TextRead {
+            style: StyleOfAText::CutShortAtAStyleEnd,
+            links: LinkCollector::within(memory).finished(),
+        });
     }
-    if collected.element_seen {
-        return Ok(collected.finished());
+    let style = style.finished(work.clone());
+    if collected.element_seen || sought == SoughtInAText::StyleImages {
+        return Ok(TextRead {
+            style,
+            links: collected.finished(),
+        });
     }
     let mut bytes = vec![0u8; usize::try_from(page.length()).unwrap_or(0)];
     page.read_again_at(0, &mut bytes)?;
     collected.add_addresses_written_in(&bytes);
-    Ok(collected.finished())
+    Ok(TextRead {
+        style,
+        links: collected.finished(),
+    })
 }
 
 struct LinkCollector {
@@ -354,14 +394,16 @@ mod tests {
 
     fn links_of(text: &[u8]) -> Vec<(String, String)> {
         let read = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-        links_in(
+        text_read_as_a_page(
             text.to_vec(),
+            SoughtInAText::StyleImagesAndLinks,
             CharacterReferences::NamedAndNumeric,
             ContentBeingScanned::Required,
             &WorkMeter::unlimited(),
             &BoundedMemory::bounded_by(None),
         )
         .unwrap()
+        .links
         .map(|link| (read(&link.goes_to), read(&link.shows)))
         .collect()
     }
