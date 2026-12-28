@@ -142,14 +142,9 @@ struct PartsBegun {
 struct StretchOfAPart {
     ends_at: u64,
     into_the_part: u64,
-    part: WhereAPartBegins,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct PlaceInAPart {
-    part: PartRead,
-    at: u64,
-}
+struct WhereObjectsAreHeldWhole(BTreeMap<ObjectBegun, u64>);
 
 struct Reading {
     inside: Option<ReadingId>,
@@ -172,7 +167,7 @@ pub(crate) struct ReadingsOfOtherParts {
     begun: BTreeMap<PartRead, PartsBegun>,
     every_part_begun_is_kept: bool,
     read_alike: BTreeSet<WhereAPartBegins>,
-    stretches: BTreeMap<(ReadBy, WhereAPartBegins), StretchOfAPart>,
+    stretches: BTreeMap<(PartRead, u64), StretchOfAPart>,
     held_whole: BTreeMap<(PartRead, ObjectHeldWhole), u64>,
     passed_over: BTreeSet<(ReadingId, ObjectMarked)>,
     room: GrowingRoom,
@@ -400,15 +395,16 @@ impl ReadingsOfOtherParts {
     }
 
     pub(crate) fn holds_an_object_whole(&self, part: PartRead) -> bool {
-        self.objects_held_whole_by(part).next().is_some()
+        self.objects_held_whole_by(part, 0).next().is_some()
     }
 
     fn objects_held_whole_by(
         &self,
         part: PartRead,
+        from: u64,
     ) -> impl Iterator<Item = (&ObjectHeldWhole, u64)> {
         let first = ObjectHeldWhole {
-            starts_at: 0,
+            starts_at: from,
             kind: ObjectKind::Untyped,
         };
         self.held_whole
@@ -423,7 +419,6 @@ impl ReadingsOfOtherParts {
         in_the_order_read: &[ObjectWindow],
         accounts: &Accounts,
     ) {
-        let WhereAPartBegins { container, .. } = part.begins;
         let mut into_the_part = 0u64;
         let mut started: Option<(u64, StretchOfAPart)> = None;
         for window in in_the_order_read {
@@ -434,10 +429,9 @@ impl ReadingsOfOtherParts {
                     let next = StretchOfAPart {
                         ends_at,
                         into_the_part,
-                        part: part.begins,
                     };
                     if let Some((starts_at, stretch)) = before.replace((window.offset, next))
-                        && !self.stretch_kept(part.read_by, container, starts_at, stretch, accounts)
+                        && !self.stretch_kept(part, starts_at, stretch, accounts)
                     {
                         return;
                     }
@@ -446,43 +440,62 @@ impl ReadingsOfOtherParts {
             into_the_part = into_the_part.saturating_add(window.length);
         }
         if let Some((starts_at, stretch)) = started {
-            self.stretch_kept(part.read_by, container, starts_at, stretch, accounts);
+            self.stretch_kept(part, starts_at, stretch, accounts);
         }
     }
 
     fn stretch_kept(
         &mut self,
-        read_by: ReadBy,
-        container: LayerId,
-        offset: u64,
+        part: PartRead,
+        starts_at: u64,
         stretch: StretchOfAPart,
         accounts: &Accounts,
     ) -> bool {
         let has_room = self.has_room_for_one_of_a_part(accounts);
         if has_room {
-            let starts = WhereAPartBegins { container, offset };
-            self.stretches.insert((read_by, starts), stretch);
+            self.stretches.insert((part, starts_at), stretch);
         }
         has_room
     }
 
-    fn where_a_part_holds(&self, mark: ObjectMarked, read_by: ReadBy) -> Option<PlaceInAPart> {
+    fn how_far_into(&self, part: PartRead, mark: ObjectMarked) -> Option<u64> {
         let sought = mark.begun.begins;
-        let ((_, starts), stretch) = self.stretches.range(..=(read_by, sought)).next_back()?;
-        let into_the_stretch = sought.offset.checked_sub(starts.offset)?;
-        let is_held = starts.container == sought.container
-            && stretch.part.container == sought.container
-            && mark.mark_ends_at <= stretch.ends_at;
-        let at = stretch.into_the_part.saturating_add(into_the_stretch);
-        is_held
-            .then_some(PlaceInAPart {
-                part: PartRead {
-                    begins: stretch.part,
-                    read_by,
-                },
-                at,
-            })
-            .filter(|_| self.is_read_by_the_format_too(stretch.part, read_by))
+        let ((_, starts_at), stretch) = self
+            .stretches
+            .range((part, 0)..=(part, sought.offset))
+            .next_back()?;
+        let into_the_stretch = sought.offset.checked_sub(*starts_at)?;
+        (sought.container == part.begins.container && mark.mark_ends_at <= stretch.ends_at)
+            .then(|| stretch.into_the_part.saturating_add(into_the_stretch))
+    }
+
+    fn where_objects_are_held_whole(&self) -> WhereObjectsAreHeldWhole {
+        let mut held: BTreeMap<ObjectBegun, u64> = BTreeMap::new();
+        for ((part, starts_at), stretch) in &self.stretches {
+            if self.alone_there(*part).is_none()
+                || !self.is_read_by_the_format_too(part.begins, part.read_by)
+            {
+                continue;
+            }
+            let length = stretch.ends_at.saturating_sub(*starts_at);
+            let ends_into_the_part = stretch.into_the_part.saturating_add(length);
+            for (object, _) in self
+                .objects_held_whole_by(*part, stretch.into_the_part)
+                .take_while(|(object, _)| object.starts_at < ends_into_the_part)
+            {
+                let into_the_stretch = object.starts_at.saturating_sub(stretch.into_the_part);
+                let begun = ObjectBegun {
+                    begins: WhereAPartBegins {
+                        container: part.begins.container,
+                        offset: starts_at.saturating_add(into_the_stretch),
+                    },
+                    kind: object.kind,
+                };
+                let ends_at = held.entry(begun).or_default();
+                *ends_at = stretch.ends_at.max(*ends_at);
+            }
+        }
+        WhereObjectsAreHeldWhole(held)
     }
 
     fn is_read_by_the_format_too(&self, begins: WhereAPartBegins, read_by: ReadBy) -> bool {
@@ -497,20 +510,12 @@ impl ReadingsOfOtherParts {
         self.held_whole.get(&(part, object)).copied()
     }
 
-    fn a_part_holds_whole(&self, mark: ObjectMarked) -> bool {
-        EITHER_READING.into_iter().any(|read_by| {
-            self.where_a_part_holds(mark, read_by)
-                .is_some_and(|PlaceInAPart { part, at }| {
-                    let object = ObjectHeldWhole {
-                        starts_at: at,
-                        kind: mark.begun.kind,
-                    };
-                    self.length_held_whole(part, object).is_some()
-                })
-        })
-    }
-
-    fn a_part_answers_for(&self, reading: ReadingId, object: ObjectBegun) -> bool {
+    fn a_part_answers_for(
+        &self,
+        reading: ReadingId,
+        object: ObjectBegun,
+        held_whole: &WhereObjectsAreHeldWhole,
+    ) -> bool {
         EITHER_READING.into_iter().any(|read_by| {
             let part = PartRead {
                 begins: object.begins,
@@ -526,9 +531,9 @@ impl ReadingsOfOtherParts {
             self.is_read_by_the_format_too(object.begins, read_by)
                 && self.marks_passed_over_by(reading).all(|mark| {
                     let lies_in_the_object = self
-                        .where_a_part_holds(mark, read_by)
-                        .is_some_and(|place| place.part == part && place.at < length);
-                    lies_in_the_object || self.a_part_holds_whole(mark)
+                        .how_far_into(part, mark)
+                        .is_some_and(|into_the_part| into_the_part < length);
+                    lies_in_the_object || held_whole.holds(mark)
                 })
         })
     }
@@ -551,6 +556,7 @@ impl ReadingsOfOtherParts {
     }
 
     pub(crate) fn answered_by_other_parts(&self) -> ReadingsAnswered {
+        let held_whole = self.where_objects_are_held_whole();
         let mut answered = Vec::with_capacity(self.readings.len());
         for (at, reading) in self.readings.iter().enumerate() {
             let what_is_around_is = reading
@@ -563,17 +569,28 @@ impl ReadingsOfOtherParts {
                     ReadingOf::AnObjectReadPastItsPart {
                         object,
                         may_be_answered_for,
-                    } => *may_be_answered_for && self.a_part_answers_for(ReadingId(at), *object),
+                    } => {
+                        *may_be_answered_for
+                            && self.a_part_answers_for(ReadingId(at), *object, &held_whole)
+                    }
                     ReadingOf::APartTheReferenceAloneReads(begins) => self
                         .each_part_there_was_scanned(PartRead {
                             begins: *begins,
                             read_by: ReadBy::TheFormat,
                         }),
-                    ReadingOf::AMarkInAPart(mark) => self.a_part_holds_whole(*mark),
+                    ReadingOf::AMarkInAPart(mark) => held_whole.holds(*mark),
                 };
             answered.push(is_answered);
         }
         ReadingsAnswered(answered)
+    }
+}
+
+impl WhereObjectsAreHeldWhole {
+    fn holds(&self, mark: ObjectMarked) -> bool {
+        self.0
+            .get(&mark.begun)
+            .is_some_and(|ends_at| mark.mark_ends_at <= *ends_at)
     }
 }
 

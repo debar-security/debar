@@ -265,6 +265,71 @@ fn a_mark_is_answered_for_only_where_a_part_holds_the_object_it_starts_whole() {
 }
 
 #[test]
+fn a_part_that_overlaps_another_takes_nothing_from_what_the_other_answers_for() {
+    let part_at = |offset| PartRead {
+        begins: at(offset),
+        read_by: ReadBy::TheFormat,
+    };
+    let held_at = |starts_at| ObjectHeldWhole {
+        starts_at,
+        ..ITSELF
+    };
+    let longer = part_at(512);
+    let around = part_at(1_536);
+    for windows_of_the_other in [
+        &[(1_024, 128)][..],
+        &[(1_024, 1_536)],
+        &[(8_192, 512), (512, 128)],
+        &[(8_192, 512), (512, 2_048)],
+    ] {
+        for the_other_is_told_first in [false, true] {
+            let mut settling = Settling::new();
+            let mark = settling.marked(cabinet_marked_at(1_536));
+            let passing = settling.found(ObjectBegun {
+                begins: around.begins,
+                ..CABINET
+            });
+            settling.readings.passed_over_a_mark(
+                passing,
+                cabinet_marked_at(1_600),
+                &settling.accounts,
+            );
+            settling.holds(around, ITSELF);
+            let other = part_at(windows_of_the_other[0].0);
+            settling.holds(other, held_at(4));
+            let mut told = [
+                (longer, &[(512, 2_048)][..]),
+                (around, &[(1_536, 512)]),
+                (other, windows_of_the_other),
+            ];
+            if the_other_is_told_first {
+                told.reverse();
+            }
+            for (part, windows) in told {
+                settling.lies(part, windows);
+            }
+            assert!(settling.is_answered(mark));
+            assert!(settling.is_answered(passing));
+        }
+    }
+
+    for told_in_order in [[0, 1], [1, 0]] {
+        let mut settling = Settling::new();
+        let mark = settling.marked(cabinet_marked_at(1_536));
+        let of_the_shorter = settling.marked(cabinet_marked_at(1_028));
+        settling.holds(longer, held_at(1_024));
+        settling.holds(part_at(1_024), held_at(4));
+        let told = [(longer, [(512, 2_048)]), (part_at(1_024), [(1_024, 128)])];
+        for number in told_in_order {
+            let (part, windows) = &told[number];
+            settling.lies(*part, windows);
+        }
+        assert!(settling.is_answered(mark));
+        assert!(settling.is_answered(of_the_shorter));
+    }
+}
+
+#[test]
 fn an_object_read_past_its_part_is_answered_for_only_with_every_mark_it_passed_over() {
     let passing = |over: ObjectMarked| {
         let mut settling = Settling::new();
