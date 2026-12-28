@@ -13,6 +13,7 @@ use crate::authenticode::certificates::{
     ValidityReadings, certificate,
 };
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, SHA1_LENGTH, Span, Unread};
+use crate::authenticode::purposes::{Grant, PossibleGrants, Purpose, TrustedPurposes};
 use crate::authenticode::rsa::{PublicKey, signature_verifies};
 use crate::authenticode::trust_memory::TrustMemory;
 use crate::held_bytes::ChargedRoom;
@@ -20,13 +21,25 @@ use crate::held_bytes::ChargedRoom;
 const KEY_DIGEST_LENGTH: usize = 32;
 
 struct SignedParts {
-    algorithm: DigestAlgorithm,
-    signature: Vec<u8>,
-    digest: Vec<u8>,
+    under_a_known_algorithm: Option<SignedDigest>,
     modulus: Vec<u8>,
     exponent: Vec<u8>,
     _room: ChargedRoom,
 }
+
+struct SignedDigest {
+    algorithm: DigestAlgorithm,
+    signature: Vec<u8>,
+    digest: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SignedBy {
+    ThisKey,
+    AnotherKey,
+    AnUnknownAlgorithm,
+}
+
 const SIGNATURE_LENGTHS: std::ops::RangeInclusive<usize> = 128..=513;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +54,8 @@ pub struct HeldCertificate {
     uses: CertificateUses,
     stated_authority: StatedAuthority,
     digest_algorithm: Option<DigestAlgorithm>,
-    trusting_rule: Option<u32>,
+    covering_rule: Option<u32>,
+    trusted_directly: bool,
 }
 
 pub const HELD_CERTIFICATE_BYTES: usize = size_of::<HeldCertificate>();
@@ -70,10 +84,11 @@ impl HeldCertificate {
             uses: read.uses,
             stated_authority: read.stated_authority,
             digest_algorithm: read.digest_algorithm,
-            trusting_rule: rules
+            covering_rule: rules
                 .newest_first()
-                .position(|rule| rule_trusts(rule, read))
+                .position(|rule| rule_covers(rule, read))
                 .and_then(|position| u32::try_from(position).ok()),
+            trusted_directly: rules.newest_first().any(|rule| rule_trusts(rule, read)),
         }))
     }
 
@@ -148,10 +163,15 @@ impl HeldCertificate {
 }
 
 fn rule_trusts(rule: &TrustingRule, read: &ReadCertificate) -> bool {
-    read.digest_algorithm.is_some()
+    rule_covers(rule, read)
+        && read.digest_algorithm.is_some()
         && read.certificate_signing_alike_in_every_order
-        && rule.serial.is_none_or(|serial| serial == read.serial)
         && within_the_rules_validity(rule, read.validity_readings())
+}
+
+fn rule_covers(rule: &TrustingRule, read: &ReadCertificate) -> bool {
+    rule.serial.is_none_or(|serial| serial == read.serial)
+        && read.validity.not_before >= rule.not_before
         && read.uses.within(rule.uses)
         && rule.subject == read.subject
         && without_leading_zeros(&rule.modulus) == without_leading_zeros(&read.modulus)
@@ -203,12 +223,6 @@ pub fn without_leading_zeros(number: &[u8]) -> &[u8] {
         .position(|byte| *byte != 0)
         .unwrap_or(number.len());
     number.get(first_significant..).unwrap_or_default()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Purpose {
-    CodeSigning,
-    TimeStamping,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,45 +287,41 @@ impl VouchedForBy {
     }
 }
 
-struct WithoutItsIssuer {
+#[derive(Debug, Clone, Copy)]
+struct StoredRule<'r> {
+    rule: &'r TrustingRule,
+    key_where_its_subject_is_embedded: Option<[u8; KEY_DIGEST_LENGTH]>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Standing<'r> {
+    possible: PossibleGrants,
+    trusted: TrustedPurposes,
+    key: Option<AuthorisedKey<'r>>,
+}
+
+struct GrantMade {
+    by: usize,
+    grant: Grant,
+}
+
+struct Awaiting {
     index: usize,
-    entries_asked: usize,
+    asked: usize,
 }
 
-impl WithoutItsIssuer {
-    const fn not_yet_asked_for(index: usize) -> Self {
-        Self {
-            index,
-            entries_asked: 0,
-        }
+impl Awaiting {
+    const fn an_issuer_of(index: usize) -> Self {
+        Self { index, asked: 0 }
     }
 }
 
-#[derive(Debug, Clone)]
-enum Entry<'r> {
-    Rule {
-        rule: &'r TrustingRule,
-        key_where_its_subject_is_embedded: Option<[u8; KEY_DIGEST_LENGTH]>,
-    },
-    Held {
-        index: usize,
-        uses: CertificateUses,
-        key: AuthorisedKey<'r>,
-    },
-}
-
-impl Entry<'_> {
-    const fn uses(&self) -> CertificateUses {
-        match self {
-            Self::Rule { rule, .. } => rule.uses,
-            Self::Held { uses, .. } => *uses,
-        }
-    }
-}
+const DIFFERENT_GRANTS: usize = 3;
 
 pub struct TrustStore<'r, 'h, 'e> {
-    back_to_front: Vec<Entry<'r>>,
+    rules: Vec<StoredRule<'r>>,
     held: &'h [HeldCertificate],
+    standings: Vec<Standing<'r>>,
     encoded: &'h Encoded<'e>,
     certificates: Span,
     memory: &'h TrustMemory,
@@ -319,15 +329,17 @@ pub struct TrustStore<'r, 'h, 'e> {
 
 impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
     pub fn bookkeeping_bytes(rules: usize, held: usize) -> u64 {
-        let entries = rules
-            .saturating_add(held)
-            .saturating_mul(size_of::<Entry<'_>>());
-        let remaining = held.saturating_mul(size_of::<WithoutItsIssuer>());
         let longest_key = usize::try_from(LONGEST_MODULUS)
             .unwrap_or(usize::MAX)
             .saturating_mul(2);
-        let keys = held.saturating_mul(longest_key);
-        u64::try_from(entries.saturating_add(remaining).saturating_add(keys)).unwrap_or(u64::MAX)
+        let for_each_certificate = size_of::<Standing<'_>>()
+            .saturating_add(longest_key)
+            .saturating_add(size_of::<Awaiting>())
+            .saturating_add(size_of::<GrantMade>().saturating_mul(DIFFERENT_GRANTS));
+        let bytes = rules
+            .saturating_mul(size_of::<StoredRule<'_>>())
+            .saturating_add(held.saturating_mul(for_each_certificate));
+        u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 
     pub fn built(
@@ -338,8 +350,9 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         memory: &'h TrustMemory,
     ) -> Reading<Self> {
         let mut store = Self {
-            back_to_front: Vec::with_capacity(rules.len().saturating_add(held.len())),
+            rules: Vec::with_capacity(rules.len()),
             held,
+            standings: vec![Standing::default(); held.len()],
             encoded,
             certificates,
             memory,
@@ -351,142 +364,299 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
                 .any(|certificate| certificate.subject == rule.subject)
                 .then(|| key_digest(&rule.modulus, &rule.exponent.to_be_bytes(), encoded.work()))
                 .transpose()?;
-            store.back_to_front.push(Entry::Rule {
+            store.rules.push(StoredRule {
                 rule,
                 key_where_its_subject_is_embedded,
             });
         }
-        let newest_first = (0..held.len()).rev();
-        let mut remaining = Vec::with_capacity(held.len());
-        for index in newest_first {
-            let certificate = store.held_at(index)?;
-            let trusting_rule = certificate
-                .trusting_rule
-                .and_then(|position| usize::try_from(position).ok())
-                .and_then(|position| rules.newest_first().nth(position));
-            match trusting_rule {
-                Some(rule) => store.add(index, certificate.uses, AuthorisedKey::OfItsRule(rule))?,
-                None => remaining.push(WithoutItsIssuer::not_yet_asked_for(index)),
-            }
-        }
-        store.chain(remaining)?;
+        store.find_every_possible_grant()?;
+        store.trust_what_every_possible_grant_allows()?;
         Ok(store)
     }
 
-    fn chain(&mut self, mut remaining: Vec<WithoutItsIssuer>) -> Reading<()> {
-        let mut position = 0;
-        while let Some(unplaced) = remaining.get_mut(position) {
-            let index = unplaced.index;
+    fn find_every_possible_grant(&mut self) -> Reading<()> {
+        let mut made = Vec::with_capacity(self.held.len().saturating_mul(DIFFERENT_GRANTS));
+        let mut awaiting = Vec::with_capacity(self.held.len());
+        for index in 0..self.held.len() {
             let certificate = self.held_at(index)?;
-            if self.holds(certificate, certificate.uses)? {
-                self.drop_from(&mut remaining, position)?;
-                continue;
-            }
-            if let Some((parent, key)) = self.issuer_of(certificate, unplaced)? {
-                let uses = CertificateUses {
-                    code_signing: certificate.uses.code_signing && parent.code_signing,
-                    time_stamping: certificate.uses.time_stamping && parent.time_stamping,
-                    certificate_signing: certificate.uses.certificate_signing,
-                };
-                self.add(index, uses, key)?;
-                self.drop_from(&mut remaining, position)?;
-                position = 0;
-                continue;
-            }
-            position = position.saturating_add(1);
-        }
-        Ok(())
-    }
-
-    fn drop_from(&self, remaining: &mut Vec<WithoutItsIssuer>, position: usize) -> Reading<()> {
-        self.charge_comparisons(remaining.len())?;
-        if position < remaining.len() {
-            remaining.remove(position);
-        }
-        Ok(())
-    }
-
-    fn add(&mut self, index: usize, uses: CertificateUses, key: AuthorisedKey<'r>) -> Reading<()> {
-        let certificate = self.held_at(index)?;
-        if !self.holds(certificate, uses)? {
-            self.back_to_front.push(Entry::Held { index, uses, key });
-        }
-        Ok(())
-    }
-
-    fn holds(&self, certificate: HeldCertificate, uses: CertificateUses) -> Reading<bool> {
-        self.charge_comparisons(self.back_to_front.len())?;
-        Ok(self.front_to_back().any(|entry| match entry {
-            Entry::Rule { .. } => false,
-            Entry::Held {
-                index,
-                uses: held_uses,
-                ..
-            } => self.held.get(*index).is_some_and(|held| {
-                HeldCertificate {
-                    uses,
-                    ..certificate
-                }
-                .same_certificate_within(held, *held_uses)
-            }),
-        }))
-    }
-
-    fn issuer_of(
-        &self,
-        certificate: HeldCertificate,
-        unplaced: &mut WithoutItsIssuer,
-    ) -> Reading<Option<(CertificateUses, AuthorisedKey<'r>)>> {
-        let not_yet_asked = self
-            .back_to_front
-            .len()
-            .saturating_sub(unplaced.entries_asked);
-        self.charge_comparisons(not_yet_asked)?;
-        let mut child: Option<SignedParts> = None;
-        let mut best: Option<(u8, CertificateUses)> = None;
-        for entry in self.front_to_back().take(not_yet_asked) {
-            let parent = entry.uses();
-            if !parent.certificate_signing
-                || self.subject_of(entry) != Some(certificate.issuer)
-                || !self.may_issue(entry, certificate)?
-            {
-                continue;
-            }
-            if child.is_none() {
-                let Some(signed_parts) = self.signed_parts_of(certificate)? else {
-                    return Ok(None);
-                };
-                child = Some(signed_parts);
-            }
-            let Some(signed) = &child else {
+            let Some(wanted) = Grant::of(certificate.uses) else {
                 continue;
             };
-            if !self.key_verifies(entry, &signed.signature, signed.algorithm, &signed.digest)? {
-                continue;
-            }
-            let wanted = certificate.uses;
-            if (!wanted.code_signing || parent.code_signing)
-                && (!wanted.time_stamping || parent.time_stamping)
-            {
-                best = Some((u8::MAX, parent));
-                break;
-            }
-            let score = u8::from(wanted.code_signing && parent.code_signing)
-                .saturating_add(u8::from(wanted.time_stamping && parent.time_stamping));
-            if score > best.map_or(0, |(best_score, _)| best_score) {
-                best = Some((score, parent));
+            let covering_rule = certificate
+                .covering_rule
+                .and_then(|position| usize::try_from(position).ok())
+                .and_then(|position| self.rules.get(position))
+                .map(|stored| stored.rule);
+            if let Some(rule) = covering_rule {
+                self.may_be_granted(index, wanted, &mut made)?;
+                self.standing_at(index)?.key = Some(AuthorisedKey::OfItsRule(rule));
+            } else if !self.settled_by_a_rule(index, wanted, &mut made)? {
+                awaiting.push(Awaiting::an_issuer_of(index));
             }
         }
-        unplaced.entries_asked = self.back_to_front.len();
-        Ok(best.zip(child).map(|((_, uses), signed)| {
-            (
-                uses,
-                AuthorisedKey::SignedIntoItsCertificate {
-                    modulus: signed.modulus,
-                    exponent: signed.exponent,
-                },
-            )
-        }))
+        let mut heard = usize::MAX;
+        while heard != made.len() {
+            heard = made.len();
+            for certificate in &mut awaiting {
+                self.ask_for_possible_grants(certificate, &mut made)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn settled_by_a_rule(
+        &mut self,
+        index: usize,
+        wanted: Grant,
+        made: &mut Vec<GrantMade>,
+    ) -> Reading<bool> {
+        self.charge_comparisons(self.rules.len().saturating_mul(2))?;
+        let certificate = self.held_at(index)?;
+        let mut parts = None;
+        for asked_for_every_use in [true, false] {
+            for position in 0..self.rules.len() {
+                let Some(rule) = self.rules.get(position).map(|stored| stored.rule) else {
+                    continue;
+                };
+                let grant = Grant::of(rule.uses).and_then(|allowed| wanted.within(allowed));
+                let Some(grant) = grant.filter(|grant| {
+                    rule.uses.certificate_signing
+                        && rule.subject == certificate.issuer
+                        && (*grant == wanted) == asked_for_every_use
+                }) else {
+                    continue;
+                };
+                match self.signed_by(index, &AuthorisedKey::OfItsRule(rule), &mut parts)? {
+                    SignedBy::ThisKey => {
+                        self.may_be_granted(index, grant, made)?;
+                        if asked_for_every_use {
+                            return Ok(true);
+                        }
+                    }
+                    SignedBy::AnUnknownAlgorithm => {
+                        self.may_be_granted_any_part_of(index, wanted, made)?;
+                    }
+                    SignedBy::AnotherKey => {}
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn ask_for_possible_grants(
+        &mut self,
+        awaiting: &mut Awaiting,
+        made: &mut Vec<GrantMade>,
+    ) -> Reading<()> {
+        let index = awaiting.index;
+        let certificate = self.held_at(index)?;
+        let Some(wanted) = Grant::of(certificate.uses) else {
+            return Ok(());
+        };
+        let newest = made.len();
+        self.charge_comparisons(newest.saturating_sub(awaiting.asked).saturating_add(1))?;
+        let mut parts = None;
+        for position in std::mem::replace(&mut awaiting.asked, newest)..newest {
+            let Some(&GrantMade { by, grant }) = made.get(position) else {
+                continue;
+            };
+            let Some(grant) = grant.within(wanted) else {
+                continue;
+            };
+            if self.held_at(by)?.subject != certificate.issuer
+                || self.standing_at(index)?.possible.includes(grant)
+            {
+                continue;
+            }
+            match self.signed_by_the_embedded(index, by, &mut parts)? {
+                SignedBy::ThisKey => self.may_be_granted(index, grant, made)?,
+                SignedBy::AnUnknownAlgorithm => {
+                    self.may_be_granted_any_part_of(index, wanted, made)?;
+                }
+                SignedBy::AnotherKey => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn may_be_granted_any_part_of(
+        &mut self,
+        index: usize,
+        wanted: Grant,
+        made: &mut Vec<GrantMade>,
+    ) -> Reading<()> {
+        for grant in [Grant::CodeSigning, Grant::TimeStamping, Grant::Both] {
+            if grant.within(wanted) == Some(grant) {
+                self.may_be_granted(index, grant, made)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn may_be_granted(
+        &mut self,
+        index: usize,
+        grant: Grant,
+        made: &mut Vec<GrantMade>,
+    ) -> Reading<()> {
+        let signs_certificates = self.held_at(index)?.uses.certificate_signing;
+        let possible = &mut self.standing_at(index)?.possible;
+        if !possible.includes(grant) {
+            possible.include(grant);
+            if signs_certificates {
+                made.push(GrantMade { by: index, grant });
+            }
+        }
+        Ok(())
+    }
+
+    fn trust_what_every_possible_grant_allows(&mut self) -> Reading<()> {
+        let mut trusted = Vec::with_capacity(self.held.len().saturating_mul(DIFFERENT_GRANTS));
+        let mut awaiting = Vec::with_capacity(self.held.len());
+        for index in 0..self.held.len() {
+            let certificate = self.held_at(index)?;
+            if certificate.trusted_directly {
+                self.trust(index, TrustedPurposes::of(certificate.uses), &mut trusted)?;
+            } else {
+                self.trust_what_the_rules_sign(index, &mut trusted)?;
+                awaiting.push(Awaiting::an_issuer_of(index));
+            }
+        }
+        let mut heard = usize::MAX;
+        while heard != trusted.len() {
+            heard = trusted.len();
+            for certificate in &mut awaiting {
+                self.trust_what_the_embedded_sign(certificate, &mut trusted)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn trust_what_the_rules_sign(&mut self, index: usize, trusted: &mut Vec<usize>) -> Reading<()> {
+        self.charge_comparisons(self.rules.len())?;
+        let certificate = self.held_at(index)?;
+        let mut parts = None;
+        for position in 0..self.rules.len() {
+            let Some(stored) = self.rules.get(position).copied() else {
+                continue;
+            };
+            let rule = stored.rule;
+            let gained = self.not_yet_trusted(index, TrustedPurposes::of(rule.uses))?;
+            if !gained.are_none()
+                && rule.subject == certificate.issuer
+                && self.rule_may_issue(stored, certificate)?
+                && self.signed_by(index, &AuthorisedKey::OfItsRule(rule), &mut parts)?
+                    == SignedBy::ThisKey
+            {
+                self.trust(index, gained, trusted)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn trust_what_the_embedded_sign(
+        &mut self,
+        awaiting: &mut Awaiting,
+        trusted: &mut Vec<usize>,
+    ) -> Reading<()> {
+        let index = awaiting.index;
+        let certificate = self.held_at(index)?;
+        let newest = trusted.len();
+        self.charge_comparisons(newest.saturating_sub(awaiting.asked).saturating_add(1))?;
+        let mut parts = None;
+        for position in std::mem::replace(&mut awaiting.asked, newest)..newest {
+            let Some(&by) = trusted.get(position) else {
+                continue;
+            };
+            let issuer = self.held_at(by)?;
+            let issuers = self.standing_at(by)?.trusted;
+            let gained = self.not_yet_trusted(index, issuers)?;
+            if !gained.are_none()
+                && issuer.subject == certificate.issuer
+                && issuer.may_issue(&certificate, VouchedForBy::ItsOwnExtensionsAlone)
+                && self.signed_by_the_embedded(index, by, &mut parts)? == SignedBy::ThisKey
+            {
+                self.trust(index, gained, trusted)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn not_yet_trusted(
+        &mut self,
+        index: usize,
+        issuers: TrustedPurposes,
+    ) -> Reading<TrustedPurposes> {
+        let standing = self.standing_at(index)?;
+        Ok(TrustedPurposes::that_every_grant_allows(standing.possible)
+            .within(issuers)
+            .beyond(standing.trusted))
+    }
+
+    fn trust(
+        &mut self,
+        index: usize,
+        gained: TrustedPurposes,
+        trusted: &mut Vec<usize>,
+    ) -> Reading<()> {
+        let signs_certificates = self.held_at(index)?.uses.certificate_signing;
+        let standing = self.standing_at(index)?;
+        standing.trusted = standing.trusted.together_with(gained);
+        if signs_certificates {
+            trusted.push(index);
+        }
+        Ok(())
+    }
+
+    fn signed_by_the_embedded(
+        &mut self,
+        index: usize,
+        issuer: usize,
+        parts: &mut Option<SignedParts>,
+    ) -> Reading<SignedBy> {
+        let Some(key) = self.standing_at(issuer)?.key.take() else {
+            return Ok(SignedBy::AnotherKey);
+        };
+        let signed_by = self.signed_by(index, &key, parts);
+        self.standing_at(issuer)?.key.get_or_insert(key);
+        signed_by
+    }
+
+    fn signed_by(
+        &mut self,
+        index: usize,
+        key: &AuthorisedKey<'_>,
+        parts: &mut Option<SignedParts>,
+    ) -> Reading<SignedBy> {
+        let parts = match parts {
+            Some(parts) => parts,
+            None => parts.insert(self.signed_parts_of(self.held_at(index)?)?),
+        };
+        let signed_by = match &parts.under_a_known_algorithm {
+            None => SignedBy::AnUnknownAlgorithm,
+            Some(signed) => {
+                let verifies = key.verifies(
+                    &signed.signature,
+                    signed.algorithm,
+                    &signed.digest,
+                    self.encoded.work(),
+                    self.memory,
+                )?;
+                if verifies {
+                    SignedBy::ThisKey
+                } else {
+                    SignedBy::AnotherKey
+                }
+            }
+        };
+        if signed_by != SignedBy::AnotherKey {
+            let its_own_key = || AuthorisedKey::SignedIntoItsCertificate {
+                modulus: parts.modulus.clone(),
+                exponent: parts.exponent.clone(),
+            };
+            self.standing_at(index)?.key.get_or_insert_with(its_own_key);
+        }
+        Ok(signed_by)
     }
 
     pub fn signer(
@@ -501,52 +671,54 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         if !SIGNATURE_LENGTHS.contains(&signature.len()) {
             return Ok(None);
         }
-        self.charge_comparisons(self.back_to_front.len())?;
-        for entry in self.front_to_back() {
-            let uses = entry.uses();
-            let allowed = match purpose {
-                Purpose::CodeSigning => uses.code_signing,
-                Purpose::TimeStamping => uses.time_stamping,
-            };
-            let Entry::Held { index, .. } = entry else {
+        self.charge_comparisons(self.held.len())?;
+        let mut trusted = false;
+        let mut signer: Option<Signer> = None;
+        for (held, standing) in self.held.iter().zip(&self.standings) {
+            let Some(key) = standing.key.as_ref().filter(|_| {
+                standing.possible.one_allows(purpose)
+                    && held.issuer == issuer
+                    && held.serial == serial
+            }) else {
                 continue;
             };
-            let held = self.held_at(*index)?;
-            if !allowed || held.issuer != issuer || held.serial != serial {
-                continue;
-            }
-            if self.key_verifies(entry, signature, algorithm, digest)? {
-                return Ok(Some(Signer {
-                    validity: held.validity_readings(),
-                }));
+            if key.verifies(
+                signature,
+                algorithm,
+                digest,
+                self.encoded.work(),
+                self.memory,
+            )? {
+                trusted |= standing.trusted.include(purpose);
+                let validity = held.validity_readings();
+                signer = Some(Signer {
+                    validity: match signer {
+                        Some(another) => another
+                            .validity
+                            .zip(validity)
+                            .map(|(one, other)| one.while_both_hold(other)),
+                        None => validity,
+                    },
+                });
             }
         }
-        Ok(None)
+        Ok(signer.filter(|_| trusted))
     }
 
-    fn front_to_back(&self) -> impl Iterator<Item = &Entry<'r>> {
-        self.back_to_front.iter().rev()
-    }
-
-    fn may_issue(&self, entry: &Entry<'_>, certificate: HeldCertificate) -> Reading<bool> {
-        Ok(match entry {
-            Entry::Rule {
-                rule,
-                key_where_its_subject_is_embedded,
-            } => {
-                rule.uses.certificate_signing
-                    && within_the_rules_validity(rule, certificate.validity_readings())
-                    && match *key_where_its_subject_is_embedded {
-                        Some(key) => {
-                            self.vouches_beside_its_embedded_certificates(rule, key, certificate)?
-                        }
-                        None => true,
-                    }
-            }
-            Entry::Held { index, .. } => self.held.get(*index).is_some_and(|held| {
-                held.may_issue(&certificate, VouchedForBy::ItsOwnExtensionsAlone)
-            }),
-        })
+    fn rule_may_issue(
+        &self,
+        stored: StoredRule<'_>,
+        certificate: HeldCertificate,
+    ) -> Reading<bool> {
+        let rule = stored.rule;
+        Ok(rule.uses.certificate_signing
+            && within_the_rules_validity(rule, certificate.validity_readings())
+            && match stored.key_where_its_subject_is_embedded {
+                Some(key) => {
+                    self.vouches_beside_its_embedded_certificates(rule, key, certificate)?
+                }
+                None => true,
+            })
     }
 
     fn vouches_beside_its_embedded_certificates(
@@ -569,36 +741,7 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
                 .any(|held| held.may_issue(&certificate, VouchedForBy::TheRuleThatNamesIt)))
     }
 
-    fn subject_of(&self, entry: &Entry<'_>) -> Option<[u8; SHA1_LENGTH]> {
-        match entry {
-            Entry::Rule { rule, .. } => Some(rule.subject),
-            Entry::Held { index, .. } => self.held.get(*index).map(|held| held.subject),
-        }
-    }
-
-    fn key_verifies(
-        &self,
-        entry: &Entry<'_>,
-        signature: &[u8],
-        algorithm: DigestAlgorithm,
-        digest: &[u8],
-    ) -> Reading<bool> {
-        let work = self.encoded.work();
-        match entry {
-            Entry::Rule { rule, .. } => AuthorisedKey::OfItsRule(rule).verifies(
-                signature,
-                algorithm,
-                digest,
-                work,
-                self.memory,
-            ),
-            Entry::Held { key, .. } => {
-                key.verifies(signature, algorithm, digest, work, self.memory)
-            }
-        }
-    }
-
-    fn signed_parts_of(&self, certificate: HeldCertificate) -> Reading<Option<SignedParts>> {
+    fn signed_parts_of(&self, certificate: HeldCertificate) -> Reading<SignedParts> {
         let mut whole = Cursor {
             at: certificate.at,
             left: self.certificates.end().saturating_sub(certificate.at),
@@ -612,26 +755,38 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         let read = read_at(&signed, certificate.at, element.contents.end())?;
         let issuer = signed.sha1_of(read.issuer_name)?;
         if !certificate.describes(&read, issuer, self.encoded.work())? {
-            return Ok(None);
+            return Err(Unread::Structure);
         }
-        let Some(algorithm) = read.digest_algorithm else {
-            return Ok(None);
+        let digest_length = read.digest_algorithm.map_or(0, DigestAlgorithm::length);
+        let parts_length = read
+            .signature
+            .length
+            .saturating_add(u64::try_from(digest_length).unwrap_or(u64::MAX));
+        let room = self
+            .encoded
+            .room_for(parts_length)
+            .ok_or(Unread::Structure)?;
+        let under_a_known_algorithm = match read.digest_algorithm {
+            Some(algorithm) => Some(SignedDigest {
+                algorithm,
+                signature: signed.bytes(read.signature.at, read.signature.length)?,
+                digest: signed
+                    .digest_of(algorithm, &[], &[read.to_be_signed])?
+                    .as_slice()
+                    .to_vec(),
+            }),
+            None => None,
         };
-        let digest_length = u64::try_from(algorithm.length()).unwrap_or(u64::MAX);
-        let parts_length = read.signature.length.saturating_add(digest_length);
-        let Some(room) = self.encoded.room_for(parts_length) else {
-            return Ok(None);
-        };
-        let signature = signed.bytes(read.signature.at, read.signature.length)?;
-        let digest = signed.digest_of(algorithm, &[], &[read.to_be_signed])?;
-        Ok(Some(SignedParts {
-            algorithm,
-            signature,
-            digest: digest.as_slice().to_vec(),
+        Ok(SignedParts {
+            under_a_known_algorithm,
             modulus: read.modulus,
             exponent: read.exponent,
             _room: room,
-        }))
+        })
+    }
+
+    fn standing_at(&mut self, index: usize) -> Reading<&mut Standing<'r>> {
+        self.standings.get_mut(index).ok_or(Unread::Structure)
     }
 
     fn held_at(&self, index: usize) -> Reading<HeldCertificate> {

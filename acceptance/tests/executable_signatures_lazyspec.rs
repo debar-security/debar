@@ -1319,6 +1319,9 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     );
     issued_by_a_rule_beside_an_embedded_certificate_of_its_subject(REQUIREMENT, &chain);
     issued_by_a_rule_for_a_signer_that_signed_its_own_certificate(REQUIREMENT);
+    judged_by_the_narrower_of_two_rules(REQUIREMENT, &chain);
+    narrowed_by_an_issuer_refused_for_its_dates(REQUIREMENT, &chain);
+    signed_within_the_validity_of_each_certificate_of_the_signer(REQUIREMENT, &chain);
     rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
     fifty_seconds_of_trust_work_by_default(REQUIREMENT);
     judged_within_its_own_trust_time(REQUIREMENT, &chain);
@@ -2184,6 +2187,163 @@ fn issued_by_a_rule_for_a_signer_that_signed_its_own_certificate(requirement: &s
             ),
             trusts,
             "{requirement}: a signer that signed its own certificate, {case}, beside a rule for {uses}"
+        );
+    }
+}
+
+fn judged_by_the_narrower_of_two_rules(requirement: &str, chain: &Chain) {
+    let stamper = signed_certificate(
+        "Debar Test Stamper",
+        "Debar Test Intermediate",
+        STAMPING_KEY,
+        INTERMEDIATE_KEY,
+        vec![extended_key_usage(&[CODE_SIGNING, TIME_STAMPING])],
+    );
+    let signing = Signing {
+        countersigning: Some(Countersigning::by(
+            &stamper,
+            STAMPING_KEY,
+            SIGNED_WHILE_VALID,
+        )),
+        ..by_the_leaf(chain)
+    };
+    let root = trusting_line("Test.Trust.Root", &chain.root, "1;1;1");
+    for (uses, trusts) in [("1;0;1", false), ("1;1;1", true)] {
+        let intermediate = trusting_line("Test.Trust.Intermediate", &chain.intermediate, uses);
+        for lines in [
+            [intermediate.as_str(), &root].concat(),
+            [root.as_str(), &intermediate].concat(),
+        ] {
+            let (directory, compiled) = trust_databases(
+                "executable-signatures-trust-narrower-rule",
+                &lines,
+                Some(BUILT_WHILE_VALID),
+            );
+            for embedded in [
+                vec![&chain.leaf, &chain.intermediate, &stamper],
+                vec![&stamper, &chain.intermediate, &chain.leaf],
+                vec![&chain.leaf, &chain.intermediate, &stamper, &chain.root],
+                vec![&chain.root, &stamper, &chain.intermediate, &chain.leaf],
+            ] {
+                assert_eq!(
+                    trusted(
+                        &directory,
+                        &compiled.image,
+                        &signed_with(&embedded, &signing)
+                    ),
+                    trusts,
+                    "{requirement}: countersigned below an intermediate whose rule allows {uses}, beside a rule for its root that allows every use"
+                );
+            }
+        }
+    }
+}
+
+fn narrowed_by_an_issuer_refused_for_its_dates(requirement: &str, chain: &Chain) {
+    let signed_for = |purposes: &[&[u8]]| {
+        signed_certificate(
+            "Debar Test Leaf",
+            "Debar Test Root CA",
+            LEAF_KEY,
+            ROOT_KEY,
+            vec![extended_key_usage(purposes)],
+        )
+    };
+    let for_code = signed_for(&[CODE_SIGNING]);
+    let for_both = signed_for(&[CODE_SIGNING, TIME_STAMPING]);
+    let root_for_time_stamps_begun_later = Certificate {
+        serial: ANOTHER_SERIAL.to_vec(),
+        not_before: (UTC_TIME, "250101000000Z"),
+        ..root_as_embedded(
+            vec![
+                basic_constraints(true),
+                extended_key_usage(&[TIME_STAMPING]),
+            ],
+            ROOT_KEY,
+        )
+    };
+    let code = trusting_line("Test.Trust.Code", &chain.root, "1;0;1");
+    let time = trusting_line("Test.Trust.Time", &chain.root, "0;1;1");
+    for (lines, signer, beside, trusts, case) in [
+        (
+            code.clone(),
+            &for_both,
+            None,
+            true,
+            "for both uses, under a rule for code",
+        ),
+        (
+            [code.as_str(), &time].concat(),
+            &for_code,
+            Some(&root_for_time_stamps_begun_later),
+            true,
+            "for code, under rules for code and for time stamps",
+        ),
+        (
+            [code.as_str(), &time].concat(),
+            &for_both,
+            None,
+            false,
+            "for both uses, under rules for code and then for time stamps",
+        ),
+        (
+            [time.as_str(), &code].concat(),
+            &for_both,
+            None,
+            false,
+            "for both uses, under rules for time stamps and then for code",
+        ),
+        (
+            [time.as_str(), &code].concat(),
+            &for_both,
+            Some(&root_for_time_stamps_begun_later),
+            false,
+            "for both uses, beside its authority's certificate for time stamps, begun later",
+        ),
+    ] {
+        let (directory, compiled) = trust_databases(
+            "executable-signatures-trust-narrowed-by-a-refused-issuer",
+            &lines,
+            Some(BUILT_WHILE_VALID),
+        );
+        let embedded: Vec<&Certificate> = [signer].into_iter().chain(beside).collect();
+        assert_eq!(
+            trusted(
+                &directory,
+                &compiled.image,
+                &signed_with(&embedded, &Signing::by(signer, LEAF_KEY))
+            ),
+            trusts,
+            "{requirement}: a signer {case}"
+        );
+    }
+}
+
+fn signed_within_the_validity_of_each_certificate_of_the_signer(requirement: &str, chain: &Chain) {
+    let ended = Certificate {
+        not_before: (UTC_TIME, "150101000000Z"),
+        not_after: (UTC_TIME, "210101000000Z"),
+        ..chain.leaf.clone()
+    };
+    let (directory, compiled) = trust_databases(
+        "executable-signatures-trust-signer-embedded-twice",
+        &trusting_line("Test.Trust.Root", &chain.root, "1;1;1"),
+        Some(BUILT_WHILE_VALID),
+    );
+    for (signers, trusts) in [
+        ([&chain.leaf, &chain.leaf], true),
+        ([&chain.leaf, &ended], false),
+        ([&ended, &chain.leaf], false),
+    ] {
+        let embedded = [&signers[..], &[&chain.intermediate]].concat();
+        assert_eq!(
+            trusted(
+                &directory,
+                &compiled.image,
+                &signed_with(&embedded, &by_the_leaf(chain))
+            ),
+            trusts,
+            "{requirement}: a signer embedded under one serial and key as valid, or as valid and ended"
         );
     }
 }

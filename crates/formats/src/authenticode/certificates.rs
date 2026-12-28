@@ -78,6 +78,13 @@ impl Validity {
     pub fn within(self, wider: Self) -> bool {
         self.not_before >= wider.not_before && self.not_after <= wider.not_after
     }
+
+    fn while_both_hold(self, other: Self) -> Self {
+        Self {
+            not_before: self.not_before.max(other.not_before),
+            not_after: self.not_after.min(other.not_after),
+        }
+    }
 }
 
 const SECONDS_THE_ZONE_LAST_TO_REACH_A_TIME_IS_BEHIND_UTC: i64 = 12 * 60 * 60;
@@ -99,6 +106,15 @@ impl ValidityReadings {
 
     pub fn holds_at(self, moment: SecondsSinceTheEpoch) -> bool {
         self.as_the_reference_reads_it.holds_at(moment) && self.as_written.holds_at(moment)
+    }
+
+    pub fn while_both_hold(self, other: Self) -> Self {
+        Self {
+            as_the_reference_reads_it: self
+                .as_the_reference_reads_it
+                .while_both_hold(other.as_the_reference_reads_it),
+            as_written: self.as_written.while_both_hold(other.as_written),
+        }
     }
 
     pub fn holds_in_every_zone_at(self, moment: SecondsSinceTheEpoch) -> bool {
