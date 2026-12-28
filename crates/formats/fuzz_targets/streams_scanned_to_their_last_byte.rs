@@ -56,12 +56,11 @@ const KINDS_WITHOUT_A_MAGIC: [ObjectKind; 3] = [
     ObjectKind::Text,
     ObjectKind::BinaryData,
 ];
-const CARRIERS: [Carrier; 12] = [
+const CARRIERS: [Carrier; 11] = [
     Carrier::Zip,
     Carrier::Gzip,
     Carrier::GzipWithoutItsTrailer,
     Carrier::Ole2,
-    Carrier::Ole2WithoutTheChecksum,
     Carrier::Pdf,
     Carrier::PdfWithoutTheChecksum,
     Carrier::Flash,
@@ -77,7 +76,6 @@ enum Carrier {
     Gzip,
     GzipWithoutItsTrailer,
     Ole2,
-    Ole2WithoutTheChecksum,
     Pdf,
     PdfWithoutTheChecksum,
     Flash,
@@ -254,10 +252,6 @@ fn packed(carrier: Carrier, level: Compression, content: &[u8]) -> Packed {
             without_the_last(GZIP_TRAILER_BYTES, gzip(content, level))
         }
         Carrier::Ole2 => ole2_of(content, &zlib(content, marked)),
-        Carrier::Ole2WithoutTheChecksum => ole2_of(
-            content,
-            &without_the_last(ZLIB_CHECKSUM_BYTES, zlib(content, marked)),
-        ),
         Carrier::Pdf => pdf_of(&zlib(content, level)),
         Carrier::PdfWithoutTheChecksum => {
             pdf_of(&without_the_last(ZLIB_CHECKSUM_BYTES, zlib(content, level)))

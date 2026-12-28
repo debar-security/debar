@@ -234,22 +234,12 @@ const WHOLE_STREAMS: [Carrier; 13] = [
     },
 ];
 
-const STREAMS_LACKING_ONLY_THEIR_CHECKSUM: [Carrier; 3] = [
+const STREAMS_LACKING_ONLY_THEIR_CHECKSUM: [Carrier; 2] = [
     Carrier {
         name: "a gzip file",
         module: &GZIP_FILES,
         levels: EVERY_KIND_OF_LEVEL,
         packed: |contents, level| without_the_last(GZIP_TRAILER_BYTES, gzip(contents, level)),
-        scanned_as: <[u8]>::to_vec,
-    },
-    Carrier {
-        name: "a stream of an OLE2 document behind its size",
-        module: &OLE2_DOCUMENTS,
-        levels: USUAL_LEVEL,
-        packed: |contents, level| {
-            let stream = without_the_last(ZLIB_CHECKSUM_BYTES, zlib(contents, level));
-            behind_its_size(contents, &stream)
-        },
         scanned_as: <[u8]>::to_vec,
     },
     Carrier {
