@@ -89,6 +89,10 @@ impl Marks {
         self.0 &= !mark.bit();
     }
 
+    pub const fn joined_with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
     pub fn any_of(self, marks: &[Mark]) -> bool {
         marks.iter().any(|mark| self.has(*mark))
     }
@@ -137,7 +141,7 @@ impl Filter {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Home {
     Document,
     ObjectStream(u32),
@@ -301,17 +305,12 @@ impl ObjectTable {
     }
 
     pub fn find_from(&self, current: usize, id: u32) -> Option<usize> {
-        self.find_from_among(self.len(), current, id)
-    }
-
-    pub fn find_from_among(&self, first: usize, current: usize, id: u32) -> Option<usize> {
-        let end = u32::try_from(first).ok()?;
-        let current = u32::try_from(current).ok()?.min(end);
+        let current = u32::try_from(current).ok()?;
         let (_, index) = self
             .by_id
-            .range((id, current)..(id, end))
+            .range((id, current)..=(id, u32::MAX))
             .next()
-            .or_else(|| self.by_id.range((id, 0)..(id, end)).next())?;
+            .or_else(|| self.by_id.range((id, 0)..(id, current)).next())?;
         usize::try_from(*index).ok()
     }
 }

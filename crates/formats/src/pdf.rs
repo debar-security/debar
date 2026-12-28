@@ -8,6 +8,7 @@ mod drawn_texts;
 mod encryption;
 mod encryption_settings;
 mod end;
+mod extracted_as;
 mod extraction;
 mod file_key;
 mod filter_chain;

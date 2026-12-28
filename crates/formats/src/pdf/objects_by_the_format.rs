@@ -8,7 +8,7 @@ use crate::pdf::document::DocumentBytes;
 use crate::pdf::object_members::{
     DocumentSearched, NumbersMet, ObjectMembers, Surroundings, id_of,
 };
-use crate::pdf::objects::{Home, ObjectTable, PdfObject};
+use crate::pdf::objects::{Home, MOST_OBJECTS, Mark, ObjectTable, PdfObject};
 use crate::pdf::reading_by_the_format::ReadByTheReference;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::{
@@ -17,14 +17,40 @@ use crate::pdf::syntax::{
 };
 
 #[derive(Clone, Copy)]
-struct Remembered {
+struct FirstReading {
     index: usize,
-    read: Option<ReadByTheReference>,
+    read: ReadByTheReference,
+}
+
+#[derive(Clone, Copy)]
+struct LaterReading {
+    index: usize,
+    read: ReadLater,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadLater {
+    pub by_the_reference: Option<ReadByTheReference>,
+    pub was_a_content: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReadBefore {
+    pub by_the_reference: Option<ReadByTheReference>,
+    pub was_a_content: bool,
+    pub was_read_later: bool,
 }
 
 pub struct RememberedReadings {
-    first_readings: ChargedList<Remembered>,
-    later_readings: Option<ChargedList<Remembered>>,
+    first_readings: ChargedList<FirstReading>,
+    later_readings: Option<ChargedList<LaterReading>>,
+}
+
+fn at_index<T: Copy>(readings: &[T], index: usize, index_of: impl Fn(&T) -> usize) -> Option<T> {
+    readings
+        .get(readings.partition_point(|reading| index_of(reading) < index))
+        .filter(|reading| index_of(reading) == index)
+        .copied()
 }
 
 impl RememberedReadings {
@@ -37,51 +63,70 @@ impl RememberedReadings {
 
     #[must_use]
     pub fn remembered(&mut self, index: usize, read: ReadByTheReference) -> bool {
-        self.first_readings.pushed(Remembered {
-            index,
-            read: Some(read),
-        })
+        self.first_readings.pushed(FirstReading { index, read })
     }
 
     #[must_use]
     pub fn remembered_later(
         &mut self,
         index: usize,
-        read: Option<ReadByTheReference>,
+        read: ReadLater,
         memory: &BoundedMemory,
     ) -> bool {
         self.later_readings
             .get_or_insert_with(|| ChargedList::within(memory))
-            .pushed(Remembered { index, read })
+            .pushed(LaterReading { index, read })
     }
 
-    fn each_list(&self) -> impl Iterator<Item = &[Remembered]> {
-        [self.later_readings.as_ref(), Some(&self.first_readings)]
-            .into_iter()
-            .flatten()
-            .map(ChargedList::as_slice)
+    fn later_readings(&self) -> &[LaterReading] {
+        self.later_readings
+            .as_ref()
+            .map_or(&[], ChargedList::as_slice)
     }
 
-    pub fn of(&self, index: usize) -> Option<ReadByTheReference> {
-        self.each_list()
-            .find_map(|readings| {
-                readings
-                    .get(readings.partition_point(|remembered| remembered.index < index))
-                    .filter(|remembered| remembered.index == index)
-            })
-            .and_then(|latest| latest.read)
+    pub fn first_of(&self, index: usize) -> Option<ReadByTheReference> {
+        at_index(self.first_readings.as_slice(), index, |first| first.index).map(|first| first.read)
+    }
+
+    pub fn of(&self, index: usize) -> ReadBefore {
+        at_index(self.later_readings(), index, |later| later.index).map_or_else(
+            || ReadBefore {
+                by_the_reference: self.first_of(index),
+                ..ReadBefore::default()
+            },
+            |later| ReadBefore {
+                by_the_reference: later.read.by_the_reference,
+                was_a_content: later.read.was_a_content,
+                was_read_later: true,
+            },
+        )
     }
 
     pub fn one_from_was_damaged(&self, index: usize) -> bool {
-        self.each_list().flatten().any(|remembered| {
-            remembered.index >= index && remembered.read.is_some_and(|read| read.damaged)
-        })
+        let first_readings = self
+            .first_readings
+            .as_slice()
+            .iter()
+            .map(|first| (first.index, Some(first.read)));
+        let later_readings = self
+            .later_readings()
+            .iter()
+            .map(|later| (later.index, later.read.by_the_reference));
+        first_readings
+            .chain(later_readings)
+            .any(|(at, read)| at >= index && read.is_some_and(|read| read.damaged))
     }
 }
 
 pub struct Candidate {
     pub object: PdfObject,
-    pub by_the_reference: Option<ReadByTheReference>,
+    pub read_before: ReadBefore,
+}
+
+impl Candidate {
+    pub fn is_a_content(&self) -> bool {
+        self.object.marks.has(Mark::Contents) || self.read_before.was_a_content
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -192,15 +237,20 @@ impl<'o> ObjectsByTheFormat<'o> {
             if let Some(object) = by_the_reference
                 && head.is_none_or(|head| object.start <= head.start)
             {
-                if head.is_some_and(|head| head.start == object.start) {
+                let is_past_the_count = self.next_in_the_table >= MOST_OBJECTS;
+                if head.is_some_and(|head| {
+                    head.start == object.start && (id_of(&head) == object.id || !is_past_the_count)
+                }) {
                     self.next_head = self.next_head.saturating_add(1);
                 }
-                let read = remembered.and_then(|remembered| remembered.of(self.next_in_the_table));
+                let read_before = remembered.map_or_else(ReadBefore::default, |remembered| {
+                    remembered.of(self.next_in_the_table)
+                });
                 self.next_in_the_table = self.next_in_the_table.saturating_add(1);
                 self.leaves_no_stream_before(object.start);
                 return Some(Candidate {
                     object: object.clone(),
-                    by_the_reference: read,
+                    read_before,
                 });
             }
             let Some(head) = head else {
@@ -366,20 +416,25 @@ fn candidate_at(
         .objects()
         .partition_point(|object| object.home == Home::Document && object.start <= start)
         .checked_sub(1)
-        .and_then(|index| Some((table.get(index)?, remembered?.of(index)?)))
+        .and_then(|index| {
+            let object = table.get(index)?;
+            let read_before = remembered?.of(index);
+            (read_before.by_the_reference.is_some() || read_before.was_a_content)
+                .then_some((object, read_before))
+        })
         .filter(|(object, _)| start < object.start.saturating_add(object.size));
     around.map_or_else(
         || Candidate {
             object: PdfObject::new(id, start, 0, Home::Document),
-            by_the_reference: None,
+            read_before: ReadBefore::default(),
         },
-        |(object, read)| {
+        |(object, read_before)| {
             let mut object = object.clone();
             object.id = id;
             object.start = start;
             Candidate {
                 object,
-                by_the_reference: Some(read),
+                read_before,
             }
         },
     )

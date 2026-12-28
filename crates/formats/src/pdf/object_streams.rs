@@ -188,14 +188,16 @@ impl<'o> ObjectStreams<'o> {
         self.one_left_at_the_count_had_no_room
     }
 
-    pub fn next_left_at_the_count_before(&mut self, index: usize) -> Option<StreamLeftAtTheCount> {
+    pub fn left_at_the_count_before(&mut self, index: usize) -> Option<StreamLeftAtTheCount> {
         self.next_left_at_the_count_if(|left| left.holder < index)
     }
 
-    pub fn pass_over_the_one_left_whole_in(&mut self, index: usize) {
-        self.next_left_at_the_count_if(|left| {
-            left.holder == index && left.from == PlaceInAStream::default()
-        });
+    pub fn left_at_the_count_in(&mut self, index: usize) -> Option<StreamLeftAtTheCount> {
+        self.next_left_at_the_count_if(|left| left.holder == index)
+    }
+
+    pub fn pass_over_the_one_left_in(&mut self, index: usize) {
+        let _read_with_its_holder = self.left_at_the_count_in(index);
     }
 
     fn next_left_at_the_count_if(
@@ -225,14 +227,22 @@ impl<'o> ObjectStreams<'o> {
         &self,
         left: StreamLeftAtTheCount,
         document: &Object<'o>,
-        found: &mut FoundObjects<'_>,
+        table: &mut ObjectTable,
+        signs: &mut DocumentSigns,
+        work: WorkMeter,
     ) -> Result<(), InputError> {
         let StreamLeftAtTheCount {
             stream,
             layout,
             from,
-            holder: _,
+            holder,
         } = left;
+        let found = &mut FoundObjects {
+            holder,
+            table,
+            signs,
+            work,
+        };
         let (text, decoded) = match numbered(&self.streams, stream) {
             None => return Ok(()),
             Some(StreamText::InTheDocument { offset, length }) => {
