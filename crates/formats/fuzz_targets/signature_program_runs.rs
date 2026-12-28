@@ -12,8 +12,8 @@ use debar_formats::{
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, Computation, ContentKinds, ContentScannedAs,
     DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan, HookRules, HostAnswers, HostCall,
-    HostWord, Indicator, NameClasses, NumbersRecognised, ObjectKind, Operand, OriginAnswers, PipeCall,
-    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
+    HostWord, Indicator, NameClasses, NumbersRecognised, ObjectKind, Operand, OriginAnswers,
+    PipeCall, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
     ProgramKind, ProgramRules, SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift,
     SignatureProgram, SignatureProgramId, SignaturePrograms, StreamCall, TableCall, Width,
     build_program_section,
