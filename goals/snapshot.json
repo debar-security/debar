@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-28T02:55:52Z",
+ "generatedAt": "2026-12-28T04:09:25Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -311,7 +311,7 @@
       "title": "Decipher PDF streams that name their own crypt filter",
       "url": "https://github.com/debar-security/debar/pull/1166",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -767,7 +767,7 @@
    "counts": {
     "open": 2,
     "closed14d": 2,
-    "active": 1,
+    "active": 2,
     "waiting": 0
    },
    "measurement": null,
@@ -788,7 +788,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -799,9 +799,20 @@
      "url": "https://github.com/debar-security/debar/issues/1263",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1255,
+      "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
+      "url": "https://github.com/debar-security/debar/pull/1255",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 628,
@@ -896,7 +907,7 @@
    "counts": {
     "open": 11,
     "closed14d": 2,
-    "active": 8,
+    "active": 9,
     "waiting": 0
    },
    "measurement": null,
@@ -927,9 +938,20 @@
      "url": "https://github.com/debar-security/debar/issues/1266",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1268,
+      "title": "Tell a signature program every place its trigger matched at",
+      "url": "https://github.com/debar-security/debar/pull/1268",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 413,
@@ -982,7 +1004,7 @@
      "title": "Answer the calls of signature programs on sets and maps",
      "url": "https://github.com/debar-security/debar/pull/1229",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -1006,7 +1028,7 @@
      "title": "Answer the small computations of signature programs, and find a pointer's frame sooner",
      "url": "https://github.com/debar-security/debar/pull/1232",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -1042,7 +1064,7 @@
      "title": "Work out the kind again where a handler type names any kind",
      "url": "https://github.com/debar-security/debar/pull/1264",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -1067,9 +1089,9 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 15,
+    "open": 17,
     "closed14d": 21,
-    "active": 8,
+    "active": 9,
     "waiting": 0
    },
    "measurement": null,
@@ -1157,7 +1179,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1178,7 +1200,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1199,7 +1221,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1220,7 +1242,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1241,7 +1263,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1262,7 +1284,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1283,13 +1305,23 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 1269,
+     "title": "The comparison report lists the certificate table a signed program is only examined by before it is trusted",
+     "url": "https://github.com/debar-security/debar/issues/1269",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 18,
@@ -1507,6 +1539,18 @@
      "number": 1246,
      "title": "Match calls, conditions, properties and the other forms of regular expressions",
      "url": "https://github.com/debar-security/debar/pull/1246",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1270,
+     "title": "Leave a signed program's certificate table out of the comparison report",
+     "url": "https://github.com/debar-security/debar/pull/1270",
      "draft": true,
      "conflicts": false,
      "gates": {
