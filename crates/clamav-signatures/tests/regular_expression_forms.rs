@@ -141,6 +141,7 @@ fn an_expression_the_signature_format_refuses_is_malformed() {
         &Read::Malformed,
         &[
             r"(a|(?<=(?1))b)",
+            r"(a(?(DEFINE)(b(?<=(?1)))))",
             r"(?(DEFINE)a|b)",
             "*a",
             "a**",

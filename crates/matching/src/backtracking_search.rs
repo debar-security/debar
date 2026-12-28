@@ -2025,7 +2025,7 @@ mod tests {
         ]);
         let compiled = compile_backtracking(&tree).unwrap();
         let program = BacktrackingProgram::read(&compiled).unwrap();
-        let subject = [vec![b'a'; turns * length].as_slice(), b"b"].concat();
+        let subject = [vec![b'a'; length].repeat(turns).as_slice(), b"b"].concat();
         let mut work = WorkMeter::unlimited();
         let searched = search_subject(
             &program,
@@ -2037,7 +2037,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(searched, BacktrackingSearch::Found { .. }));
-        work.spent() / u64::try_from(turns).unwrap()
+        work.spent().div_euclid(u64::try_from(turns).unwrap())
     }
 
     fn captured(group: u32, item: ExpressionTree) -> ExpressionTree {
