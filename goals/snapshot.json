@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-28T02:43:24Z",
+ "generatedAt": "2026-12-28T02:45:35Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -38,10 +38,10 @@
    "label": "goal: Detection: text and web pages",
    "state": "active",
    "counts": {
-    "open": 2,
-    "closed14d": 0,
+    "open": 1,
+    "closed14d": 1,
     "active": 1,
-    "waiting": 1
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -58,7 +58,7 @@
       "title": "Decode what Microsoft's Script Encoder wrote, in files and web pages",
       "url": "https://github.com/debar-security/debar/pull/1156",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -70,22 +70,11 @@
      "number": 1187,
      "title": "Detections in a text's normalised form are lost where a database trusts that form",
      "url": "https://github.com/debar-security/debar/issues/1187",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
+     "state": "closed",
+     "closedAt": "2026-12-28T02:44:02Z",
+     "progress": "Done",
      "claim": null,
-     "pr": {
-      "number": 1261,
-      "title": "Count bodies in parts right, report what stands beside a trusted form, read empty branches, and scan compressed streams to their last byte",
-      "url": "https://github.com/debar-security/debar/pull/1261",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "none",
-       "harness": "pending"
-      }
-     }
+     "pr": null
     }
    ],
    "pullRequests": []
@@ -108,36 +97,15 @@
     "Every part of every message proven to be scanned or named"
    ],
    "label": "goal: Detection: mail",
-   "state": "waiting",
+   "state": "not-started",
    "counts": {
-    "open": 2,
-    "closed14d": 2,
+    "open": 1,
+    "closed14d": 3,
     "active": 0,
-    "waiting": 1
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 1186,
-     "title": "An image in the style of a mail's web page is missed where the page itself is trusted or not read as one",
-     "url": "https://github.com/debar-security/debar/issues/1186",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1261,
-      "title": "Count bodies in parts right, report what stands beside a trusted form, read empty branches, and scan compressed streams to their last byte",
-      "url": "https://github.com/debar-security/debar/pull/1261",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "none",
-       "harness": "pending"
-      }
-     }
-    },
     {
      "number": 1244,
      "title": "Translation catalogues are called damaged, and with them Linux installers and packages that hold them",
@@ -164,6 +132,16 @@
      "url": "https://github.com/debar-security/debar/issues/936",
      "state": "closed",
      "closedAt": "2026-12-25T04:13:42Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1186,
+     "title": "An image in the style of a mail's web page is missed where the page itself is trusted or not read as one",
+     "url": "https://github.com/debar-security/debar/issues/1186",
+     "state": "closed",
+     "closedAt": "2026-12-28T02:44:01Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -333,7 +311,7 @@
       "title": "Decipher PDF streams that name their own crypt filter",
       "url": "https://github.com/debar-security/debar/pull/1166",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -418,10 +396,10 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 11,
-    "closed14d": 21,
-    "active": 4,
-    "waiting": 1
+    "open": 9,
+    "closed14d": 22,
+    "active": 3,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -448,7 +426,7 @@
       "title": "Scan what uuencoded files outside mail and CryptFF files hold",
       "url": "https://github.com/debar-security/debar/pull/1157",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -469,7 +447,7 @@
       "title": "Open ZIP members with the passwords an operator lists",
       "url": "https://github.com/debar-security/debar/pull/1158",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -537,27 +515,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 1247,
-     "title": "The last bytes of a sound ZIP member can be left out, and its hash signature is missed",
-     "url": "https://github.com/debar-security/debar/issues/1247",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1261,
-      "title": "Count bodies in parts right, report what stands beside a trusted form, read empty branches, and scan compressed streams to their last byte",
-      "url": "https://github.com/debar-security/debar/pull/1261",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "none",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 1252,
@@ -778,22 +735,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1247,
+     "title": "The last bytes of a sound ZIP member can be left out, and its hash signature is missed",
+     "url": "https://github.com/debar-security/debar/issues/1247",
+     "state": "closed",
+     "closedAt": "2026-12-28T02:44:02Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 1253,
-     "title": "Scan a compressed stream to its last byte, however its data ends",
-     "url": "https://github.com/debar-security/debar/pull/1253",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-executables",
@@ -940,7 +894,7 @@
    "label": "goal: Detection: signature programs",
    "state": "active",
    "counts": {
-    "open": 10,
+    "open": 11,
     "closed14d": 2,
     "active": 8,
     "waiting": 0
@@ -961,6 +915,16 @@
      "number": 1262,
      "title": "A signature that asks for any type has archives scanned only as raw data",
      "url": "https://github.com/debar-security/debar/issues/1262",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1266,
+     "title": "A signature program can be told too few matches of a body in parts",
+     "url": "https://github.com/debar-security/debar/issues/1266",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1006,7 +970,7 @@
      "title": "Answer the signature program calls that need no new machinery",
      "url": "https://github.com/debar-security/debar/pull/1214",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -1042,7 +1006,7 @@
      "title": "Answer the small computations of signature programs, and find a pointer's frame sooner",
      "url": "https://github.com/debar-security/debar/pull/1232",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -1103,10 +1067,10 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 18,
-    "closed14d": 20,
-    "active": 10,
-    "waiting": 1
+    "open": 15,
+    "closed14d": 21,
+    "active": 8,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1193,7 +1157,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1214,7 +1178,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1235,7 +1199,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1256,7 +1220,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1277,30 +1241,9 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
-       "review": "none",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 1233,
-     "title": "A choice with an empty branch in a body is read as if the bytes had to be there",
-     "url": "https://github.com/debar-security/debar/issues/1233",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1261,
-      "title": "Count bodies in parts right, report what stands beside a trusted form, read empty branches, and scan compressed streams to their last byte",
-      "url": "https://github.com/debar-security/debar/pull/1261",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
        "review": "none",
        "harness": "pending"
       }
@@ -1319,7 +1262,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1340,7 +1283,7 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1547,33 +1490,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1233,
+     "title": "A choice with an empty branch in a body is read as if the bytes had to be there",
+     "url": "https://github.com/debar-security/debar/issues/1233",
+     "state": "closed",
+     "closedAt": "2026-12-28T02:44:02Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
-    {
-     "number": 1189,
-     "title": "Count a body in several parts once for each match of its last part",
-     "url": "https://github.com/debar-security/debar/pull/1189",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass-merges",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1239,
-     "title": "Read an empty branch of a body's choice as no bytes",
-     "url": "https://github.com/debar-security/debar/pull/1239",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
     {
      "number": 1246,
      "title": "Match calls, conditions, properties and the other forms of regular expressions",
@@ -2753,10 +2682,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "1b0cf90768b8a23e828aa02bd46a64825f990aea",
-     "committedAt": "2026-12-27T21:55:45Z",
-     "commitsBehindMain": 1,
-     "mainHead": "b6228e392a972ee7833a408d4ecacc4b56d8289e"
+     "sha": "88dab3f601a64ac88d7a92b10e791ba21b7533d4",
+     "committedAt": "2026-12-28T02:44:00Z",
+     "commitsBehindMain": 0,
+     "mainHead": "88dab3f601a64ac88d7a92b10e791ba21b7533d4"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -5666,16 +5595,6 @@
    "number": 1230,
    "title": "Scan every stream of a decryptable PDF decoded, or name it",
    "url": "https://github.com/debar-security/debar/issues/1230",
-   "state": "open",
-   "closedAt": null,
-   "progress": "Open",
-   "claim": null,
-   "pr": null
-  },
-  {
-   "number": 1265,
-   "title": "A signature program is told too few matches of a body in parts when they are found out of order",
-   "url": "https://github.com/debar-security/debar/issues/1265",
    "state": "open",
    "closedAt": null,
    "progress": "Open",
