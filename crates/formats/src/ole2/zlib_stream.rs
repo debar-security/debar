@@ -14,6 +14,7 @@ const COMPRESSED_READ_BYTES: usize = 16 * 1024;
 const DECODED_WINDOW_BYTES: usize = 64 * 1024;
 
 const OUTPUT_BUFFER_BYTES: u64 = 8192;
+const STOPS_WITH_THE_REFERENCE_AT_MULTIPLES_OF: u64 = 4 * OUTPUT_BUFFER_BYTES;
 
 pub struct InflatedStream {
     pub inflation: Inflation,
@@ -153,9 +154,9 @@ impl<'o> Stream<'o> {
         while !self.ended && written < into.len() {
             if self.input_used >= self.input.len()
                 && !self.refill()?
-                && !self.decoder.holds_output()
+                && self.is_where_the_reference_stops()
             {
-                self.ran_out();
+                self.stop_with_the_reference()?;
                 break;
             }
             let (Some(input), Some(output)) =
@@ -197,11 +198,27 @@ impl<'o> Stream<'o> {
         self.cut_short = !self.decoder.ran_out_with_its_data_whole();
     }
 
+    fn is_where_the_reference_stops(&self) -> bool {
+        self.decoder
+            .total_out()
+            .is_multiple_of(STOPS_WITH_THE_REFERENCE_AT_MULTIPLES_OF)
+    }
+
+    fn stop_with_the_reference(&mut self) -> Result<(), InputError> {
+        let before = self.decoder.total_out();
+        let outcome = self.decoder.inflate(&[], &mut [0]);
+        self.ran_out();
+        self.cut_short |= self.decoder.total_out() > before;
+        match outcome {
+            Inflated::WorkSpent => Err(InputError::WorkSpent),
+            Inflated::Progressed | Inflated::Ended | Inflated::Stalled | Inflated::Corrupt => {
+                Ok(())
+            }
+        }
+    }
+
     fn refill(&mut self) -> Result<bool, InputError> {
         let left = self.compressed.length().saturating_sub(self.input_read);
-        if left == 0 {
-            return Ok(false);
-        }
         let take = usize::try_from(left)
             .unwrap_or(usize::MAX)
             .min(COMPRESSED_READ_BYTES);
@@ -211,7 +228,7 @@ impl<'o> Stream<'o> {
             .input_read
             .saturating_add(u64::try_from(take).unwrap_or(u64::MAX));
         self.input_used = 0;
-        Ok(true)
+        Ok(take > 0)
     }
 }
 
@@ -305,6 +322,33 @@ mod tests {
             let InflatedStream { inflation, .. } =
                 inflate(&compressed, None, &mut ProducedInMemory::default()).unwrap();
             assert_eq!(matches!(inflation, Inflation::Whole), whole, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_stream_lacking_its_checksum_stops_where_the_reference_does_and_is_told_cut_there() {
+        const CHECKSUM_BYTES: usize = 4;
+        const STOP: usize = 32 * 1024;
+        for (length, made, whole) in [
+            (STOP - 1, STOP - 1, true),
+            (STOP, STOP, true),
+            (STOP + 1, STOP, false),
+            (STOP + 100, STOP + 100, true),
+            (STOP + 258, STOP, false),
+            (3 * STOP + 18, 3 * STOP + 18, true),
+        ] {
+            let mut encoder =
+                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(&vec![b'a'; length]).unwrap();
+            let mut stream = encoder.finish().unwrap();
+            stream.truncate(stream.len() - CHECKSUM_BYTES);
+            let compressed = Object::held(stream, WorkMeter::unlimited());
+            let mut production = ProducedInMemory::default();
+            let InflatedStream { inflation, .. } =
+                inflate(&compressed, None, &mut production).unwrap();
+            let inflated = Box::new(production).finished();
+            assert_eq!(inflated.length(), u64::try_from(made).unwrap(), "{length}");
+            assert_eq!(matches!(inflation, Inflation::Whole), whole, "{length}");
         }
     }
 
