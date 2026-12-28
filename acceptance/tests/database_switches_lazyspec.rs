@@ -27,6 +27,9 @@ mod lha_archive;
 #[path = "builders/rar_archive.rs"]
 #[allow(dead_code)]
 mod rar_archive;
+#[path = "builders/signature_program_text.rs"]
+#[allow(dead_code)]
+mod signature_program_text;
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -421,6 +424,42 @@ fn a_switch_holds_for_every_database_in_the_folder_whichever_file_is_read_first(
         ["After", "Before"],
         "{REQUIREMENT}: the last line holds"
     );
+
+    let addresses = Databases::recognising_every_type(
+        "links-switched-in-any-order",
+        vec![
+            ("m.ndb", body("Address", 0, b"www.bank.example.org")),
+            ("m.pdb", "H:bank.example.com\n".to_owned()),
+        ],
+    );
+    let message = b"From: a@b.test\nSubject: s\nMIME-Version: 1.0\nContent-Type: text/html\n\n\
+<html><a href=\"http://www.bank.example.org/\">www.bank.example.com</a></html>\n";
+    let spoofed = "Heuristics.Phishing.Email.SpoofedDomain";
+    for (case, switches, found) in [
+        ("links-on", &[][..], &["Address", spoofed][..]),
+        (
+            "links-off-first",
+            &[("a.cfg", "PHISHING:0x2")],
+            &["Address"],
+        ),
+        ("links-off-last", &[("z.cfg", "PHISHING:0x2")], &["Address"]),
+        (
+            "links-off-then-on-first",
+            &[("a.cfg", "PHISHING:0x2"), ("b.cfg", "PHISHING:0x3")],
+            &["Address", spoofed],
+        ),
+        (
+            "links-off-and-on-around-them",
+            &[("a.cfg", "PHISHING:0x2"), ("z.cfg", "PHISHING:0x3")],
+            &["Address"],
+        ),
+    ] {
+        assert_eq!(
+            addresses.detected(case, switches, message),
+            found,
+            "{REQUIREMENT}: {case}"
+        );
+    }
 }
 
 fn compiled_skipping_the_unsupported(databases: &Path, image: &Path) -> Output {
@@ -1363,6 +1402,9 @@ fn the_signatures_a_switch_line_keeps_from_detecting_are_counted_in_every_result
         }
     }
 
+    let program = signature_program_text::using_a_call_not_built_yet(
+        "Tests.AProgram;Engine:81-255,Target:0;0;4e4549544845524d41524b",
+    );
     for (test, file, contents, line) in [
         (
             "addresses",
@@ -1377,7 +1419,7 @@ fn the_signatures_a_switch_line_keeps_from_detecting_are_counted_in_every_result
             "44d88612fea8a8f36de82e1278abb02f:*:Own.Imports\n",
             "PE:0x7FF7F",
         ),
-        ("programs", "own.cbc", "a program\n", "BYTECODE:0x0"),
+        ("programs", "own.cbc", &program, "BYTECODE:0x0"),
         (
             "sections",
             "own.mdb",
@@ -1392,20 +1434,23 @@ fn the_signatures_a_switch_line_keeps_from_detecting_are_counted_in_every_result
                 (file, contents.to_owned()),
             ],
         );
-        let image = databases.image("off", &[("daily.cfg", line)]);
-        let left_out = databases.native(&image, b"nothing")["signatures_left_out"].clone();
-        assert_eq!(
-            left_out["first"][0]["file"], file,
-            "{REQUIREMENT}: {left_out}"
-        );
-        assert_eq!(
-            left_out["first"][0]["cause"], "database-switch",
-            "{REQUIREMENT}"
-        );
+        for (case, switches) in [("first", "daily.cfg"), ("last", "z.cfg")] {
+            let image = databases.image(case, &[(switches, line)]);
+            let left_out = databases.native(&image, b"nothing")["signatures_left_out"].clone();
+            assert_eq!(
+                left_out["first"][0]["file"], file,
+                "{REQUIREMENT}: {switches}: {left_out}"
+            );
+            assert_eq!(
+                left_out["first"][0]["cause"], "database-switch",
+                "{REQUIREMENT}: {switches}"
+            );
+        }
     }
 }
 
-const CERTIFICATE_RULE: &str = "Own.Rule;0;00;00;00;010001;1;1;1;1;0;own\n";
+const CERTIFICATE_RULE: &str =
+    "Own.Rule;0;1111111111111111111111111111111111111111;;C1;010001;1;1;1;;own\n";
 
 #[test]
 fn with_the_check_of_a_pdfs_names_switched_off_it_is_not_made() {

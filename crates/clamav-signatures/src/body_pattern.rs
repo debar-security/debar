@@ -11,9 +11,6 @@ const LARGEST_EXPANDED_GAP: u32 = 127;
 const LARGEST_LONE_BYTE_DISTANCE: u32 = 32;
 const DEEPEST_ALTERNATIVES: usize = 16;
 const MOST_EXPANDED_ALTERNATIVES: usize = 4096;
-const SHORTEST_PLAIN_EXTENDED_BODY: usize = 3;
-const SHORTEST_PLAIN_TYPE_RECOGNITION_BODY: usize = 2;
-const SHORTEST_PLAIN_SUBSIGNATURE_BODY: usize = 2;
 const PREFILTERED_TARGETS: [u32; 4] = [0, 1, 4, 7];
 const ELEMENTS_A_PREFILTER_NEEDS: usize = 2;
 const SHORTEST_PART: usize = 2;
@@ -31,7 +28,7 @@ pub enum MalformedBody {
     EmptyPart,
     PartTooShort,
     NoFixedPairInPart,
-    PlainBodyTooShort,
+    PlainBodyTooShort { shortest: usize },
     MisplacedLoneByteDistance { at: usize },
     NestedTooDeep { at: usize },
     NegatedGenericAlternatives { at: usize },
@@ -62,8 +59,11 @@ impl fmt::Display for MalformedBody {
                     "a part of the body has no two fixed bytes in a row"
                 )
             }
-            Self::PlainBodyTooShort => {
-                write!(formatter, "a body of plain bytes is shorter than three")
+            Self::PlainBodyTooShort { shortest } => {
+                write!(
+                    formatter,
+                    "a body of plain bytes is shorter than {shortest} bytes"
+                )
             }
             Self::MisplacedLoneByteDistance { at } => write!(
                 formatter,
@@ -123,7 +123,10 @@ enum Token {
         maximum: u32,
         at: usize,
     },
-    Choice(Vec<Vec<MaskedByte>>),
+    Choice {
+        strings: Vec<Vec<MaskedByte>>,
+        of_exact_bytes: bool,
+    },
     NoneOf {
         width: u32,
         excluded: Vec<Vec<MaskedByte>>,
@@ -142,7 +145,7 @@ impl Token {
             | Self::Star
             | Self::AnyBytes(_)
             | Self::Gap { .. }
-            | Self::Choice(_)
+            | Self::Choice { .. }
             | Self::NoneOf { .. }
             | Self::Class { .. } => None,
         }
@@ -150,18 +153,38 @@ impl Token {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LettersMatch {
-    AsWritten,
-    InEitherCase,
+pub enum ShortestPlainBody {
+    OfTwoBytes,
+    OfThreeBytes,
 }
 
-pub fn read_body(text: &[u8], target: u32) -> Result<ReadBody, MalformedBody> {
+impl ShortestPlainBody {
+    const fn length(self) -> usize {
+        match self {
+            Self::OfTwoBytes => 2,
+            Self::OfThreeBytes => 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrittenWith {
+    NoModifiers,
+    ModifiersForLettersAsWritten,
+    ModifiersForLettersInEitherCase,
+}
+
+pub fn read_body(
+    text: &[u8],
+    target: u32,
+    shortest: ShortestPlainBody,
+) -> Result<ReadBody, MalformedBody> {
     read_body_at_least(
         text,
         ByteWidth::Narrow,
-        SHORTEST_PLAIN_EXTENDED_BODY,
+        shortest,
         PREFILTERED_TARGETS.contains(&target),
-        LettersMatch::AsWritten,
+        WrittenWith::NoModifiers,
     )
 }
 
@@ -169,14 +192,14 @@ pub fn read_subsignature_body(
     text: &[u8],
     width: ByteWidth,
     target: u32,
-    letters: LettersMatch,
+    written_with: WrittenWith,
 ) -> Result<ReadBody, MalformedBody> {
     read_body_at_least(
         text,
         width,
-        SHORTEST_PLAIN_SUBSIGNATURE_BODY,
+        ShortestPlainBody::OfTwoBytes,
         PREFILTERED_TARGETS.contains(&target),
-        letters,
+        written_with,
     )
 }
 
@@ -184,18 +207,18 @@ pub fn read_type_recognition_body(text: &[u8]) -> Result<ReadBody, MalformedBody
     read_body_at_least(
         text,
         ByteWidth::Narrow,
-        SHORTEST_PLAIN_TYPE_RECOGNITION_BODY,
+        ShortestPlainBody::OfTwoBytes,
         false,
-        LettersMatch::AsWritten,
+        WrittenWith::NoModifiers,
     )
 }
 
 fn read_body_at_least(
     text: &[u8],
     width: ByteWidth,
-    shortest_plain_body: usize,
+    shortest_plain_body: ShortestPlainBody,
     prefiltered: bool,
-    letters: LettersMatch,
+    written_with: WrittenWith,
 ) -> Result<ReadBody, MalformedBody> {
     let mut reader = Reader::over(text);
     let mut tokens = Vec::new();
@@ -206,18 +229,19 @@ fn read_body_at_least(
         return Err(MalformedBody::Empty);
     }
     let plain_bytes = text.iter().all(u8::is_ascii_hexdigit);
-    if plain_bytes && tokens.len() < shortest_plain_body {
-        return Err(MalformedBody::PlainBodyTooShort);
+    let shortest = shortest_plain_body.length();
+    if plain_bytes && tokens.len() < shortest {
+        return Err(MalformedBody::PlainBodyTooShort { shortest });
     }
     let longest_part = longest_part_as_the_reference_counts(&tokens, ByteWidth::Narrow);
     let mut elements = Vec::new();
     for part in split_into_parts(with_its_any_bytes_written_out(tokens))? {
         let mut edges = PartWithItsEdges::of(part.tokens, width);
         validate_part(&edges.inner)?;
-        if prefiltered && !begins_with_prefilter_elements(&edges.inner) {
+        if prefiltered && !a_prefilter_is_made_from(&edges.inner, written_with) {
             return Err(MalformedBody::NoPrefilterInPart);
         }
-        hold_no_bytes_only_behind_the_run(&mut edges.inner, letters);
+        hold_no_bytes_only_behind_the_run(&mut edges.inner, written_with);
         elements.extend(part.gap_before);
         elements.extend(edges.into_elements()?);
     }
@@ -266,8 +290,8 @@ fn longest_part_as_the_reference_counts(tokens: &[Token], width: ByteWidth) -> u
                 Some(0)
             }
             Token::Byte(_) => Some(byte_length),
-            Token::Choice(alternatives) => Some(widened(
-                alternatives
+            Token::Choice { strings, .. } => Some(widened(
+                strings
                     .iter()
                     .map(|alternative| u32::try_from(alternative.len()).unwrap_or(u32::MAX))
                     .max()
@@ -348,26 +372,27 @@ fn split_into_parts(tokens: Vec<Token>) -> Result<Vec<Part>, MalformedBody> {
     Ok(parts)
 }
 
-fn is_prefilter_special(token: &Token) -> bool {
+fn a_prefilter_is_made_from(part: &[Token], written_with: WrittenWith) -> bool {
+    part.iter()
+        .skip_while(|token| !a_prefilter_can_use(token, written_with))
+        .take_while(|token| a_prefilter_can_use(token, written_with))
+        .count()
+        >= ELEMENTS_A_PREFILTER_NEEDS
+}
+
+fn a_prefilter_can_use(token: &Token, written_with: WrittenWith) -> bool {
     match token {
-        Token::Byte(_) => false,
-        Token::Choice(strings) => strings.iter().any(|string| string.len() != 1),
-        Token::NoneOf { width, .. } => *width != 1,
+        Token::Byte(_) => true,
+        Token::Choice { of_exact_bytes, .. } => {
+            *of_exact_bytes && written_with == WrittenWith::NoModifiers
+        }
+        Token::NoneOf { width, .. } => *width == 1,
         Token::Class { .. }
         | Token::Star
         | Token::AnyBytes(_)
         | Token::Gap { .. }
-        | Token::LoneByteDistance { .. } => true,
+        | Token::LoneByteDistance { .. } => false,
     }
-}
-
-fn begins_with_prefilter_elements(tokens: &[Token]) -> bool {
-    tokens
-        .iter()
-        .skip_while(|token| is_prefilter_special(token))
-        .take_while(|token| !is_prefilter_special(token))
-        .count()
-        >= ELEMENTS_A_PREFILTER_NEEDS
 }
 
 fn validate_part(inner: &[Token]) -> Result<(), MalformedBody> {
@@ -392,10 +417,10 @@ fn validate_part(inner: &[Token]) -> Result<(), MalformedBody> {
     Ok(())
 }
 
-fn hold_no_bytes_only_behind_the_run(inner: &mut [Token], letters: LettersMatch) {
-    let run_at = start_of_the_run_searched_by(inner, letters);
+fn hold_no_bytes_only_behind_the_run(inner: &mut [Token], written_with: WrittenWith) {
+    let run_at = start_of_the_run_searched_by(inner, written_with);
     for (index, token) in inner.iter_mut().enumerate() {
-        if let Token::Choice(strings) = token
+        if let Token::Choice { strings, .. } = token
             && (index < run_at || strings.iter().all(Vec::is_empty))
         {
             strings.retain(|string| !string.is_empty());
@@ -403,8 +428,8 @@ fn hold_no_bytes_only_behind_the_run(inner: &mut [Token], letters: LettersMatch)
     }
 }
 
-fn start_of_the_run_searched_by(inner: &[Token], letters: LettersMatch) -> usize {
-    let zeros_begin_it = letters == LettersMatch::InEitherCase;
+fn start_of_the_run_searched_by(inner: &[Token], written_with: WrittenWith) -> usize {
+    let zeros_begin_it = written_with == WrittenWith::ModifiersForLettersInEitherCase;
     let fixed = |token: &Token| match token {
         Token::Byte(byte) if byte.is_exact() => Some(byte.value),
         _ => None,
@@ -533,7 +558,7 @@ impl PartWithItsEdges {
                     continue;
                 }
                 Token::Byte(byte) => PatternElement::Byte(byte),
-                Token::Choice(alternatives) => PatternElement::Choice(alternatives),
+                Token::Choice { strings, .. } => PatternElement::Choice(strings),
                 Token::NoneOf { width, excluded } => PatternElement::NoneOf { width, excluded },
                 Token::LoneByteDistance { at, .. } => {
                     return Err(MalformedBody::MisplacedLoneByteDistance { at });
@@ -720,7 +745,12 @@ impl<'t> Reader<'t> {
             .any(|branch| matches!(branch, Branch::Group(_)));
         let strings = expand(&branches, started)?;
         if !negated {
-            return Ok(Token::Choice(strings));
+            return Ok(Token::Choice {
+                strings,
+                of_exact_bytes: branches.iter().all(
+                    |branch| matches!(branch.as_slice(), [Branch::Byte(byte)] if byte.is_exact()),
+                ),
+            });
         }
         let width = strings.first().map_or(0, Vec::len);
         let generic = has_nested
@@ -1011,9 +1041,10 @@ mod tests {
         );
     }
 
-    fn may_hold_no_bytes(body: &str, letters: LettersMatch) -> Vec<bool> {
+    fn may_hold_no_bytes(body: &str, written_with: WrittenWith) -> Vec<bool> {
         let read =
-            read_subsignature_body(body.as_bytes(), ByteWidth::Narrow, u32::MAX, letters).unwrap();
+            read_subsignature_body(body.as_bytes(), ByteWidth::Narrow, u32::MAX, written_with)
+                .unwrap();
         read.pattern
             .elements
             .iter()
@@ -1069,12 +1100,12 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                may_hold_no_bytes(body, LettersMatch::AsWritten),
+                may_hold_no_bytes(body, WrittenWith::NoModifiers),
                 as_written,
                 "{body}"
             );
             assert_eq!(
-                may_hold_no_bytes(body, LettersMatch::InEitherCase),
+                may_hold_no_bytes(body, WrittenWith::ModifiersForLettersInEitherCase),
                 in_either_case,
                 "{body}::i"
             );

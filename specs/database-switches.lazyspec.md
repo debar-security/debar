@@ -35,7 +35,9 @@ What a line of a `.cfg` database file, which turns a part of scanning on or off,
 ## A Switch Holds For Every Database In The Folder, Whichever File Is Read First
 
 - A line that changes how web pages or regular expressions are matched changes it for the signatures of every file.
+- A line that turns off the checks of links in mail, or all signature programs, turns off what was read before its file as well as what is read after it.
 - Of two lines that set the same switches, the one read last holds.
+- What was passed over while its switch was off, a list of addresses, a certificate rule or a signature program, stays out when a later line turns the switch on again.
 
 ## A Switch Line That Turns On A Check Debar Does Not Make Is Not Supported
 
