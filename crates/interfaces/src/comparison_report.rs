@@ -221,6 +221,9 @@ impl ObjectObserver for ObjectRecords<'_> {
     }
 
     fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        if object.only_examined_before_trust {
+            return;
+        }
         let sha256 = match self.objects_directory {
             Some(directory) if is_reached(object.parent, object.kind) => {
                 write_object_named_by_sha256(object.bytes, directory)

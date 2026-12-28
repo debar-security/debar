@@ -119,6 +119,7 @@ pub struct FinishedObject<'o> {
     pub kind: Option<ObjectKind>,
     pub found_by: FoundBy,
     pub cacheable: bool,
+    pub only_examined_before_trust: bool,
     pub bytes: &'o dyn ObjectBytes,
 }
 
@@ -3084,9 +3085,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let examining_around_this_table =
             std::mem::replace(&mut self.examining_a_certificate_table, true);
         let flow = self.object_steps(kind);
-        self.examining_a_certificate_table = examining_around_this_table;
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
+        self.examining_a_certificate_table = examining_around_this_table;
         let table = self.layer_popped();
         if flow? == Flow::Abort {
             return Ok(TableExamination::Aborted);
@@ -7322,6 +7323,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Content::Required => FoundBy::TheReference,
             Content::Extra => FoundBy::DebarAlone,
         };
+        let only_examined_before_trust = self.examining_a_certificate_table;
         let layer = self.layers.current();
         let observer = &mut self.observer;
         self.ledger.shared_work().uncharged_while(|| {
@@ -7332,6 +7334,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 kind: layer.kind,
                 found_by,
                 cacheable: !layer.do_not_cache,
+                only_examined_before_trust,
                 bytes: &layer.bytes,
             });
         });
