@@ -23,8 +23,9 @@ const PLACES_OF_AN_EVENT_WHILE_MATCHED: u64 = 2;
 const LOGICAL_EVENT_BYTES: u64 = widened(ROOM_A_GROWN_LIST_TAKES * size_of::<LogicalEvent>());
 const HELD_BY_A_TRIGGER_BYTES: u64 =
     widened(size_of::<ProgramTrigger>() + HELD_BESIDE_EACH_ALLOCATION);
-pub const ONE_RESCAN_OF_EACH_KIND_BYTES: u64 =
-    PLACES_OF_AN_EVENT_WHILE_MATCHED * widened(ObjectKind::ALL.len()) * LOGICAL_EVENT_BYTES;
+pub const ONE_RESCAN_OF_EACH_KIND_BYTES: u64 = PLACES_OF_AN_EVENT_WHILE_MATCHED
+    * widened(ObjectKind::NAMED_BY_DATABASES)
+    * LOGICAL_EVENT_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectContext<'r> {
