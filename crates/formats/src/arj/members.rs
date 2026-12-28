@@ -5,7 +5,9 @@ use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
-use crate::arj::as_the_format_states_it::{Expected, Place, Stands, step_at};
+use crate::arj::as_the_format_states_it::{
+    Expected, Place, Stands, a_header_may_stand_from, step_at,
+};
 use crate::arj::decoding::Ended;
 use crate::arj::digest::crc_of;
 use crate::arj::extraction::{Extraction, Method, extracted};
@@ -99,12 +101,29 @@ impl<'o> Members<'o> {
         self.opened = true;
         match read_as_the_reference_reads_it(&self.archive, 0)? {
             Read::Header(main) => self.reference_at = Some(main.data_at),
-            Read::EndOfTheArchive { .. } | Read::Broken { .. } => {
-                context.reached_silently(Limit::DamagedStructure);
+            Read::EndOfTheArchive { ends_at } => {
+                if !self.nothing_stands_behind(ends_at, context)? {
+                    context.reached_silently(Limit::DamagedStructure);
+                }
             }
+            Read::Broken { .. } => context.reached_silently(Limit::DamagedStructure),
         }
         self.stated_member_at(Place::THE_START, context)?;
         Ok(())
+    }
+
+    fn nothing_stands_behind(
+        &self,
+        an_end: u64,
+        context: &mut ModuleContext,
+    ) -> Result<bool, ModuleError> {
+        if context.work_beyond_the_reference().is_none() {
+            return Ok(false);
+        }
+        let archive = read_beyond_the_reference(&self.archive, context);
+        let read = a_header_may_stand_from(&archive, an_end).map_err(ModuleError::Input);
+        let may_stand = contained_beyond_the_reference(FoundBy::DebarAlone, read, context)?;
+        Ok(may_stand == Some(false))
     }
 
     fn stop(&mut self) {

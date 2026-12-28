@@ -1059,6 +1059,30 @@ fn a_damaged_arj_is_never_clean() {
     scanned[kept] ^= 1;
     assert_eq!(seen.members(), [sha256(&scanned)], "{REQUIREMENT}");
     assert_eq!(seen.limits(), [""; 0], "{REQUIREMENT}");
+
+    a_file_that_starts_with_an_end_mark_is_named_where_a_header_stands_behind_it(&fixture);
+}
+
+fn a_file_that_starts_with_an_end_mark_is_named_where_a_header_stands_behind_it(fixture: &Fixture) {
+    const REQUIREMENT: &str = "A Damaged ARJ Is Never Clean";
+    let words = b" words of a file, `\xea and more of its words".repeat(20);
+    let mut check_fails = Entry::stored("a", &unremarkable(300)).bytes();
+    check_fails[12] ^= 1;
+    let of_no_archive = |behind: &[u8]| [&END_MARK[..], &words, behind, &words].concat();
+    for (contents, verdict) in [
+        (END_MARK.to_vec(), "clean"),
+        (of_no_archive(b""), "clean"),
+        (of_no_archive(&check_fails), "incomplete"),
+        (of_no_archive(&main_header(b"")), "incomplete"),
+    ] {
+        let seen = fixture.seen(&contents);
+        assert_eq!(
+            seen.verdict(),
+            verdict,
+            "{REQUIREMENT}: {} bytes",
+            contents.len()
+        );
+    }
 }
 
 #[test]

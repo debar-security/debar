@@ -6,7 +6,7 @@ use debar_matching::SetupWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
-use crate::beyond_the_reference::contained_beyond_the_reference;
+use crate::beyond_the_reference::{contained_beyond_the_reference, read_beyond_the_reference};
 use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, PartOutcome, UnprovedExtraContent};
 use crate::facts::{EncryptedContent, Fact};
@@ -33,6 +33,7 @@ use crate::rar::present::bytes_present;
 use crate::rar::rar3_files::{CommentKept, Rar3ArchiveDecoder};
 use crate::rar::rar5_files::ArchiveDecoder;
 use crate::rar::rar14_headers;
+use crate::rar::what_a_mark_opens;
 
 pub struct Entries<'o> {
     object: Object<'o>,
@@ -44,6 +45,14 @@ pub struct Entries<'o> {
     by_the_reference: Decoders,
     beyond_the_reference: Decoders,
     last_decoded_by: Option<FoundBy>,
+    first_blocks: Option<FirstBlocks>,
+    its_mark_opens_nothing: Option<bool>,
+}
+
+#[derive(Clone, Copy)]
+struct FirstBlocks {
+    format: Format,
+    at: u64,
 }
 
 struct Tested {
@@ -129,6 +138,8 @@ impl<'o> Entries<'o> {
             by_the_reference: Decoders::new(FoundBy::TheReference),
             beyond_the_reference: Decoders::new(FoundBy::DebarAlone),
             last_decoded_by: None,
+            first_blocks: None,
+            its_mark_opens_nothing: None,
         }
     }
 }
@@ -197,6 +208,10 @@ impl<'o> Entries<'o> {
         };
         match opened {
             Opening::Archive { format, blocks_at } => {
+                self.first_blocks = Some(FirstBlocks {
+                    format,
+                    at: blocks_at,
+                });
                 self.state = State::Walking(Walk {
                     format,
                     at: blocks_at,
@@ -225,7 +240,7 @@ impl<'o> Entries<'o> {
             Read::Block(block) => block,
             Read::EndOfFile => {
                 if walk.main.is_none() {
-                    self.not_scanned(NotScanned::Damaged, context);
+                    self.damaged_unless_its_mark_opens_nothing(context)?;
                 }
                 self.settle_the_comment(context)?;
                 self.finish();
@@ -238,7 +253,7 @@ impl<'o> Entries<'o> {
                 {
                     walking.headers_while_opening = HeadersWhileOpening::Broken;
                 }
-                self.not_scanned(NotScanned::Damaged, context);
+                self.damaged_unless_its_mark_opens_nothing(context)?;
                 self.settle_the_comment(context)?;
                 self.finish();
                 return Ok(());
@@ -250,7 +265,7 @@ impl<'o> Entries<'o> {
             FoundBy::DebarAlone => proved_whole,
         };
         if !whole {
-            self.not_scanned(NotScanned::Damaged, context);
+            self.damaged_unless_its_mark_opens_nothing(context)?;
             if walk.found_by == FoundBy::DebarAlone {
                 self.finish();
                 return Ok(());
@@ -272,7 +287,7 @@ impl<'o> Entries<'o> {
             }
             BlockKind::End => {
                 if walk.main.is_none() {
-                    self.not_scanned(NotScanned::Damaged, context);
+                    self.damaged_unless_its_mark_opens_nothing(context)?;
                 }
                 self.settle_the_comment(context)?;
                 self.finish();
@@ -281,7 +296,7 @@ impl<'o> Entries<'o> {
             BlockKind::Comment(_) | BlockKind::File(_) | BlockKind::ServiceData(_)
                 if walk.main.is_none() =>
             {
-                self.not_scanned(NotScanned::Damaged, context);
+                self.damaged_unless_its_mark_opens_nothing(context)?;
             }
             BlockKind::Comment(comment) => match walk.comment {
                 CommentState::StillLooking => {
@@ -308,6 +323,36 @@ impl<'o> Entries<'o> {
             }
         }
         Ok(())
+    }
+
+    fn damaged_unless_its_mark_opens_nothing(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        if !self.its_mark_opens_nothing(context)? {
+            self.not_scanned(NotScanned::Damaged, context);
+        }
+        Ok(())
+    }
+
+    fn its_mark_opens_nothing(&mut self, context: &mut ModuleContext) -> Result<bool, ModuleError> {
+        if let Some(known) = self.its_mark_opens_nothing {
+            return Ok(known);
+        }
+        let opens_nothing = match self.first_blocks {
+            Some(FirstBlocks { format, at })
+                if context.found_inside_another()
+                    && context.work_beyond_the_reference().is_some() =>
+            {
+                let read_apart = read_beyond_the_reference(&self.object, context);
+                let read = what_a_mark_opens::opens_nothing(&read_apart, format, at)
+                    .map_err(ModuleError::Input);
+                contained_beyond_the_reference(FoundBy::DebarAlone, read, context)?.unwrap_or(false)
+            }
+            Some(_) | None => false,
+        };
+        self.its_mark_opens_nothing = Some(opens_nothing);
+        Ok(opens_nothing)
     }
 
     fn settle_the_comment(&mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
@@ -1775,6 +1820,8 @@ mod tests {
             by_the_reference: Decoders::new(FoundBy::TheReference),
             beyond_the_reference: Decoders::new(FoundBy::DebarAlone),
             last_decoded_by: None,
+            first_blocks: None,
+            its_mark_opens_nothing: None,
         }
     }
 

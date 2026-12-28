@@ -1616,6 +1616,20 @@ Content-Transfer-Encoding: base64\n\nMIAGCSqGSIb3DQEHAqCA\n",
     ]
 }
 
+fn catalogues_whose_texts_follow_the_header_at_once() -> [(String, Vec<u8>); 3] {
+    ["8bit", "8-bit", "16bit"].map(|encoding| {
+        (
+            format!("a catalogue of translations in {encoding}"),
+            format!(
+                "From: a@b.c\nContent-Type: text/plain; charset=UTF-8\n\
+Content-Transfer-Encoding: {encoding}\nNo account\n<b>Account:</b> %s\n\
+<b>Status:</b> %s\nThe picture could not be read\n\nNo memory\n"
+            )
+            .into_bytes(),
+        )
+    })
+}
+
 fn ordinary_text_that_holds_a_line_like_a_separator() -> Vec<(String, Vec<u8>)> {
     let words = mail(HARMLESS_TEXT);
     let without_blank_lines = mailbox(&[words.clone(), words.clone(), words])
@@ -2033,6 +2047,7 @@ Language: de\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n\
 Content-Transfer-Encoding: 8bit\n\0nicht gefunden\0ja\0"
             .to_vec(),
     ));
+    messages.extend(catalogues_whose_texts_follow_the_header_at_once());
     messages.extend(ordinary_text_that_holds_a_line_like_a_separator());
     messages.extend(ordinary_mail_longer_than_the_extra_content_held());
     messages.extend(ordinary_mail_with_an_uuencoded_file());

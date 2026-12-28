@@ -58,6 +58,7 @@ const PARAMETERS_OF_CONTENT: [&[u8]; 17] = [
 const START_OF_A_PRIVATE_NAME: &[u8] = b"x-";
 const BINHEX: &[u8] = b"binhex";
 const BITS_COUNTED: [&[u8]; 2] = [b"bit", b"bits"];
+const ENCODINGS_THAT_CHANGE_NOTHING_TO_ANY_READER: [&[u8]; 3] = [b"8bit", b"8bits", b"binary"];
 const KNOWN_PLAIN_ENCODINGS: [&[u8]; 6] = [b"7bit", b"8bit", b"binary", b"uu", b"yenc", BINHEX];
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +94,7 @@ pub struct Stated {
     types: Vec<StatedType>,
     encodings: Option<Encodings>,
     any_encoding_is_more_than_a_number_of_bits: bool,
+    any_encoding_is_decoded_by_some_readers: bool,
     pub boundaries: Boundaries,
     pub facts: Vec<Fact>,
     pub limits: Vec<Limit>,
@@ -124,6 +126,7 @@ impl HeadersRead {
                 types: Vec::new(),
                 encodings: None,
                 any_encoding_is_more_than_a_number_of_bits: false,
+                any_encoding_is_decoded_by_some_readers: false,
                 boundaries: Boundaries::within(memory),
                 facts: Vec::new(),
                 limits: Vec::new(),
@@ -321,6 +324,7 @@ impl Stated {
         let named = encodings_named_in(cleaned);
         self.any_encoding_is_more_than_a_number_of_bits |=
             named.is_encoded() && !counts_bits(cleaned);
+        self.any_encoding_is_decoded_by_some_readers |= !changes_nothing_to_any_reader(cleaned);
         let encodings = self.encodings.get_or_insert_default();
         encodings.base64 |= named.base64;
         encodings.quoted_printable |= named.quoted_printable;
@@ -332,6 +336,7 @@ impl Stated {
             return;
         };
         self.any_encoding_is_more_than_a_number_of_bits |= known.changes_what_is_written();
+        self.any_encoding_is_decoded_by_some_readers |= !changes_nothing_to_any_reader(value);
         let encodings = self.encodings.get_or_insert_default();
         match known {
             KnownEncoding::Base64 => encodings.base64 = true,
@@ -374,6 +379,10 @@ impl Stated {
             })
     }
 
+    pub const fn states_an_encoding_some_readers_decode(&self) -> bool {
+        self.any_encoding_is_decoded_by_some_readers
+    }
+
     pub fn states_only_a_number_of_bits(&self) -> bool {
         self.readings().is_encoded() && !self.any_encoding_is_more_than_a_number_of_bits
     }
@@ -401,6 +410,12 @@ impl Stated {
 
 fn names(cleaned: &[u8], name: &[u8]) -> bool {
     cleaned.windows(name.len()).any(|window| window == name)
+}
+
+fn changes_nothing_to_any_reader(encoding: &[u8]) -> bool {
+    ENCODINGS_THAT_CHANGE_NOTHING_TO_ANY_READER
+        .iter()
+        .any(|known| encoding.trim_ascii().eq_ignore_ascii_case(known))
 }
 
 fn counts_bits(cleaned: &[u8]) -> bool {

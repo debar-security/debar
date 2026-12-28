@@ -13,6 +13,7 @@ use crate::rar::headers::{
 use crate::rar::marker::{Opening, Search, archive_opening, search};
 use crate::rar::present::bytes_present;
 use crate::rar::rar5_headers::{CopyOfAHeader, copy_of_a_header_at};
+use crate::rar::what_a_mark_opens::opens_nothing;
 use crate::unix_path::names_a_path;
 
 const UNITS_FOR_A_BLOCK: u64 = 128;
@@ -39,6 +40,9 @@ fn told_to(archive: &Object<'_>, each: Each<'_>) -> Result<Option<u64>, InputErr
     let Opening::Archive { format, blocks_at } = opening else {
         return Ok(None);
     };
+    if opens_nothing(archive, format, blocks_at)? {
+        return Ok(None);
+    }
     let mut at = blocks_at;
     loop {
         archive.work().charge_within_the_budget(UNITS_FOR_A_BLOCK)?;

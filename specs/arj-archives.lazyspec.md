@@ -55,6 +55,7 @@ What a scan finds inside an ARJ archive, and how each file in it is tested, as a
 - The files before the damage are scanned, and a stored file cut short is scanned as far as it goes.
 - A stored file whose own check fails has all its bytes scanned, and leaves no finding for the check.
 - With one byte of any header changed, a detection in a file is still made or the archive is not `clean`.
+- An object that starts with the four bytes of an ARJ's end mark, as other data can, names nothing in a scan when no ARJ header stands anywhere behind them, whatever its check; one that holds such a header, or bytes like one, names `damaged-structure`.
 
 ## What An ARJ Holds Beside Its Files' Own Bytes Is Scanned
 

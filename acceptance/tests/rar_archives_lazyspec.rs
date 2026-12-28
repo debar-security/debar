@@ -5218,6 +5218,7 @@ fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
         );
     }
     a_compressed_file_inside_a_self_extractor_is_decoded_as_in_any_archive(&file);
+    a_marker_in_a_program_that_opens_nothing_is_not_named();
     a_rar5_archive_takes_no_place_among_the_types_found_in_its_carrier();
     a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(&file);
     a_rar14_self_extractor_s_archive_is_scanned_only_unproved(&file);
@@ -5237,6 +5238,51 @@ fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
         &carrier,
         FilesAre::OfAnArchiveInsideIt,
     );
+}
+
+fn a_marker_in_a_program_that_opens_nothing_is_not_named() {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let (directory, compiled) = databases("rar-marker-that-opens-nothing", "");
+    let program = [
+        &b"MZ\x90\x00\x03\x00\x00\x00\x04\x00"[..],
+        &(0u8..=255).cycle().take(600).collect::<Vec<u8>>(),
+    ]
+    .concat();
+    for format in Format::ALL {
+        let archive = rar_archive(format, &[Entry::file("a.txt", b"words of a file")]);
+        let marker = if format == Format::Rar5 { 8 } else { 7 };
+        let damaged = |at: usize| {
+            let mut damaged = archive.clone();
+            damaged[at] ^= 0x55;
+            damaged
+        };
+        let main_header_lost = {
+            let mut lost = archive.clone();
+            lost[marker..marker + 7].fill(0xee);
+            lost
+        };
+        let mut cases = vec![
+            (archive[..marker].to_vec(), "clean"),
+            (
+                [&archive[..marker], &b" a table of a program, ".repeat(40)].concat(),
+                "clean",
+            ),
+            (
+                [&archive[..marker], &[0; 40], &archive[..marker], &[0; 900]].concat(),
+                "clean",
+            ),
+            (main_header_lost, "incomplete"),
+        ];
+        cases.extend((marker..marker + 7).map(|at| (damaged(at), "incomplete")));
+        for (behind, verdict) in cases {
+            let contents = [&program[..], &behind].concat();
+            let result = debar_scan(&directory, &compiled.image, &contents, &[]);
+            assert_eq!(
+                result["verdict"], verdict,
+                "{REQUIREMENT} {format:?} {behind:?}: {result}"
+            );
+        }
+    }
 }
 
 fn a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(file: &[u8]) {

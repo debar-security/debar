@@ -53,6 +53,7 @@ mod rar5_releases;
 mod rar_bits;
 mod rar_codes;
 mod rar_window;
+mod what_a_mark_opens;
 
 use debar_image::ObjectKind;
 use debar_platform::input::InputError;

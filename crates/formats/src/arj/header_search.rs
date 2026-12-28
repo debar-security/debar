@@ -22,9 +22,31 @@ pub struct HeaderThatHolds {
     pub ends_at: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItsCheck {
+    Holds,
+    MayFail,
+}
+
 pub fn a_header_that_holds_is(
     archive: &Object<'_>,
     stretch: ObjectWindow,
+    what_is_sought: impl FnMut(&HeaderThatHolds) -> Result<bool, InputError>,
+) -> Result<bool, InputError> {
+    a_header_is(archive, stretch, ItsCheck::Holds, what_is_sought)
+}
+
+pub fn a_header_stands_whatever_its_check(
+    archive: &Object<'_>,
+    stretch: ObjectWindow,
+) -> Result<bool, InputError> {
+    a_header_is(archive, stretch, ItsCheck::MayFail, |_| Ok(true))
+}
+
+fn a_header_is(
+    archive: &Object<'_>,
+    stretch: ObjectWindow,
+    its_check: ItsCheck,
     mut what_is_sought: impl FnMut(&HeaderThatHolds) -> Result<bool, InputError>,
 ) -> Result<bool, InputError> {
     let a_whole_header = MARK_BYTES
@@ -55,7 +77,7 @@ pub fn a_header_that_holds_is(
             }
             let header_at = at.saturating_add(start);
             let bytes = held.get(found..).unwrap_or_default();
-            if let Some(header) = header_that_holds(archive, header_at, bytes)?
+            if let Some(header) = header_in(archive, header_at, bytes, its_check)?
                 && what_is_sought(&header)?
             {
                 return Ok(true);
@@ -66,10 +88,11 @@ pub fn a_header_that_holds_is(
     Ok(false)
 }
 
-fn header_that_holds(
+fn header_in(
     archive: &Object<'_>,
     at: u64,
     mark: &[u8],
+    its_check: ItsCheck,
 ) -> Result<Option<HeaderThatHolds>, InputError> {
     archive.work().charge_within_the_budget(UNITS_FOR_A_MARK)?;
     let Some((mark_and_size, header_and_check)) = mark.split_first_chunk::<4>() else {
@@ -99,17 +122,17 @@ fn header_that_holds(
     archive.work().charge_within_the_budget(
         UNITS_FOR_A_CHECK.saturating_add(u64::from(size).div_ceil(BYTES_CHECKED_FOR_A_UNIT)),
     )?;
-    Ok(
-        ends_in_its_check(header_and_check, header.len()).then(|| HeaderThatHolds {
-            describes_an_archive,
-            starts_at: at,
-            ends_at: at
-                .saturating_add(MARK_BYTES)
-                .saturating_add(SIZE_BYTES)
-                .saturating_add(u64::from(size))
-                .saturating_add(CHECK_BYTES),
-        }),
-    )
+    let stands =
+        its_check == ItsCheck::MayFail || ends_in_its_check(header_and_check, header.len());
+    Ok(stands.then(|| HeaderThatHolds {
+        describes_an_archive,
+        starts_at: at,
+        ends_at: at
+            .saturating_add(MARK_BYTES)
+            .saturating_add(SIZE_BYTES)
+            .saturating_add(u64::from(size))
+            .saturating_add(CHECK_BYTES),
+    }))
 }
 
 #[cfg(test)]

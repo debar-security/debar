@@ -7,6 +7,7 @@ use crate::rar::marker::{
     Opening, Search, begins_with_a_rar14_self_extractor_mark,
     rar14_marker_after_a_self_extractor_mark, search,
 };
+use crate::rar::what_a_mark_opens::opens_nothing;
 use crate::rar::{rar4_headers, rar5_headers};
 
 pub fn archive_extent_found_beyond_the_reference(
@@ -56,6 +57,7 @@ fn archive_extent_from_its_marker(object: &Object<'_>) -> Result<ExtentFound, Mo
     let unestablished = ExtentFound::Unestablished {
         marker_ends_at: Some(blocks_at),
     };
+    let format = longest_end_block.map_or(Format::Rar5, |_| Format::Rar4);
     let length = object.length();
     match header_at(object, blocks_at)? {
         Read::Block(Block {
@@ -66,7 +68,11 @@ fn archive_extent_from_its_marker(object: &Object<'_>) -> Result<ExtentFound, Mo
             ..
         }) => {}
         Read::Block(_) | Read::EndOfFile | Read::Refused(_) => {
-            return Ok(unestablished);
+            return Ok(if opens_nothing(object, format, blocks_at)? {
+                ExtentFound::NoArchive
+            } else {
+                unestablished
+            });
         }
     }
     let mut at = blocks_at;

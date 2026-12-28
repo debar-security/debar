@@ -3108,6 +3108,9 @@ fn a_header_that_breaks_off_is_named_where_what_follows_may_be_read_in_another_w
         ),
         ("x-words", format!("words\n{words}")),
         ("8-bit-base64", format!("words\n{words}")),
+        ("7bit", format!("words\nX-Id: 1\n{in_base64}")),
+        ("7bit", format!(" \n{in_base64}X-Id: 1\n")),
+        ("x-uuencode", format!("words\nX-Id: 1\n{in_base64}")),
         ("base64", format!("words\n{words}")),
         ("quoted-printable", format!("words\nX-Id: 1\n{words}")),
         (
@@ -3143,11 +3146,32 @@ fn a_header_that_breaks_off_is_named_where_what_follows_may_be_read_in_another_w
                 if !matches!(found, Found::Named | Found::DetectedAndNamed) {
                     unnamed.push(format!(
                         "{found:?}: {:?}",
-                        &message[..300.min(message.len())]
+                        message.chars().take(300).collect::<String>()
                     ));
                 }
             }
         }
     }
     assert_eq!(unnamed, Vec::<String>::new());
+}
+
+#[test]
+fn a_text_below_a_header_that_breaks_off_is_decoded_where_only_some_readers_decode_it() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    for encoding in ["8-bit", "16bit"] {
+        for between in ["X-Id: 1\n", "X-Id: 1\n\n"] {
+            for text in [
+                format!("{FIRST_LINE_IN_BASE64}\n{MARKER_IN_BASE64}\n"),
+                format!("words {MARKER_IN_QUOTED_PRINTABLE} words\n"),
+            ] {
+                let message = a_catalogue_in(encoding, &format!("words\n{between}{text}"));
+                let found = found_in(&image, message.as_bytes());
+                assert!(
+                    matches!(found, Found::Detected | Found::DetectedAndNamed),
+                    "{found:?}: {message:?}"
+                );
+            }
+        }
+    }
 }

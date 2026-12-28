@@ -150,7 +150,7 @@ fn is_a_line_of_base64(text: &[u8]) -> bool {
         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
 }
 
-fn holds_an_escape(text: &[u8]) -> bool {
+pub fn holds_an_escape(text: &[u8]) -> bool {
     text.windows(BYTES_OF_AN_ESCAPE).any(|escape| {
         escape
             .strip_prefix(b"=")

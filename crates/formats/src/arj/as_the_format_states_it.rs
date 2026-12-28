@@ -1,6 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::arj::header_search::a_header_that_holds_is;
+use crate::arj::header_search::{a_header_stands_whatever_its_check, a_header_that_holds_is};
 use crate::arj::headers::{
     Read, Stated, a_header_without_its_size_stands_at, read_as_the_format_states_it,
 };
@@ -92,6 +92,15 @@ pub fn end_of_an_archive(archive: &Object<'_>, _: &BoundedMemory) -> Result<Vec<
             (_, Some(next)) => place = next,
         }
     }
+}
+
+pub fn a_header_may_stand_from(archive: &Object<'_>, from: u64) -> Result<bool, InputError> {
+    let the_rest = ObjectWindow {
+        offset: from,
+        length: archive.length().saturating_sub(from),
+    };
+    Ok(a_header_without_its_size_stands_at(archive, from)?
+        || a_header_stands_whatever_its_check(archive, the_rest)?)
 }
 
 fn a_header_holds_from(archive: &Object<'_>, from: u64) -> Result<bool, InputError> {
