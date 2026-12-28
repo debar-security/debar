@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use debar_formats::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, DecodingEnd, Holds, JudgedWhole,
-    Object, ObjectWindow, PartBytes, RawSectors, ReadFrom, StatesBytesInUse,
+    Object, ObjectWindow, PartBytes, RawSectors, ReadBy, ReadFrom, StatesBytesInUse,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -16,9 +16,16 @@ const UNITS_FOR_A_GAP_READ: u64 = 64;
 const SECTOR_DATA_READ_AT_ONCE: usize = 2048;
 const SMALLEST_SECTOR_BYTES: u64 = 512;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ItsPartsLie {
+    InSectors,
+    AsTheyMay,
+}
+
 pub(crate) struct AccountOfAnObject {
     pub(crate) accounts: Accounts,
     its_parts_are_checked: bool,
+    pub(crate) its_parts_lie: ItsPartsLie,
     a_part_was_not_read_whole: bool,
     a_part_did_not_say_where_it_was_read: bool,
 }
@@ -44,6 +51,13 @@ impl PartInTheAccount {
             ended,
         }
     }
+
+    pub(crate) fn lies_in(&self) -> &[ObjectWindow] {
+        match &self.from {
+            Some(ReadFrom::TheObject(lies)) => lies.in_the_order_read(),
+            _ => &[],
+        }
+    }
 }
 
 impl AccountOfAnObject {
@@ -56,8 +70,24 @@ impl AccountOfAnObject {
                 | AccountsForItself::ByItsPartsAndAllThatLiesBesideThem
                 | AccountsForItself::ByItsPartsAndItsBytesInUse(_) => true,
             },
+            its_parts_lie: match module {
+                AccountsForItself::ByItsPartsAndItsBytesInUse(_) => ItsPartsLie::InSectors,
+                AccountsForItself::NotYet { .. }
+                | AccountsForItself::ByItsParts
+                | AccountsForItself::ByItsPartsAndAllThatLiesBesideThem => ItsPartsLie::AsTheyMay,
+            },
             a_part_was_not_read_whole: false,
             a_part_did_not_say_where_it_was_read: false,
+        }
+    }
+
+    pub(crate) fn where_a_part_begins(&self, part: &PartInTheAccount) -> Option<(u64, ReadBy)> {
+        match &part.from {
+            Some(ReadFrom::TheObject(lies)) if self.its_parts_lie == ItsPartsLie::InSectors => {
+                let first = lies.in_the_order_read().first()?;
+                Some((first.offset, lies.read_by()))
+            }
+            _ => None,
         }
     }
 

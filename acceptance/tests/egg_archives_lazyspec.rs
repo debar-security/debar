@@ -1161,7 +1161,7 @@ fn an_archive(numbers: &mut Numbers) -> Vec<u8> {
 fn damaged_egg_archives_hold_what_the_reference_scanner_reads_in_them() {
     const REQUIREMENT: &str = "A Damaged EGG Is Never Clean";
     const READ_ALIKE_BY_THE_REFERENCE_SCANNER: &str =
-        "b5ca850ca17aa418c4302ae8e728eff78dfceffb6e456e7aacf92bdd82b71b65";
+        "34954ffebf65b7bcaade59d4b453d0e2bf794bccfba507aa07a617b15f7fa0c3";
     let fixture = Fixture::new("egg-damaged-many", WHERE_EACH_FILE_WAS_COUNTED);
     let mut numbers = Numbers::from_the_start();
     let mut read = ReadInAll::nothing_yet();

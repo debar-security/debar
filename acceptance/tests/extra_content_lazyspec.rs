@@ -357,6 +357,60 @@ fn content_found_beyond_the_reference_never_takes_a_limits_room_from_the_referen
     );
 }
 
+fn gzip_file(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    std::io::Write::write_all(&mut encoder, contents).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn decompressed_extra_content_is_kept_as_required_content_is(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    let long = self_extractor(&rar_archive(
+        Format::Rar5,
+        &[Entry::file("long.gz", &gzip_file(&vec![b' '; 40 << 20]))],
+    ));
+    let spilled = debar_scan(directory, image, &long, &[]);
+    assert_eq!(spilled.verdict, "clean", "{requirement}");
+    assert!(spilled.limits_named.is_empty(), "{requirement}");
+
+    let past_its_scan_size = debar_scan(directory, image, &long, &["--limits.scan-size=20MiB"]);
+    assert_eq!(past_its_scan_size.verdict, "incomplete", "{requirement}");
+    assert_eq!(
+        past_its_scan_size.limits_named,
+        ["scan-size"],
+        "{requirement}"
+    );
+}
+
+fn extra_content_waiting_outside_the_file_fits_its_memory_or_is_named(
+    directory: &Path,
+    image: &Path,
+    carrier: &[u8],
+    requirement: &str,
+) {
+    let in_a_gzip_file = gzip_file(carrier);
+    let waits = debar_scan(directory, image, &in_a_gzip_file, &[]);
+    assert_eq!(waits.detections, [MEMBER], "{requirement}");
+
+    let has_no_room = debar_scan(
+        directory,
+        image,
+        &in_a_gzip_file,
+        &["--memory.extra-content=0B"],
+    );
+    assert_eq!(has_no_room.verdict, "incomplete", "{requirement}");
+    assert!(has_no_room.detections.is_empty(), "{requirement}");
+    assert_eq!(has_no_room.limits_named, ["extra-content"], "{requirement}");
+    assert_eq!(
+        has_no_room.finding_kinds,
+        ["extra-not-scanned"],
+        "{requirement}"
+    );
+}
+
 #[test]
 fn limits_extra_content_objects_memory_extra_content_and_limits_extra_content_work_leave_extra_content_out_and_name_themselves()
  {
@@ -382,23 +436,31 @@ fn limits_extra_content_objects_memory_extra_content_and_limits_extra_content_wo
     assert_eq!(decompressed.detections, [MEMBER], "{REQUIREMENT}");
     assert!(decompressed.limits_named.is_empty(), "{REQUIREMENT}");
 
-    let not_decompressed = debar_scan(
+    let kept_beside_nothing_that_waits = debar_scan(
         &directory,
         &compiled.image,
         &carrying_a_gzip_file,
         &["--memory.extra-content=0B"],
     );
-    assert_eq!(not_decompressed.verdict, "incomplete", "{REQUIREMENT}");
-    assert!(not_decompressed.detections.is_empty(), "{REQUIREMENT}");
     assert_eq!(
-        not_decompressed.limits_named,
-        ["extra-content"],
+        kept_beside_nothing_that_waits.detections,
+        [MEMBER],
         "{REQUIREMENT}"
     );
-    assert_eq!(
-        not_decompressed.finding_kinds,
-        ["extra-not-scanned"],
+    assert!(
+        kept_beside_nothing_that_waits.limits_named.is_empty(),
         "{REQUIREMENT}"
+    );
+    decompressed_extra_content_is_kept_as_required_content_is(
+        &directory,
+        &compiled.image,
+        REQUIREMENT,
+    );
+    extra_content_waiting_outside_the_file_fits_its_memory_or_is_named(
+        &directory,
+        &compiled.image,
+        &carrier,
+        REQUIREMENT,
     );
 
     let at_the_defaults = debar_scan(&directory, &compiled.image, &carrier, &[]);

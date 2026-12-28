@@ -88,6 +88,7 @@ struct LogicalHeader {
     second_pass_subsignature_count: U32,
     counted_matches_at_most: U64,
     program_trigger_subsignature_count: U64,
+    program_trigger_place_bytes: U64,
     parts: [PartExtent; PART_COUNT],
 }
 
@@ -149,12 +150,35 @@ pub enum MatchingPass {
     Second,
 }
 
+const PLACES_COUNTED_OF_A_BODY_BYTES: u64 = 128;
+
+#[must_use]
+pub fn words_of_places_told_apart(longest: u32) -> usize {
+    usize::try_from(longest / u64::BITS)
+        .unwrap_or(usize::MAX)
+        .saturating_add(1)
+}
+
+pub fn place_bytes_of_the_forms(longest: impl Iterator<Item = u32>) -> u64 {
+    longest
+        .map(|longest| {
+            u64::try_from(words_of_places_told_apart(longest))
+                .unwrap_or(u64::MAX)
+                .saturating_mul(u64::from(u64::BITS / u8::BITS))
+        })
+        .reduce(u64::saturating_add)
+        .map_or(0, |bytes| {
+            bytes.saturating_add(PLACES_COUNTED_OF_A_BODY_BYTES)
+        })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSubsignature {
     pub pattern: Option<PatternSignatureId>,
     pub pattern_count: u8,
     pub ceiling: u32,
     pub pass: MatchingPass,
+    pub place_bytes: u64,
 }
 
 impl PendingSubsignature {
@@ -164,6 +188,7 @@ impl PendingSubsignature {
             pattern_count: 0,
             ceiling,
             pass: MatchingPass::Main,
+            place_bytes: 0,
         }
     }
 }
@@ -200,6 +225,7 @@ struct Parts {
     text: Vec<u8>,
     counted: u32,
     second_pass: u32,
+    program_trigger_place_bytes: u64,
 }
 
 impl Parts {
@@ -241,6 +267,7 @@ pub fn build(
         second_pass_subsignature_count: U32::new(parts.second_pass),
         counted_matches_at_most: U64::new(parts.counted_matches_at_most()),
         program_trigger_subsignature_count: U64::new(parts.program_trigger_subsignature_count()),
+        program_trigger_place_bytes: U64::new(parts.program_trigger_place_bytes),
         parts: [PartExtent {
             offset: U32::new(0),
             length: U32::new(0),
@@ -323,6 +350,11 @@ impl Parts {
             }
             if subsignature.pattern.is_none() {
                 flags |= HAS_NO_PATTERN;
+            }
+            if outcome == OUTCOME_RUN_PROGRAM {
+                self.program_trigger_place_bytes = self
+                    .program_trigger_place_bytes
+                    .saturating_add(subsignature.place_bytes);
             }
             if subsignature.ceiling > 1 {
                 self.counted = self.counted.saturating_add(1);
@@ -604,6 +636,11 @@ impl<'m> LogicalGroup<'m> {
     }
 
     #[must_use]
+    pub fn program_trigger_place_bytes(&self) -> u64 {
+        self.header.program_trigger_place_bytes.get()
+    }
+
+    #[must_use]
     pub fn second_pass_subsignature_count(&self) -> u32 {
         self.header.second_pass_subsignature_count.get()
     }
@@ -816,6 +853,7 @@ mod tests {
                 pattern_count: 0,
                 ceiling: 1,
                 pass: MatchingPass::Main,
+                place_bytes: 0,
             }],
             conditions: LogicalConditions::default(),
             holds_with_no_matches: false,
