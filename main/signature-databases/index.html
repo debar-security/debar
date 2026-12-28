@@ -132,6 +132,7 @@
 </tbody>
 </table>
 <p>One hash listed more than once at one size is reported under one name. With <code>matching.potentially-unwanted</code> on, a hash that <code>.hdb</code>, <code>.hsb</code>, <code>.mdb</code> or <code>.msb</code> files list more than once may be reported under another of its names than the reference scanner gives. It is detected all the same.</p>
+<p>Alternatives of which one holds no bytes, <code>(2526|)</code>, stand for those bytes or none only behind the fixed bytes their part of the body is found by: the first three that stand together in it or, where no three do, the longest run. In <code>5c5c(2526|)61626364</code> they stand before them, and a file without <code>2526</code> is not detected, as in the scanner the format was written for. Write two signatures, or three fixed bytes before the alternatives.</p>
 <p>A macro subsignature, <code>${minimum-maximum}group$</code> in a <code>.ldb</code> or <code>.ldu</code> file, counts the matches of the subsignature before it that a body of its group follows. Its count can differ from that of the scanner the format was written for, in either direction, where:</p>
 <ul>
 <li>a body of a group also stands in another group, under a name or in a subsignature. One shared part is enough (the gaps of a body, <code>*</code> and <code>{n-m}</code>, divide it into parts): <code>5e5e</code> in the group’s body <code>7337*5e5e*316f</code> and again in a subsignature <code>5e5e</code>;</li>
@@ -143,6 +144,7 @@
 </ul>
 <p>A body before a macro, in parts a bounded distance apart, is counted as that scanner counts it: not where more than eight occurrences of one part, too close to the next, follow the one in reach. Without a macro Debar detects such a body.</p>
 <p>Databases free of these agreed with that scanner in every comparison made. No signature in the official databases uses a macro.</p>
+<p>A logical signature that holds when nothing in it matches, such as one whose whole expression is <code>0&lt;2</code>, is reported by that scanner on every script and text file it rewrites, whatever the file holds, when a loaded signature for text is placed from the end of the file. Debar counts the matches first and reports it only where the count is below two. No signature in the official databases holds on nothing.</p>
 <h2 id="not-supported">Not supported</h2>
 <table>
 <thead>
