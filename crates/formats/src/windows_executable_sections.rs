@@ -1,9 +1,12 @@
 use debar_image::{EngineFeature, ObjectKind};
 use debar_matching::ExecutableSection;
+use debar_platform::input::InputError;
 
 use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
-use crate::executable_layout::{HeadersHeld, hashed_sections, headers_held};
+use crate::executable_layout::{
+    HeadersHeld, hashed_sections, headers_held, where_its_sections_and_certificates_end,
+};
 use crate::limits::Limit;
 use crate::module::{
     AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, HeaderCheck, LeftOutOfAFind,
@@ -63,6 +66,10 @@ impl FormatModule for WindowsExecutableSections {
                 because: "two letters with no Windows program header where they point",
             },
         })
+    }
+
+    fn length_it_states(&self, object: &Object<'_>) -> Result<Option<u64>, InputError> {
+        where_its_sections_and_certificates_end(object)
     }
 }
 

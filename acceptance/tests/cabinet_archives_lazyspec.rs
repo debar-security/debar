@@ -55,6 +55,8 @@ const DEFLATE_BLOCK_TYPE_BITS: u8 = 0b110;
 const DEFLATE_FINAL_BIT: u8 = 0b1;
 const DECODED_BEFORE_THE_FAILURE: usize = 64;
 const INPUT_REQUEST_BYTES: usize = 4096;
+const MSZIP_BLOCK_OF_40_AS_LISTING_UNUSED_CODES: &[u8; 21] =
+    b"CK\x05\xc2\x01\x01\x02\x04\x00\x00\xa0\x6d\xf4\x7f\x14\x20\x00\x00\x00\x00\x40";
 const LZX_BYTES_BEFORE_THE_RAW_BYTES: usize = 16;
 
 fn databases(
@@ -586,6 +588,8 @@ fn a_cab_file_cut_short_by_damage_keeps_what_its_folder_gave() {
     let (directory, compiled) = databases("cab-damage", "");
     a_stored_folder_cut_short(&directory, &compiled, REQUIREMENT);
     an_mszip_block_that_fails_to_decode(&directory, &compiled, REQUIREMENT);
+    an_mszip_block_decoded_over_others(&directory, &compiled, REQUIREMENT);
+    an_mszip_block_listing_codes_longer_than_it_can_use(&directory, &compiled, REQUIREMENT);
     an_mszip_folder_cut_short(&directory, &compiled, REQUIREMENT);
     an_lzx_folder_cut_short(&directory, &compiled, REQUIREMENT);
     an_lzx_frame_that_fails_to_decode(&directory, &compiled, REQUIREMENT);
@@ -896,6 +900,90 @@ fn an_mszip_block_that_fails_to_decode(
         [sha256(&decoded[..40_000]), sha256(&decoded[40_000..])],
         "{requirement}: an MSZIP block that fails to decode keeps what was decoded of it, followed by zeros to 32 KiB"
     );
+}
+
+fn stored_deflate_run(last: bool, contents: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(contents.len()).unwrap();
+    [
+        &[u8::from(last)],
+        length.to_le_bytes().as_slice(),
+        &(!length).to_le_bytes(),
+        contents,
+    ]
+    .concat()
+}
+
+fn whole_mszip_block(contents: &[u8]) -> Vec<u8> {
+    [b"CK", stored_deflate_run(true, contents).as_slice()].concat()
+}
+
+fn mszip_file_of(
+    directory: &Path,
+    compiled: &CompiledImage,
+    packed: &[u8],
+    declared: usize,
+) -> Vec<Value> {
+    let archive = cabinet(&[Folder::of(
+        Compression::Mszip,
+        vec![File::new("a.bin", &vec![0; declared])],
+    )
+    .with_packed_frames(vec![packed.to_vec()])])
+    .unwrap();
+    objects(directory, &compiled.image, &archive, &[])
+}
+
+fn an_mszip_block_decoded_over_others(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    let mut decoded_over = whole_mszip_block(b"in the run the failed block began in");
+    decoded_over.resize(INPUT_REQUEST_BYTES, b'.');
+    decoded_over.extend(whole_mszip_block(b"in the run it failed in"));
+    let packed = [
+        b"CK".to_vec(),
+        stored_deflate_run(false, &decoded_over),
+        vec![DEFLATE_FINAL_BIT | DEFLATE_BLOCK_TYPE_BITS],
+        whole_mszip_block(b"after it"),
+    ]
+    .concat();
+    let mut expected = decoded_over;
+    expected.resize(BLOCK_BYTES, 0);
+    expected.extend(b"in the run it failed in");
+    expected.extend(b"after it");
+
+    let found = mszip_file_of(directory, compiled, &packed, expected.len());
+
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&expected)],
+        "{requirement}: the blocks a failed one was decoded over, where they start in the run it failed in"
+    );
+    assert_eq!(
+        limits_of(&found[0]),
+        names(&["damaged-structure"]),
+        "{requirement}"
+    );
+}
+
+fn an_mszip_block_listing_codes_longer_than_it_can_use(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    let found = mszip_file_of(
+        directory,
+        compiled,
+        MSZIP_BLOCK_OF_40_AS_LISTING_UNUSED_CODES,
+        40,
+    );
+
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&[b'A'; 40])],
+        "{requirement}: codes of 10 and of 7 bits beside short ones that leave none unused"
+    );
+    assert_eq!(limits_of(&found[0]), names(&[]), "{requirement}");
 }
 
 fn stored_deflate_bytes_within(payload: &[u8], read: usize, requirement: &str) -> usize {

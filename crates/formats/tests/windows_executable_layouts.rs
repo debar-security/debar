@@ -496,3 +496,41 @@ fn removing_missing_sections_leaves_the_rest_hashed_while_one_remains() {
         [(0x200, 0x200), (0x400, 0x400)]
     );
 }
+
+#[test]
+fn a_program_states_a_length_up_to_the_furthest_end_of_its_headers_sections_and_certificates() {
+    const CERTIFICATE_TABLE_AT: usize = NEW_HEADER_AT + 24 + 128;
+    let stated = |pe: &Pe, certificates: Option<(u32, u32)>| {
+        let mut bytes = pe.bytes();
+        if let Some((offset, length)) = certificates {
+            let entry = [offset.to_le_bytes(), length.to_le_bytes()].concat();
+            bytes[CERTIFICATE_TABLE_AT..CERTIFICATE_TABLE_AT + 8].copy_from_slice(&entry);
+        }
+        let object = Object::held(bytes, WorkMeter::unlimited());
+        WINDOWS_EXECUTABLE_SECTIONS
+            .length_it_states(&object)
+            .unwrap()
+    };
+    let sound = Pe::new();
+    let mut last_goes_on = Pe::new();
+    last_goes_on.sections[1].raw_size = 0x4000;
+    let mut first_goes_on = Pe::new();
+    first_goes_on.sections[0].raw_size = 0x4000;
+    let mut an_empty_one_far_away = Pe::new();
+    an_empty_one_far_away.sections[1].raw_size = 0;
+    an_empty_one_far_away.sections[1].raw_pointer = 0x9000;
+    let mut headers_past_the_sections = Pe::new();
+    headers_past_the_sections.headers_bytes = 0x1000;
+    headers_past_the_sections.entry_point_address = 0x10;
+    for (pe, certificates, length) in [
+        (&sound, None, 0x800),
+        (&sound, Some((0x800, 0x300)), 0xb00),
+        (&sound, Some((0x100, 0x300)), 0x800),
+        (&last_goes_on, None, 0x4400),
+        (&first_goes_on, None, 0x4200),
+        (&an_empty_one_far_away, None, 0x400),
+        (&headers_past_the_sections, None, 0x1000),
+    ] {
+        assert_eq!(stated(pe, certificates), Some(length));
+    }
+}
