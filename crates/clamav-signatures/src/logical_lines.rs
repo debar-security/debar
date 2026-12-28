@@ -87,6 +87,7 @@ pub enum MalformedSubsignature {
     Offset(MalformedExtendedLine),
     Body(MalformedBody),
     UnknownModifier(u8),
+    NegatedAlternativesWithAModifier,
     RegularExpression(MalformedRegularExpressionSubsignature),
     ByteComparison(MalformedByteComparison),
     ImageFuzzyHash,
@@ -148,6 +149,10 @@ impl fmt::Display for MalformedLogicalLine {
                         "the modifier {:?} is not one of i, f, w, a",
                         char::from(*letter)
                     ),
+                    MalformedSubsignature::NegatedAlternativesWithAModifier => write!(
+                        formatter,
+                        "a body with a modifier may not negate alternatives"
+                    ),
                     MalformedSubsignature::RegularExpression(reason) => {
                         write!(formatter, "{reason}")
                     }
@@ -173,6 +178,7 @@ pub enum SubsignatureNotYetCompiled {
 pub struct LoadedContent {
     pub target: u32,
     pub longest_part: u32,
+    pub holds_a_body_placed_before_the_end: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,6 +190,7 @@ pub struct LogicalLine<'a> {
     pub subsignatures: Vec<Subsignature>,
     pub conditions: LogicalConditions,
     pub longest_part: u32,
+    pub holds_a_body_placed_before_the_end: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,6 +305,7 @@ fn read_logical_line<'a>(
     let loaded = LoadedContent {
         target,
         longest_part: read.longest_part,
+        holds_a_body_placed_before_the_end: read.holds_a_body_placed_before_the_end,
     };
     let Some(name) = name else {
         return Ok(ReadLogicalLine::NameNotText(loaded));
@@ -305,15 +313,15 @@ fn read_logical_line<'a>(
     if let Some(reason) = read.not_yet_compiled {
         return Ok(ReadLogicalLine::NotYetCompiled { reason, loaded });
     }
-    let (subsignatures, longest_part) = (read.subsignatures, read.longest_part);
     Ok(ReadLogicalLine::Signature(LogicalLine {
         target,
         indicator: indicator_named(&name),
         name,
         expression: parsed.expression,
-        subsignatures,
+        subsignatures: read.subsignatures,
         conditions: description.conditions,
-        longest_part,
+        longest_part: loaded.longest_part,
+        holds_a_body_placed_before_the_end: loaded.holds_a_body_placed_before_the_end,
     }))
 }
 
@@ -322,6 +330,7 @@ struct ReadSubsignatures {
     subsignatures: Vec<Subsignature>,
     not_yet_compiled: Option<SubsignatureNotYetCompiled>,
     longest_part: u32,
+    holds_a_body_placed_before_the_end: bool,
 }
 
 fn read_subsignatures(
@@ -338,6 +347,8 @@ fn read_subsignatures(
                 longest_part,
             } => {
                 read.longest_part = read.longest_part.max(longest_part);
+                read.holds_a_body_placed_before_the_end |=
+                    is_a_body_placed_before_the_end(&subsignature);
                 read.subsignatures.push(subsignature);
             }
             ReadSubsignature::NotYetCompiled {
@@ -350,6 +361,18 @@ fn read_subsignatures(
         }
     }
     Ok(read)
+}
+
+const fn is_a_body_placed_before_the_end(subsignature: &Subsignature) -> bool {
+    match subsignature {
+        Subsignature::Content(content) => {
+            matches!(content.placement, Placement::BeforeEnd { .. })
+        }
+        Subsignature::Macro(_)
+        | Subsignature::RegularExpression(_)
+        | Subsignature::ByteComparison(_)
+        | Subsignature::ImageFuzzyHash(_) => false,
+    }
 }
 
 fn fields_of(line: &[u8]) -> Vec<&[u8]> {
@@ -717,6 +740,13 @@ fn read_content_subsignature(
         let pattern = read_subsignature_body(form, *width, target, written_with)
             .map_err(MalformedSubsignature::Body)?
             .pattern;
+        let negated_alternatives = pattern
+            .elements
+            .iter()
+            .any(|element| matches!(element, PatternElement::NoneOf { .. }));
+        if negated_alternatives && !modifier_letters.is_empty() {
+            return Err(MalformedSubsignature::NegatedAlternativesWithAModifier);
+        }
         patterns.push(if modifiers.case_insensitive {
             case_folded(pattern)
         } else {
@@ -725,6 +755,7 @@ fn read_content_subsignature(
     }
     Ok(ReadSubsignature::Compiled {
         subsignature: Subsignature::Content(ContentSubsignature {
+            in_either_case: modifiers.case_insensitive,
             placement,
             patterns,
         }),

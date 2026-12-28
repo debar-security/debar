@@ -5,7 +5,7 @@ use debar_formats::{
     DecoderHistoryHeld, EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact,
     FileInfector, FileSystemVolume, FormatModule, GrowingRoom, HandedBack, HeaderCheck, HookPoints,
     ImportsDigested, ImportsWanted, InfectorLookedFor, ItsMember, JudgedBytesInNoMember,
-    LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail, ListedMember, LzwStreams,
+    LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInAText, ListedMember, LzwStreams,
     MagistrBody, MembersReadInside, MessagesOpened, ModuleContext, ModuleError, ModuleOutput,
     NamesOfMailParts, NormalisedText, Object, ObjectWindow, ObjectWindows, PageScripts, Part,
     PartBytes, PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint,
@@ -13,19 +13,20 @@ use debar_formats::{
     ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom,
     ReadingCharged, Regenerable, RoomAsked, RoomForVersionInformation, RoomToMatchAlone, RunEnd,
     RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled,
-    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
-    TextsFoundToBePages, TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat,
-    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAVolumeIsSought,
-    WhyNoFingerprint, bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
-    fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
-    links_in, office_document_in_xml, program_executable_facts, recognised_picture,
-    released_unfinished, run_program_charged, stands_unopened, unopened_format,
+    Settlement, SignatureTrust, SolidBlocksKept, SoughtInAText, Stage, StoreError, TablesRead,
+    TakenByTheScan, TextInMail, TextsFoundToBePages, TextsInMail, TriggerFacts, TrustJudged,
+    TrustJudgement, TrustMemory, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
+    UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by,
+    disk_layouts_of, ends_told_by_the_format_of, executable_icons, fingerprint_picture,
+    formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, office_document_in_xml,
+    program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
+    stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
-    IndexedProgram, Indicator, KindView, LogicalOutcome, NameId, ObjectKind, OffsetAction,
-    OwnBytes, ProgramCode, ProgramIndex, ProgramKind, ProgramRules, SecondsSinceTheEpoch,
-    SectionKind, SignatureProgramId, TypingRules,
+    IndexedProgram, Indicator, KindView, LogicalOutcome, NameId, NormalisedTextTrusted, ObjectKind,
+    OffsetAction, OwnBytes, ProgramCode, ProgramIndex, ProgramKind, ProgramRules,
+    SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
     AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules,
@@ -71,8 +72,9 @@ use crate::extra_work::ExtraWork;
 use crate::finds_kept::{ActedOn, FindsKept, room_for_finds_past_the_count};
 use crate::format_modules::FormatModules;
 use crate::layers::{
-    Arrival, Begins, BrokenUnlessOpenedAs, Embedding, FoundByItsBeginning, FoundChild, Layer,
-    Layers, LedTo, Naming, OwnBytesPass, PlaceInTheTree, ProgramExecutable,
+    Arrival, Begins, BrokenUnlessOpenedAs, Embedding, FoundByItsBeginning, FoundChild,
+    FoundThrough, Layer, LayerOfAFind, Layers, LedTo, Naming, OwnBytesPass, PlaceInTheTree,
+    ProgramExecutable,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::names_held_back::{MetIn, Name, NamesHeldBack};
@@ -2679,7 +2681,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(Some(ModuleOutput::ExecutableImports(imports))) => {
                 self.executable_imports(&imports)?
             }
-            Ok(Some(ModuleOutput::TextWithLinks(text))) => self.links_checked(text)?,
+            Ok(Some(ModuleOutput::TextReadAsAPage(text))) => self.text_in_mail(text, run, room)?,
+            Ok(Some(ModuleOutput::Links(links))) => self.links_checked(links)?,
             Ok(Some(ModuleOutput::EmbeddedCertificate(certificate))) => {
                 run.blocked.saw(self.blocking_rules()?, &certificate);
                 Flow::Continue
@@ -2699,6 +2702,36 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             Flow::Continue => Stepped::On(()),
         })
+    }
+
+    fn text_in_mail(
+        &mut self,
+        text: Vec<u8>,
+        run: &mut ModuleRun,
+        room: &RoomOfAModuleRun,
+    ) -> Result<Flow, ScanFailure> {
+        let last_part_of_the_message = run.last_part;
+        let mut text = TextInMail::unread(text);
+        let ended = loop {
+            if let Stepped::Ended(flow) = self.module_output_handled(&mut text, run, room)? {
+                break flow;
+            }
+        };
+        run.last_part = last_part_of_the_message;
+        Ok(ended)
+    }
+
+    fn texts_in_mail(&self) -> Result<TextsInMail, ScanFailure> {
+        if self.feature_switched_off(EngineFeature::PhishingEngine)? {
+            return Ok(TextsInMail::NotReadAsPages);
+        }
+        Ok(TextsInMail::ReadAsPagesFor(
+            if self.image.monitors_addresses()? {
+                SoughtInAText::StyleImagesAndLinks
+            } else {
+                SoughtInAText::StyleImages
+            },
+        ))
     }
 
     fn part_of_a_module_scanned(
@@ -2754,7 +2787,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | ModuleOutput::Entry(_)
             | ModuleOutput::Fact(_)
             | ModuleOutput::Settling { .. }
-            | ModuleOutput::TextWithLinks(_)
+            | ModuleOutput::TextReadAsAPage(_)
+            | ModuleOutput::Links(_)
             | ModuleOutput::EmbeddedCertificate(_) => self
                 .ledger
                 .work()
@@ -2873,7 +2907,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     | ModuleOutput::ExecutableSections(_)
                     | ModuleOutput::ExecutableImports(_)
                     | ModuleOutput::HookPoint { .. }
-                    | ModuleOutput::TextWithLinks(_)
+                    | ModuleOutput::TextReadAsAPage(_)
+                    | ModuleOutput::Links(_)
                     | ModuleOutput::ListedMember(_)
                     | ModuleOutput::MemberHandedOnFrom { .. } => break,
                 }
@@ -3201,11 +3236,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .object_kinds()?
             .and_then(|kinds| kinds.text_normalisation())
             .map(|text| u64::from(text.normalised_in_pieces_of));
-        let links_in_mail = if self.image.monitors_addresses()? {
-            LinksInMail::Checked
-        } else {
-            LinksInMail::NotChecked
-        };
+        let texts_in_mail = self.texts_in_mail()?;
         let type_magic = self.image.type_magic()?;
         let unpackers_switched_on = self.unpackers_switched_on()?;
         let imports_wanted = self.imports_wanted()?;
@@ -3244,7 +3275,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             &self.decoder_history_held,
             &self.regenerated_reading,
         )
-        .checking_links(links_in_mail)
+        .reading_texts_in_mail(texts_in_mail)
         .testing_the_names_of_mail_parts(
             self.names_of_mail_parts
                 .unwrap_or(NamesOfMailParts::NotTested),
@@ -4184,7 +4215,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn certificates_blocked(&mut self, blocked: BlockedCertificates) -> Result<Flow, ScanFailure> {
         let detections = blocked.detections(self.blocking_rules()?);
         for detection in detections {
-            if self.alert(DetectedName::Text(&detection.name), detection.indicator)? == Flow::Abort
+            if self.alert(
+                FoundThrough::AnythingElse,
+                DetectedName::Text(&detection.name),
+                detection.indicator,
+            )? == Flow::Abort
             {
                 return Ok(Flow::Abort);
             }
@@ -4281,6 +4316,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         if self.feature_switched_off(EngineFeature::DocumentScript)? {
             switches.normalised_text = NormalisedText::LeftOut;
+        } else if !self.normalised_text_is_trusted_by_its_own_hash()? {
+            switches.normalised_text = NormalisedText::MatchedInItsText;
         }
         if self
             .image
@@ -4318,6 +4355,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         Ok(switches)
+    }
+
+    fn normalised_text_is_trusted_by_its_own_hash(&self) -> Result<bool, ScanFailure> {
+        let text = self
+            .image
+            .object_kinds()?
+            .and_then(|kinds| kinds.text_normalisation());
+        Ok(text.is_none_or(|text| match text.trusted {
+            NormalisedTextTrusted::WithItsTextAlone => false,
+            NormalisedTextTrusted::ByItsOwnHashToo => true,
+            NormalisedTextTrusted::ByItsOwnHashTooWhereUnwantedSignaturesAreMatched => {
+                self.settings.potentially_unwanted
+            }
+        }))
     }
 
     fn unpackers_switched_on(&self) -> Result<UnpackersSwitchedOn, ScanFailure> {
@@ -4362,12 +4413,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(*self.engine_features.get_or_init(|| read))
     }
 
-    fn links_checked(&mut self, text: Vec<u8>) -> Result<Flow, ScanFailure> {
+    fn links_checked(&mut self, links: LinksInAText) -> Result<Flow, ScanFailure> {
         let rules = match self.link_rules.take() {
             Some(rules) => rules,
             None => LinkRules::of(self.image, &self.ledger.shared_work())?,
         };
-        let checked = self.links_checked_against(&rules, text);
+        let checked = self.links_checked_against(&rules, links);
         self.link_rules = Some(rules);
         checked
     }
@@ -4375,18 +4426,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn links_checked_against(
         &mut self,
         rules: &LinkRules<'i, 'm>,
-        text: Vec<u8>,
+        links: LinksInAText,
     ) -> Result<Flow, ScanFailure> {
         let work = self.ledger.shared_work();
-        let references = self.content_switches()?.character_references;
         let mut alerted = Vec::new();
-        let links = links_in(
-            text,
-            references,
-            self.content.being_scanned(),
-            &work,
-            &self.regenerated_reading,
-        )?;
         if !links.had_room()
             && self.limit_reached_silently(Limit::RegeneratedReadingMemory) == Flow::Abort
         {
@@ -4941,6 +4984,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     Some(name) => {
                         let indicator = self.program_rules()?.name_classes.class_of(&name);
                         self.alert(
+                            FoundThrough::AnythingElse,
                             DetectedName::Text(&String::from_utf8_lossy(&name)),
                             indicator,
                         )?
@@ -6406,6 +6450,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         for detection in whole_object_detections(self.image, length, &digests, hashes)? {
             if self.alert(
+                FoundThrough::AnythingElse,
                 DetectedName::OfTheImage(detection.name),
                 detection.indicator,
             )? == Flow::Abort
@@ -6429,23 +6474,30 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn alert_each_found(&mut self, outcomes: &PatternOutcomes) -> Result<Flow, ScanFailure> {
         let listed = outcomes.detections.iter().map(|detection| {
             (
+                FoundThrough::PatternsAlone,
                 DetectedName::OfTheImage(detection.name),
                 detection.indicator,
             )
         });
-        let unlisted = outcomes.unlisted.joined_with(outcomes.logical.unlisted);
         let left_unlisted = [
-            (unlisted.strong, Indicator::Strong),
-            (
-                unlisted.potentially_unwanted,
-                Indicator::PotentiallyUnwanted,
-            ),
+            (FoundThrough::PatternsAlone, outcomes.unlisted),
+            (FoundThrough::ALogicalSignature, outcomes.logical.unlisted),
         ]
         .into_iter()
-        .filter(|(found, _)| *found)
-        .map(|(_, indicator)| (DetectedName::LeftUnlisted, indicator));
-        for (name, indicator) in listed.chain(left_unlisted) {
-            if self.alert(name, indicator)? == Flow::Abort {
+        .flat_map(|(through, unlisted)| {
+            [
+                (unlisted.strong, Indicator::Strong),
+                (
+                    unlisted.potentially_unwanted,
+                    Indicator::PotentiallyUnwanted,
+                ),
+            ]
+            .into_iter()
+            .filter(|(found, _)| *found)
+            .map(move |(_, indicator)| (through, DetectedName::LeftUnlisted, indicator))
+        });
+        for (through, name, indicator) in listed.chain(left_unlisted) {
+            if self.alert(through, name, indicator)? == Flow::Abort {
                 if outcomes.unlisted.strong {
                     self.results.something_found_no_room();
                 }
@@ -6478,6 +6530,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let child = match event {
                 LogicalEvent::Detection(detection) => {
                     match self.alert(
+                        FoundThrough::ALogicalSignature,
                         DetectedName::OfTheImage(detection.name),
                         detection.indicator,
                     )? {
@@ -6669,8 +6722,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn alert(&mut self, name: DetectedName<'_>, indicator: Indicator) -> Result<Flow, ScanFailure> {
-        self.alert_made(name, indicator, Repeats::EachTime)
+    fn alert(
+        &mut self,
+        found: FoundThrough,
+        name: DetectedName<'_>,
+        indicator: Indicator,
+    ) -> Result<Flow, ScanFailure> {
+        self.alert_made(found, name, indicator, Repeats::EachTime)
     }
 
     fn alert_once_until_the_next_pass(
@@ -6678,11 +6736,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         name: DetectedName<'_>,
         indicator: Indicator,
     ) -> Result<Flow, ScanFailure> {
-        self.alert_made(name, indicator, Repeats::OnceUntilTheNextPass)
+        self.alert_made(
+            FoundThrough::AnythingElse,
+            name,
+            indicator,
+            Repeats::OnceUntilTheNextPass,
+        )
     }
 
     fn alert_made(
         &mut self,
+        found: FoundThrough,
         name: DetectedName<'_>,
         indicator: Indicator,
         repeats: Repeats,
@@ -6711,8 +6775,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Content::Required => TrustWork::UnstoppedForADetection,
             Content::Extra => TrustWork::Charged,
         };
+        let made_in = self.layers.layer_a_find_is_made_in(found);
         let trust_checked =
-            alerting.map(|_| self.trusted_by_a_layer_each_from_the_current_up(trust_work));
+            alerting.map(|_| self.trusted_by_a_layer_each_up_from(made_in, trust_work));
         if self.observer.records_sightings()
             && let Some(name) = self.text_of(name)?
         {
@@ -6731,7 +6796,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             Err(failure) if failure.leaves_the_scanned_file_unconfirmed() => {
                 if let Some(alerting) = alerting {
-                    self.record_the_alert(name, alerting, repeats)?;
+                    self.record_the_alert(made_in, name, alerting, repeats)?;
                 }
                 return Err(failure);
             }
@@ -6743,7 +6808,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if trusted == Some(true) {
             return Ok(Flow::Continue);
         }
-        self.record_the_alert(name, alerting, repeats)
+        self.record_the_alert(made_in, name, alerting, repeats)
     }
 
     fn text_of<'n>(&self, name: DetectedName<'n>) -> Result<Option<Cow<'n, str>>, ScanFailure> {
@@ -6758,14 +6823,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn record_the_alert(
         &mut self,
+        made_in: LayerOfAFind,
         name: DetectedName<'_>,
         alerting: Alerting,
         repeats: Repeats,
     ) -> Result<Flow, ScanFailure> {
         let made = MadeOrder(self.detections_made);
         self.detections_made = self.detections_made.saturating_add(1);
-        let layer = self.current().id;
-        self.current_mut().evidence.record(alerting);
+        let nearest_object = self.layers.nearest_object();
+        let found_in = self.layers.layer_of_a_find(made_in);
+        let layer = found_in.id;
+        found_in.evidence.record(alerting);
         if alerting == Alerting::Strong {
             self.strong_made.made_in(layer);
         }
@@ -6773,7 +6841,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Some(name) => {
                 let at = MadeAt {
                     layer,
-                    object: self.layers.nearest_object(),
+                    object: nearest_object,
                     made,
                 };
                 self.results.list_a_detection(&name, alerting, repeats, at);
@@ -6799,7 +6867,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !nothing_else_decides || !content_left_unread {
             return Ok(());
         }
-        match self.trusted_by_a_layer_each_from_the_current_up(TrustWork::Charged) {
+        match self.trusted_by_a_layer_each_up_from(LayerOfAFind::TheCurrent, TrustWork::Charged) {
             Err(failure) if failure.is_work_spent() => {
                 self.limit_reached(Limit::ScanTime)?;
                 Ok(())
@@ -6808,13 +6876,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn trusted_by_a_layer_each_from_the_current_up(
+    fn trusted_by_a_layer_each_up_from(
         &mut self,
+        lowest: LayerOfAFind,
         work: TrustWork,
     ) -> Result<bool, ScanFailure> {
         let image = self.image;
         let mut trusted_from = None;
-        let mut levels_up = 0;
+        let mut levels_up = lowest.levels_up();
         loop {
             let read = {
                 let Some(layer) = self.layers.each_from_the_current_up().nth(levels_up) else {
@@ -7119,7 +7188,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(name) = self.image.engine_alert_name(alert)? else {
             return Ok(Flow::Continue);
         };
-        self.alert(DetectedName::Text(&name.text), name.indicator)
+        self.alert(
+            FoundThrough::AnythingElse,
+            DetectedName::Text(&name.text),
+            name.indicator,
+        )
     }
 
     fn type_finds_limits_reached(&mut self, type_finds: TypeFindsHeld) {

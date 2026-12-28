@@ -16,8 +16,8 @@ use debar_clamav_signatures::{
     compile,
 };
 use debar_image::{
-    Category, DigestAlgorithm, HashPurpose, Image, ImageBuilder, Indicator, PartitionKey,
-    Provenance, SignatureGroup,
+    Category, DigestAlgorithm, HashPurpose, Image, ImageBuilder, Indicator, NormalisedTextTrusted,
+    PartitionKey, Provenance, SignatureGroup,
 };
 use md5::{Digest as _, Md5};
 use sha2::Sha256;
@@ -948,6 +948,80 @@ fn an_empty_file_of_a_kind_the_format_refuses_empty_fails_the_compile() {
             ),
             "{file}"
         );
+    }
+}
+
+#[test]
+fn a_normalised_text_has_a_hash_of_its_own_where_a_body_for_text_is_placed_before_the_end() {
+    use NormalisedTextTrusted::{
+        ByItsOwnHashToo, ByItsOwnHashTooWhereUnwantedSignaturesAreMatched, WithItsTextAlone,
+    };
+    for (files, trusted) in [
+        (
+            &[("own.ndb", &b"Own.A:7:*:41424344\n"[..])][..],
+            WithItsTextAlone,
+        ),
+        (&[("own.ndb", b"Own.A:7:4,9:41424344\n")], WithItsTextAlone),
+        (
+            &[("own.ndb", b"Own.A:0:EOF-9:41424344\n")],
+            WithItsTextAlone,
+        ),
+        (&[("own.ndb", b"Own.A:7:$1:41424344\n")], WithItsTextAlone),
+        (&[("own.ndb", b"Own.A:7:EOF-9:41424344\n")], ByItsOwnHashToo),
+        (
+            &[("own.ndb", b"Own.\xff:7:EOF-9:41424344\n")],
+            ByItsOwnHashToo,
+        ),
+        (
+            &[(
+                "own.ldb",
+                b"Own.A;Engine:51-255,Target:7;0;EOF-9:41424344\n",
+            )],
+            ByItsOwnHashToo,
+        ),
+        (
+            &[(
+                "own.ldb",
+                b"Own.\xff;Engine:51-255,Target:7;0;EOF-9:41424344\n",
+            )],
+            ByItsOwnHashToo,
+        ),
+        (
+            &[("own.ldb", b"Own.A;Engine:51-255,Target:7;0;41424344\n")],
+            WithItsTextAlone,
+        ),
+        (
+            &[("own.ndu", b"Own.A:7:EOF-9:41424344\n")],
+            ByItsOwnHashTooWhereUnwantedSignaturesAreMatched,
+        ),
+        (
+            &[
+                (
+                    "own.ldu",
+                    b"Own.A;Engine:51-255,Target:7;0;EOF-9:41424344\n",
+                ),
+                ("own.ndb", b"Own.B:7:EOF-9:41424344\n"),
+                ("own.ndu", b"Own.C:7:EOF-9:41424344\n"),
+            ],
+            ByItsOwnHashToo,
+        ),
+        (
+            &[
+                ("own.ign2", b"Own.A\n"),
+                ("own.ndb", b"Own.A:7:EOF-9:41424344\n"),
+            ],
+            WithItsTextAlone,
+        ),
+    ] {
+        let compiled = compile_files(files).unwrap();
+        let text = Image::open(&compiled.image)
+            .unwrap()
+            .object_kinds()
+            .unwrap()
+            .unwrap()
+            .text_normalisation()
+            .unwrap();
+        assert_eq!(text.trusted, trusted, "{files:?}");
     }
 }
 

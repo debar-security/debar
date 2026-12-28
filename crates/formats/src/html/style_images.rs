@@ -3,10 +3,12 @@ use std::rc::Rc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use debar_image::FoundBy;
+use debar_matching::WorkMeter;
 use memchr::memmem;
 
 use crate::byte_store::{Production, StoreError, released_unfinished, write_within};
 use crate::context::ModuleContext;
+use crate::held_bytes::{BoundedMemory, GrowingRoom, HeldBytes, Pieces};
 use crate::html::kept_text::{Clusters, KeptText};
 use crate::html::output::Ready;
 use crate::html::page_chunks::{PageInChunks, PageReading, Reread};
@@ -110,6 +112,78 @@ impl StyleCollector {
         self.characters.end(&mut self.piece);
         self.production.write(&self.piece)?;
         Ok(self.production)
+    }
+}
+
+pub struct StyleOfATextRead {
+    pieces: Pieces,
+    characters: StyleCharacters,
+    data_uris: StyleDataWatch,
+    room: GrowingRoom,
+    had_room: bool,
+}
+
+pub enum StyleOfAText {
+    Images(Box<StyleImages<'static>>),
+    HoldsNoData,
+    CutShortAtAStyleEnd,
+    HadNoRoom,
+}
+
+impl StyleOfATextRead {
+    pub fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            pieces: Pieces::default(),
+            characters: StyleCharacters::default(),
+            data_uris: StyleDataWatch::default(),
+            room: memory.growing_room(),
+            had_room: true,
+        }
+    }
+
+    pub fn read(&mut self, chunks: &PageInChunks<'_>) {
+        let style = chunks.style_text();
+        if style.is_empty() {
+            return;
+        }
+        chunks.charge_keeping_the_style_text();
+        self.data_uris.watch(style);
+        let mut characters = Vec::new();
+        self.characters.follow(style, &mut characters);
+        self.keep(&characters);
+    }
+
+    pub fn finished(mut self, work: WorkMeter) -> StyleOfAText {
+        if !self.data_uris.holds_a_data_uri() {
+            return StyleOfAText::HoldsNoData;
+        }
+        let mut characters = Vec::new();
+        self.characters.end(&mut characters);
+        self.keep(&characters);
+        let Self {
+            pieces,
+            mut room,
+            had_room,
+            ..
+        } = self;
+        if !had_room || !room.grown_by(pieces.length()) {
+            return StyleOfAText::HadNoRoom;
+        }
+        let text = HeldBytes::charged_to(room.memory().counts(), pieces.into_contiguous());
+        StyleOfAText::Images(Box::new(StyleImages {
+            text: KeptText::new(Rc::new(text), work),
+            resume_at: 0,
+            _reading_charged: None,
+        }))
+    }
+
+    fn keep(&mut self, characters: &[u8]) {
+        let wanted = self.pieces.capacity_with(as_length(characters.len()));
+        let more = wanted.saturating_sub(self.room.charged());
+        self.had_room = self.had_room && self.room.grown_by(more);
+        if self.had_room {
+            self.pieces.extend_from_slice(characters);
+        }
     }
 }
 
@@ -407,8 +481,6 @@ fn as_length(length: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-
-    use debar_matching::WorkMeter;
 
     use super::*;
     use crate::byte_store::ProducedInMemory;

@@ -20,8 +20,9 @@ use debar_clamav_signatures::{
     MalformedUrlLine, ProgramReadiness, compile, compile_within,
 };
 use debar_image::{
-    CertificateTrust, DetectsOnlyWith, EngineFeature, Image, ImageBuilder, Indicator, ProgramKind,
-    ProgramProofBounds, RecordedUrlPattern, UrlList, UrlVerdict, compile_text_read_backwards,
+    CertificateTrust, DetectsOnlyWith, EngineFeature, Image, ImageBuilder, Indicator,
+    NormalisedTextTrusted, ProgramKind, ProgramProofBounds, RecordedUrlPattern, UrlList,
+    UrlVerdict, compile_text_read_backwards,
 };
 
 use signature_program_text::{
@@ -908,6 +909,27 @@ fn a_signature_program_compiles_with_its_trigger_as_a_logical_signature() {
         .unwrap()
         .unwrap();
     assert_eq!(logical.signature_count(), 1);
+}
+
+#[test]
+fn a_normalised_text_has_a_hash_of_its_own_where_a_text_starts_a_program() {
+    const STARTED_BY_A_TEXT: &str = "Test.Program;Engine:51-255,Target:7;0;41424344";
+    let return_nothing = format!("BT{}E", fixed(RETURN_VOID, 2));
+    for (trigger, trusted) in [
+        (STARTED_BY_A_TEXT, NormalisedTextTrusted::ByItsOwnHashToo),
+        (TRIGGER, NormalisedTextTrusted::WithItsTextAlone),
+    ] {
+        let text = program_of_one_block(256, (51, 0), trigger, 1, &return_nothing);
+        let compiled = compile_files(&[("test.cbc", text.as_bytes())]).unwrap();
+        let normalisation = Image::open(&compiled.image)
+            .unwrap()
+            .object_kinds()
+            .unwrap()
+            .unwrap()
+            .text_normalisation()
+            .unwrap();
+        assert_eq!(normalisation.trusted, trusted, "{trigger}");
+    }
 }
 
 #[test]
