@@ -1205,6 +1205,24 @@ fn in_little_endian_utf_16(page: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+fn names_in_a_page_in_utf_16(requirement: &str, page: &[u8]) {
+    let wide = in_little_endian_utf_16(page);
+    assert_eq!(
+        found_by_container_signatures("wide", &container_signatures_on(&wide, &[]), &wide),
+        unofficial(&["Test.Any", "Test.WidePage"]),
+        "{requirement}: a page in UTF-16"
+    );
+    assert_eq!(
+        found_by_container_signatures(
+            "wide-alone",
+            "Test.WidePageAlone:CL_TYPE_HTML_UTF16:*:^evil_1\\.zip$:7:7:0:0:77:*\n",
+            &wide
+        ),
+        unofficial(&["Test.WidePageAlone"]),
+        "{requirement}: a page in UTF-16, with signatures for no other container"
+    );
+}
+
 #[test]
 fn a_container_signature_for_web_pages_is_tested_on_the_files_in_a_pages_data_uris() {
     const REQUIREMENT: &str =
@@ -1253,21 +1271,7 @@ fn a_container_signature_for_web_pages_is_tested_on_the_files_in_a_pages_data_ur
         "{REQUIREMENT}: data without an encoding"
     );
 
-    let wide = in_little_endian_utf_16(&page);
-    assert_eq!(
-        found("wide", &container_signatures_on(&wide, &[]), &wide),
-        unofficial(&["Test.Any", "Test.WidePage"]),
-        "{REQUIREMENT}: a page in UTF-16"
-    );
-    assert_eq!(
-        found(
-            "wide-alone",
-            "Test.WidePageAlone:CL_TYPE_HTML_UTF16:*:^evil_1\\.zip$:7:7:0:0:77:*\n",
-            &wide
-        ),
-        unofficial(&["Test.WidePageAlone"]),
-        "{REQUIREMENT}: a page in UTF-16, with signatures for no other container"
-    );
+    names_in_a_page_in_utf_16(REQUIREMENT, &page);
 
     let around_a_page = page_of(&[data_uri("text/html;name=in.html", &page)]);
     assert_eq!(
