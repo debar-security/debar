@@ -1,22 +1,25 @@
 use debar_image::FoundBy;
-use debar_platform::input::ObjectBytes;
+use debar_matching::WorkMeter;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{DocumentAction, EncryptedContent, Fact, LeftByASwitch, ScriptLanguage};
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
+use crate::pdf::copy_to_decipher::CopyToDecipher;
 use crate::pdf::cross_reference::CrossReferences;
 use crate::pdf::document::{DocumentBytes, RoomForPages};
 use crate::pdf::encryption::ends_with_an_encrypt_key;
 use crate::pdf::extraction::{
-    Extracted, Extraction, PageText, PageTextBytes, Wanted, page_text_bytes,
+    CryptFiltersOfAStream, Extracted, Extraction, PageText, PageTextBytes, Wanted, page_text_bytes,
 };
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_objects;
 use crate::pdf::object_streams::ObjectStreams;
 use crate::pdf::objects::{Home, LeftAtTheCount, Mark, ObjectTable, find_objects};
 use crate::pdf::past_the_count::{Before, PastTheCount, ReadingPastTheCount};
+use crate::pdf::reading_by_crypt_filters::PDF_DOCUMENTS_BY_THEIR_CRYPT_FILTERS;
 use crate::pdf::reading_by_the_format::{
     ReadByTheReference, ReadingByTheFormat, Until, is_read_by_the_format_too,
 };
@@ -31,6 +34,23 @@ pub enum DocumentParts<'o> {
     Unopened(Object<'o>),
     Open(Box<OpenDocument<'o>>),
     Finished(Vec<ModuleOutput<'o>>),
+    EndedToBeReadAgain {
+        left: Vec<ModuleOutput<'o>>,
+        open: Box<OpenDocument<'o>>,
+    },
+    ReadAgain(Box<OpenDocument<'o>>),
+}
+
+pub struct Opened<'o> {
+    pub document: DocumentBytes<'o>,
+    pub header: u64,
+    pub table: ObjectTable,
+    left_at_the_count: Option<LeftAtTheCount>,
+    pub streams: ObjectStreams<'o>,
+    pub signs: DocumentSigns,
+    pub encrypted: bool,
+    pub stated_encryption: StatedEncryption,
+    pub key: Option<OpenedEncryption>,
 }
 
 pub struct OpenDocument<'o> {
@@ -89,15 +109,44 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
                             return Ok(Some(output));
                         }
                         Next::Stopped => return Ok(None),
-                        Next::Ended => *self = Self::Finished(open.ending(context)),
+                        Next::Ended => {
+                            let left = open.ending(context);
+                            *self = if open.is_read_again_by_its_crypt_filters() {
+                                Self::EndedToBeReadAgain { left, open }
+                            } else {
+                                Self::Finished(left)
+                            };
+                        }
                     }
                 }
+                Self::EndedToBeReadAgain { mut left, open } => {
+                    if let Some(output) = left.pop() {
+                        *self = Self::EndedToBeReadAgain { left, open };
+                        return Ok(Some(output));
+                    }
+                    *self = Self::ReadAgain(open);
+                    return Ok(Some(ModuleOutput::ReadAgainAfterAllElse(
+                        &PDF_DOCUMENTS_BY_THEIR_CRYPT_FILTERS,
+                    )));
+                }
+                Self::ReadAgain(_) => return Ok(None),
                 Self::Finished(mut left) => {
                     let output = left.pop();
                     *self = Self::Finished(left);
                     return Ok(output);
                 }
             }
+        }
+    }
+
+    fn copy_to_read_again(
+        &mut self,
+        most_bytes: u64,
+        work: WorkMeter,
+    ) -> Result<Option<Vec<u8>>, InputError> {
+        match self {
+            Self::ReadAgain(open) => open.copy_to_decipher(most_bytes, work),
+            _ => Ok(None),
         }
     }
 }
@@ -108,11 +157,11 @@ enum Next<'o> {
     Ended,
 }
 
-fn open<'o>(
+pub fn opened<'o>(
     object: &Object<'o>,
     encryption_wanted: bool,
     context: &mut ModuleContext,
-) -> Result<Option<OpenDocument<'o>>, ModuleError> {
+) -> Result<Option<Opened<'o>>, ModuleError> {
     let searched = object.length().min(HEADER_SEARCHED_WITHIN);
     let mut first = vec![0u8; usize::try_from(searched).unwrap_or(0)];
     object.read_at(0, &mut first)?;
@@ -154,16 +203,35 @@ fn open<'o>(
             && CrossReferences::of(&document).name_only_the_encryption_at(opened.handler_start)?;
     }
     document.take_failure()?;
-    Ok(Some(OpenDocument {
+    Ok(Some(Opened {
         document,
         header,
         table,
         left_at_the_count,
-        past_the_count: None,
         streams: ObjectStreams::within(walk_memory),
         signs,
         encrypted,
-        opened_encryption,
+        stated_encryption,
+        key: opened_encryption,
+    }))
+}
+
+fn open<'o>(
+    object: &Object<'o>,
+    encryption_wanted: bool,
+    context: &mut ModuleContext,
+) -> Result<Option<OpenDocument<'o>>, ModuleError> {
+    let opened = opened(object, encryption_wanted, context)?;
+    Ok(opened.map(|opened| OpenDocument {
+        document: opened.document,
+        header: opened.header,
+        table: opened.table,
+        left_at_the_count: opened.left_at_the_count,
+        past_the_count: None,
+        streams: opened.streams,
+        signs: opened.signs,
+        encrypted: opened.encrypted,
+        opened_encryption: opened.key,
         next: 0,
         waiting: Waiting::Nothing,
         refused_walk_state_named: false,
@@ -363,6 +431,7 @@ impl<'o> OpenDocument<'o> {
                 .opened_encryption
                 .as_ref()
                 .map(|opened| &opened.decryption),
+            crypt_filters: CryptFiltersOfAStream::NotUndone,
             still_encrypted,
             read_by_the_reference: &mut self.read_by_the_reference,
             by_the_format: &mut self.by_the_format,
@@ -378,35 +447,38 @@ impl<'o> OpenDocument<'o> {
         }
     }
 
+    fn is_read_again_by_its_crypt_filters(&self) -> bool {
+        !self.by_the_format.named_for_their_crypt_filters().is_none()
+    }
+
+    fn copy_to_decipher(
+        &self,
+        most_bytes: u64,
+        work: WorkMeter,
+    ) -> Result<Option<Vec<u8>>, InputError> {
+        let read_apart = self.document.object().clone();
+        CopyToDecipher {
+            document: &self
+                .document
+                .read_beside(read_apart.read_again_and_metered_by(work)),
+            table: &self.table,
+            named: self.by_the_format.named_for_their_crypt_filters(),
+        }
+        .of_at_most(most_bytes)
+    }
+
     fn ending(&self, context: &ModuleContext) -> Vec<ModuleOutput<'o>> {
-        let mut facts = Vec::new();
-        if context.facts_wanted() {
-            let marked = |mark: Mark| {
-                self.table
-                    .objects()
-                    .iter()
-                    .any(|object| object.marks.has(mark))
-                    || self
-                        .past_the_count
-                        .as_ref()
-                        .is_some_and(|past| past.reading.one_was_marked_before(mark))
-            };
-            if marked(Mark::EmbeddedFile) {
-                facts.push(Fact::DocumentAction(DocumentAction::AttachesFile));
-            }
-            if self.signs.launches_a_program {
-                facts.push(Fact::DocumentAction(DocumentAction::LaunchesProgram));
-            }
-            if self.signs.opens_with_an_action {
-                facts.push(Fact::DocumentAction(DocumentAction::ActsOnOpening));
-            }
-            if marked(Mark::JavaScript) {
-                facts.push(Fact::Script(ScriptLanguage::JavaScript));
-            }
-        }
-        if self.signs.common_name_escaped {
-            facts.push(Fact::ObfuscatedNames);
-        }
+        let marked = |mark: Mark| {
+            self.table
+                .objects()
+                .iter()
+                .any(|object| object.marks.has(mark))
+                || self
+                    .past_the_count
+                    .as_ref()
+                    .is_some_and(|past| past.reading.one_was_marked_before(mark))
+        };
+        let facts = facts_told(marked, self.signs, context);
         let mut outputs: Vec<ModuleOutput<'o>> =
             facts.into_iter().map(ModuleOutput::Fact).collect();
         if self.lzw_streams_left_encoded || self.by_the_format.left_an_lzw_stream_encoded() {
@@ -414,6 +486,32 @@ impl<'o> OpenDocument<'o> {
         }
         outputs
     }
+}
+
+pub fn facts_told(
+    marked: impl Fn(Mark) -> bool,
+    signs: DocumentSigns,
+    context: &ModuleContext,
+) -> Vec<Fact> {
+    let mut facts = Vec::new();
+    if context.facts_wanted() {
+        if marked(Mark::EmbeddedFile) {
+            facts.push(Fact::DocumentAction(DocumentAction::AttachesFile));
+        }
+        if signs.launches_a_program {
+            facts.push(Fact::DocumentAction(DocumentAction::LaunchesProgram));
+        }
+        if signs.opens_with_an_action {
+            facts.push(Fact::DocumentAction(DocumentAction::ActsOnOpening));
+        }
+        if marked(Mark::JavaScript) {
+            facts.push(Fact::Script(ScriptLanguage::JavaScript));
+        }
+    }
+    if signs.common_name_escaped {
+        facts.push(Fact::ObfuscatedNames);
+    }
+    facts
 }
 
 fn refused(context: &ModuleContext) -> bool {

@@ -161,11 +161,14 @@ impl<'o> StreamWindow<'o> {
                 window.length,
                 reading,
             ));
-            match &window.cipher {
+            match window
+                .cipher
+                .filter(|cipher| !cipher.is_applied_where_each_crypt_filter_stands())
+            {
                 None => stored,
                 Some(cipher) => Box::new(DecipheredSource::new(
                     stored,
-                    cipher,
+                    &cipher,
                     window.document.work(),
                 )),
             }
@@ -173,7 +176,22 @@ impl<'o> StreamWindow<'o> {
     }
 
     pub fn decoding(&self, filters: &[Filter], reading: Reading) -> Box<dyn Pull + 'o> {
-        self.decoded_by(&as_the_reference_does(filters), reading)
+        self.decoded_by(&self.as_the_reference_does(filters), reading)
+    }
+
+    fn as_the_reference_does(&self, filters: &[Filter]) -> Vec<Decoding> {
+        let mut decodings = as_the_reference_does(filters);
+        if let Some(cipher) = self
+            .cipher
+            .filter(Cipher::is_applied_where_each_crypt_filter_stands)
+        {
+            for decoding in &mut decodings {
+                if *decoding == Decoding::AsTheReferenceDoes(Filter::Crypt) {
+                    *decoding = Decoding::Deciphering(cipher);
+                }
+            }
+        }
+        decodings
     }
 
     pub fn decoding_as_the_format_defines(
@@ -234,7 +252,7 @@ pub fn measure(
     }
     let mut decoding = pipeline(
         stream.source(),
-        &as_the_reference_does(filters),
+        &stream.as_the_reference_does(filters),
         context.room_to_decode(),
         Reading::First,
         &stream.document.work(),

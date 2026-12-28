@@ -6,6 +6,7 @@ use md5::{Digest as _, Md5};
 use rc4::{KeyInit as _, Rc4, StreamCipher as _};
 
 use crate::pdf::encryption_settings::Methods;
+use crate::pdf::filters::{Decoder, EndOfTheData, MOST_OUTPUT_PER_STEP, StageOutcome};
 use crate::pulled::{Pull, SOURCE_READ_BYTES};
 
 const AES_BLOCK_BYTES: usize = 16;
@@ -39,20 +40,27 @@ pub struct Decryption {
     pub methods: Methods,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Deciphering {
     Copied,
     Refused,
     Deciphered(Cipher),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cipher {
     kind: CipherKind,
+    applied: Applied,
     key: CipherKey,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Applied {
+    BeforeEveryFilter,
+    WhereEachCryptFilterStands,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CipherKey {
     bytes: [u8; AES_256_KEY_BYTES],
     length: usize,
@@ -95,20 +103,23 @@ impl Decryption {
         self.deciphering(self.methods.strings, object_id)
     }
 
-    fn deciphering(&self, method: Method, object_id: u32) -> Deciphering {
+    pub fn deciphering(&self, method: Method, object_id: u32) -> Deciphering {
         match method {
             Method::Identity => Deciphering::Copied,
             Method::Refused => Deciphering::Refused,
             Method::Rc4 => Deciphering::Deciphered(Cipher {
                 kind: CipherKind::Rc4,
+                applied: Applied::BeforeEveryFilter,
                 key: CipherKey::of(&object_key(&self.file_key, object_id, false)),
             }),
             Method::AesWithAnObjectKey => Deciphering::Deciphered(Cipher {
                 kind: CipherKind::AesCbc,
+                applied: Applied::BeforeEveryFilter,
                 key: CipherKey::of(&object_key(&self.file_key, object_id, true)),
             }),
             Method::AesWithTheFileKey => Deciphering::Deciphered(Cipher {
                 kind: CipherKind::AesCbc,
+                applied: Applied::BeforeEveryFilter,
                 key: CipherKey::of(&self.file_key),
             }),
         }
@@ -131,13 +142,24 @@ fn object_key(file_key: &[u8], object_id: u32, salted_for_aes: bool) -> Vec<u8> 
 }
 
 impl Cipher {
+    pub const fn applied_where_each_crypt_filter_stands(self) -> Self {
+        Self {
+            applied: Applied::WhereEachCryptFilterStands,
+            ..self
+        }
+    }
+
+    pub fn is_applied_where_each_crypt_filter_stands(&self) -> bool {
+        self.applied == Applied::WhereEachCryptFilterStands
+    }
+
     pub fn started(&self) -> Deciphered {
         match self.kind {
             CipherKind::Rc4 => {
                 Deciphered::Rc4(Rc4::new_from_slice(self.key.as_slice()).ok().map(Box::new))
             }
             CipherKind::AesCbc => Deciphered::Aes(Box::new(AesStream {
-                key: self.key.clone(),
+                key: self.key,
                 received: 0,
                 held_back: [0; HELD_BACK_BYTES],
                 held_back_length: 0,
@@ -322,7 +344,7 @@ impl<'a> DecipheredSource<'a> {
     pub fn new(upstream: Box<dyn Pull + 'a>, cipher: &Cipher, work: WorkMeter) -> Self {
         Self {
             upstream,
-            cipher: cipher.clone(),
+            cipher: *cipher,
             deciphered: None,
             finished: false,
             work,
@@ -365,6 +387,64 @@ impl Pull for DecipheredSource<'_> {
     }
 }
 
+pub struct CryptFilter {
+    cipher: Cipher,
+    deciphered: Option<Deciphered>,
+    finished: bool,
+    work: WorkMeter,
+}
+
+impl CryptFilter {
+    pub fn undoing(cipher: Cipher, work: &WorkMeter) -> Self {
+        Self {
+            cipher,
+            deciphered: None,
+            finished: false,
+            work: work.clone(),
+        }
+    }
+}
+
+impl Decoder for CryptFilter {
+    fn decode(
+        &mut self,
+        input: &[u8],
+        last: bool,
+        output: &mut Vec<u8>,
+    ) -> Result<usize, InputError> {
+        let mut deciphered = if let Some(deciphered) = self.deciphered.take() {
+            deciphered
+        } else {
+            self.work
+                .charge_setup_within_the_budget(SetupWork::Cipher(CipherWork::Keyed))?;
+            self.cipher.started()
+        };
+        let fresh = input.get(..MOST_OUTPUT_PER_STEP).unwrap_or(input);
+        let from = output.len();
+        if !fresh.is_empty() {
+            charged_for_deciphering(&self.work, fresh.len())?;
+            deciphered.give_back_what_was_held(output);
+            output.extend_from_slice(fresh);
+            deciphered.decipher_from(from, output);
+        }
+        self.finished = last && fresh.len() == input.len();
+        if self.finished {
+            deciphered.finish(output);
+        } else {
+            self.deciphered = Some(deciphered);
+        }
+        Ok(fresh.len())
+    }
+
+    fn finished(&self) -> Option<StageOutcome> {
+        self.finished.then_some(StageOutcome::Decoded)
+    }
+
+    fn ends(&self) -> EndOfTheData {
+        EndOfTheData::WhereTheInputEnds
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -380,6 +460,7 @@ mod tests {
     fn aes_cipher() -> Cipher {
         Cipher {
             kind: CipherKind::AesCbc,
+            applied: Applied::BeforeEveryFilter,
             key: CipherKey::of(&KEY),
         }
     }
@@ -477,12 +558,46 @@ mod tests {
         }
         let rc4 = Cipher {
             kind: CipherKind::Rc4,
+            applied: Applied::BeforeEveryFilter,
             key: CipherKey::of(&KEY[..5]),
         };
         let expected = whole(&rc4, &input);
         assert_eq!(whole(&rc4, &expected), input);
         for piece in [1, 3, 64] {
             assert_eq!(in_pieces(&rc4, &input, piece), expected);
+        }
+    }
+
+    #[test]
+    fn a_crypt_filter_gives_the_same_however_its_input_is_cut() {
+        let plain: Vec<u8> = (0..=255u8).cycle().take(9_008).chain([1u8]).collect();
+        for (cipher, input) in [
+            (
+                aes_cipher(),
+                enciphered(&[plain.as_slice(), &[15; 15]].concat()),
+            ),
+            (
+                Cipher {
+                    kind: CipherKind::Rc4,
+                    applied: Applied::BeforeEveryFilter,
+                    key: CipherKey::of(&KEY),
+                },
+                plain,
+            ),
+        ] {
+            let expected = whole(&cipher, &input);
+            for piece in [1, 7, 16, 33, 4_096, 20_000] {
+                let mut filter = CryptFilter::undoing(cipher, &WorkMeter::unlimited());
+                let mut output = Vec::new();
+                let mut waiting: &[u8] = &input;
+                while filter.finished().is_none() {
+                    let given = waiting.get(..piece).unwrap_or(waiting);
+                    let last = given.len() == waiting.len();
+                    let used = filter.decode(given, last, &mut output).unwrap();
+                    waiting = waiting.get(used..).unwrap_or_default();
+                }
+                assert_eq!(output, expected, "{piece} bytes at a time");
+            }
         }
     }
 

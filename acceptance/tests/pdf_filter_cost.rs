@@ -13,6 +13,14 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use serde_json::Value;
 
+#[allow(dead_code, clippy::arithmetic_side_effects)]
+#[path = "builders/encrypted_pdf.rs"]
+mod encrypted_pdf;
+
+use encrypted_pdf::{
+    Ending, Handler, HandlerWritten, Part, Stored, pdf_whose_security_handler_is_written,
+};
+
 const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n";
 const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
 const MOST_WORK_DONE_FOR_THE_WORK_CHARGED: u64 = 2;
@@ -344,6 +352,165 @@ fn bytes_one_pdf_filter_passes_to_the_next_never_cost_more_than_twice_what_they_
         ("/FlateDecode /FlateDecode", zeros),
     ];
     let documents = chains.map(|(filters, data)| (filters, pdf_attaching(filters, &data)));
+    let too_costly = too_costly_for_their_charge(&documents, &compiled.image, &directory);
+    assert_eq!(too_costly, Vec::<String>::new());
+}
+
+struct EncryptedAndRepeated<'r> {
+    handler: Handler,
+    settings: &'r str,
+    keys: &'r str,
+    streams: usize,
+}
+
+impl EncryptedAndRepeated<'_> {
+    fn document(&self) -> Vec<u8> {
+        let one = format!("<< {} /Length 1 >>\nstream\nx\nendstream", self.keys);
+        let mut parts = vec![Part::Plain(b"<< /Type /Catalog >>".as_slice())];
+        parts.resize(self.streams.saturating_add(1), Part::Plain(one.as_bytes()));
+        pdf_whose_security_handler_is_written(
+            self.handler,
+            HandlerWritten::Changed("/CF << ", self.settings),
+            b"",
+            &parts,
+            Stored::Enciphered,
+            Ending::StartOfTheCrossReferenceAndEndOfFile,
+        )
+    }
+}
+
+fn naming(names: &str) -> String {
+    format!("/Type /EmbeddedFile /Filter /Crypt /DecodeParms <<{names}>>")
+}
+
+fn listing(filters: &str) -> String {
+    format!("/CF << {filters} ")
+}
+
+fn settings_and_keys_that_grow(times: usize) -> Vec<(&'static str, String, String, usize)> {
+    const NAMES_OF_ONE_STREAM: usize = 32;
+    let alike = "/A<<>>".repeat(times) + "/Last<</CFM/V2>>";
+    let told_apart = (0..times).fold(String::new(), |listed, filter| {
+        listed + &format!("/N{filter}<</CFM/V2>>")
+    });
+    let beside_the_list = |settings: &str| format!("{settings} /CF << ");
+    vec![
+        (
+            "names beside a list",
+            listing(&alike),
+            naming(&"/Name/Last ".repeat(times)),
+            1,
+        ),
+        (
+            "names the list lacks",
+            listing(&told_apart),
+            naming(&"/Name/Gone ".repeat(times)),
+            1,
+        ),
+        (
+            "streams beside a list",
+            listing(&alike),
+            naming("/Name/Last "),
+            times,
+        ),
+        (
+            "streams naming what the list lacks",
+            listing(&told_apart),
+            naming("/Name/Gone "),
+            times,
+        ),
+        (
+            "names in streams beside a list",
+            listing(&alike),
+            naming(&"/Name/Last ".repeat(NAMES_OF_ONE_STREAM)),
+            times / NAMES_OF_ONE_STREAM,
+        ),
+        (
+            "streams beside a list of recipients",
+            beside_the_list(&format!("/Recipients [{}]", "1 ".repeat(times))),
+            naming("/Name/StdCF"),
+            times,
+        ),
+    ]
+}
+
+#[test]
+fn an_encryption_is_read_once_whatever_streams_and_names_ask_of_it() {
+    const FEWEST_TIMES: usize = 512;
+    const DOUBLINGS: usize = 3;
+    const MOST_UNITS_A_BYTE_ADDS: u64 = 100;
+    let directory = scratch_directory("pdf-encryption-cost").unwrap();
+    let compiled = image_matching_nothing(&directory);
+    let input = directory.join("scanned.pdf");
+    let mut too_costly = Vec::new();
+    for (revision, handler) in [(4, Handler::AesOfRevision4), (6, Handler::AesOfRevision6)] {
+        let mut smaller: Vec<(u64, u64)> = Vec::new();
+        for doubling in 0..=DOUBLINGS {
+            let mut measured = Vec::new();
+            for (name, settings, keys, streams) in
+                settings_and_keys_that_grow(FEWEST_TIMES << doubling)
+            {
+                let document = EncryptedAndRepeated {
+                    handler,
+                    settings: &settings,
+                    keys: &keys,
+                    streams,
+                }
+                .document();
+                write_file(&input, &document).unwrap();
+                let bytes = u64::try_from(document.len()).unwrap();
+                let units = work_units_to_scan(&compiled.image, &input);
+                if let Some((fewer_bytes, fewer_units)) = smaller.get(measured.len()) {
+                    let line = format!(
+                        "revision {revision}, {name}: {} units for {} bytes more",
+                        units.saturating_sub(*fewer_units),
+                        bytes.saturating_sub(*fewer_bytes)
+                    );
+                    println!("{line}");
+                    if units.saturating_sub(*fewer_units)
+                        > bytes
+                            .saturating_sub(*fewer_bytes)
+                            .saturating_mul(MOST_UNITS_A_BYTE_ADDS)
+                    {
+                        too_costly.push(line);
+                    }
+                }
+                measured.push((bytes, units));
+            }
+            smaller = measured;
+        }
+    }
+    assert_eq!(too_costly, Vec::<String>::new());
+}
+
+#[test]
+fn no_crypt_filter_costs_more_than_twice_what_it_is_charged() {
+    const TIMES: usize = 8_192;
+    const FILTERS_OF_A_STREAM: usize = 63;
+    let directory = scratch_directory("pdf-crypt-filter-cost").unwrap();
+    let compiled = image_matching_nothing(&directory);
+    let mut documents: Vec<(&str, Vec<u8>)> = settings_and_keys_that_grow(TIMES)
+        .iter()
+        .map(|(name, settings, keys, streams)| {
+            let grown = EncryptedAndRepeated {
+                handler: Handler::AesOfRevision4,
+                settings,
+                keys,
+                streams: *streams,
+            };
+            (*name, grown.document())
+        })
+        .collect();
+    let many_filters = EncryptedAndRepeated {
+        handler: Handler::AesOfRevision4,
+        settings: &listing(""),
+        keys: &format!(
+            "/Type /EmbeddedFile /Filter [{}] /DecodeParms <</Name/StdCF>>",
+            "/Crypt".repeat(FILTERS_OF_A_STREAM)
+        ),
+        streams: TIMES / FILTERS_OF_A_STREAM,
+    };
+    documents.push(("streams of many crypt filters", many_filters.document()));
     let too_costly = too_costly_for_their_charge(&documents, &compiled.image, &directory);
     assert_eq!(too_costly, Vec::<String>::new());
 }

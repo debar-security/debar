@@ -1,9 +1,11 @@
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use crate::charged_list::ChargedList;
 use crate::context::LzwStreams;
 use crate::held_bytes::BoundedMemory;
 use crate::module::ModuleError;
+use crate::pdf::crypt_filters_of_the_format::CryptFiltersOfTheFormat;
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::object_members::{
     DocumentSearched, NumbersMet, ObjectMembers, Surroundings, id_of,
@@ -130,6 +132,13 @@ impl<'o> ObjectsByTheFormat<'o> {
             attached: NumbersMet::within(memory),
             one_is_left_unless_attached: false,
             attached_objects: ChargedList::within(memory),
+        }
+    }
+
+    pub fn telling_crypt_filters(self, listed: Rc<CryptFiltersOfTheFormat>) -> Self {
+        Self {
+            reader: self.reader.telling_crypt_filters(listed),
+            ..self
         }
     }
 

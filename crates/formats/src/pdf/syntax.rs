@@ -12,7 +12,9 @@ pub use cross_reference_sections::{
     NumberedBefore, ObjectName, Placed, Trailer, count_alone_at, may_name_a_root_or_an_encryption,
     numbered_before, object_beginning_at, rows_of_the_table_at, trailer_at,
 };
-pub use dictionary_entries::{Entry, Given, entries_read_alike};
+pub use dictionary_entries::{
+    Entry, Given, dictionary_walked_in, each_entry_read_alike, entries_read_alike,
+};
 pub use lexer::{Token, Word};
 pub use listed_objects::{
     ListedAt, RowsOfAStream, each_row_of_a_table, rows_laid_out_by, value_of_the_object_at,

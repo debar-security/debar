@@ -84,6 +84,29 @@ impl StatedEncryption {
         }
     }
 
+    pub fn encryption_read<T: Searchable + ?Sized>(
+        &self,
+        document: &T,
+        table: &ObjectTable,
+    ) -> Option<EncryptionRead> {
+        self.document_id.as_ref()?;
+        let handler = table.get(table.find_from(0, self.handler_id?)?)?;
+        let dictionary = Dictionary::of(handler);
+        let revision = dictionary.settings(document)?.revision;
+        Some(EncryptionRead {
+            start: dictionary.start,
+            end: dictionary.end,
+            lists_crypt_filters: matches!(
+                revision,
+                Revision::Four { .. } | Revision::Five | Revision::Six
+            ),
+            makes_a_key_before_it_is_known_to_fit: matches!(
+                revision,
+                Revision::Two | Revision::Three { .. } | Revision::Four { .. }
+            ),
+        })
+    }
+
     pub fn decryption<T: Searchable + ?Sized>(
         &self,
         document: &T,
@@ -128,6 +151,14 @@ impl StatedEncryption {
             is_confirmed,
         }))
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct EncryptionRead {
+    pub start: u64,
+    pub end: u64,
+    pub lists_crypt_filters: bool,
+    pub makes_a_key_before_it_is_known_to_fit: bool,
 }
 
 pub struct OpenedEncryption {
@@ -389,11 +420,11 @@ impl Dictionary {
     }
 }
 
-fn starts_with<T: Searchable + ?Sized>(document: &T, name: Stretch, wanted: &[u8]) -> bool {
+pub fn starts_with<T: Searchable + ?Sized>(document: &T, name: Stretch, wanted: &[u8]) -> bool {
     name.length >= Searchable::length(wanted) && holds_at(document, name.at, wanted)
 }
 
-fn name_value<T: Searchable + ?Sized>(
+pub fn name_value<T: Searchable + ?Sized>(
     document: &T,
     from: u64,
     end: u64,

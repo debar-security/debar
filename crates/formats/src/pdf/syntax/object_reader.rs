@@ -1,10 +1,14 @@
+use std::rc::Rc;
+
 use crate::context::LzwStreams;
+use crate::pdf::crypt_filters_of_the_format::CryptFiltersOfTheFormat;
 use crate::pdf::objects::Filter;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::choices::told_apart;
 use crate::pdf::syntax::lexer::{EndsInsideAToken, Lexer, Token, is_delimiter};
 use crate::pdf::syntax::stream_dictionary::{
-    Counts, Entries, StreamDictionary, Unsettled, entries_after_the_opening, skip_to_the_close,
+    Counts, Entries, NamesOfCryptFilters, StreamDictionary, Unsettled, entries_after_the_opening,
+    skip_to_the_close,
 };
 use crate::pdf::tokens::{
     END_OF_A_STREAM, FEWEST_LETTERS_OF_A_KEYWORD_CUT_SHORT, is_structure_space,
@@ -100,6 +104,7 @@ impl NearestKeyword {
 #[derive(Debug)]
 pub struct ObjectReader {
     lzw_streams: LzwStreams,
+    crypt_filters_told: Option<Rc<CryptFiltersOfTheFormat>>,
     one_is_left_encoded: bool,
     end_of_a_stream: NearestKeyword,
     end_of_an_object: NearestKeyword,
@@ -109,9 +114,17 @@ impl ObjectReader {
     pub fn of(lzw_streams: LzwStreams) -> Self {
         Self {
             lzw_streams,
+            crypt_filters_told: None,
             one_is_left_encoded: false,
             end_of_a_stream: NearestKeyword::default(),
             end_of_an_object: NearestKeyword::default(),
+        }
+    }
+
+    pub fn telling_crypt_filters(self, listed: Rc<CryptFiltersOfTheFormat>) -> Self {
+        Self {
+            crypt_filters_told: Some(listed),
+            ..self
         }
     }
 
@@ -166,7 +179,12 @@ impl ObjectReader {
             }
             _ => return Ok(WhatFollows::NoStream),
         }
-        let entries = entries_after_the_opening(lexer)?;
+        let names = if self.crypt_filters_told.is_some() {
+            NamesOfCryptFilters::Told
+        } else {
+            NamesOfCryptFilters::PassedOver
+        };
+        let entries = entries_after_the_opening(lexer, names)?;
         lexer.skip_white_space_and_comments();
         if !lexer.takes(STREAM) {
             return Ok(WhatFollows::NoStream);
@@ -184,7 +202,8 @@ impl ObjectReader {
         entries: &Entries,
         neighbours: &Neighbours<'_>,
     ) -> Vec<StreamRead> {
-        let mut dictionaries = entries.read_by_each_claimant(neighbours.numbered);
+        let mut dictionaries =
+            entries.read_by_each_claimant(neighbours.numbered, self.crypt_filters_told.as_deref());
         if self.lzw_streams == LzwStreams::LeftEncoded {
             self.leave_lzw_encoded_in(&mut dictionaries);
         }

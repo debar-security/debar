@@ -14,6 +14,7 @@ use debar_matching::{ByteWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::decoder_history::{DecoderMemory, HistoryCharged};
+use crate::pdf::ciphers::{Cipher, CryptFilter};
 use crate::pdf::filters::flate::KeptInflater;
 use crate::pdf::filters::pending_input::PendingInput;
 pub use crate::pdf::filters::predictor::Prediction;
@@ -38,6 +39,7 @@ pub enum Decoding {
     AsTheReferenceDoes(Filter),
     AsTheFormatDefines(Filter),
     Prediction(Prediction),
+    Deciphering(Cipher),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -611,6 +613,7 @@ fn decoder(
         Decoding::Prediction(prediction) => {
             return Box::new(predictor::Predictor::undoing(prediction, work));
         }
+        Decoding::Deciphering(cipher) => return Box::new(CryptFilter::undoing(cipher, work)),
         Decoding::AsTheReferenceDoes(filter) | Decoding::AsTheFormatDefines(filter) => filter,
     };
     match filter {

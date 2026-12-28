@@ -6,7 +6,7 @@ use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::module::{ModuleError, PartBytes};
 use crate::object::Object;
-use crate::pdf::ciphers::{Deciphering, Decryption};
+use crate::pdf::ciphers::{Cipher, Deciphering, Decryption};
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::filter_chain::{
     ChainVerdict, Content, Keeping, Measured, StreamWindow, deciphered_length, measure,
@@ -89,6 +89,13 @@ impl ExtractedAs {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CryptFiltersOfAStream {
+    NotUndone,
+    PassedOver,
+    Undone(Cipher),
+}
+
 pub struct Extraction<'d, 'o> {
     pub document: &'d DocumentBytes<'o>,
     pub header: u64,
@@ -96,6 +103,7 @@ pub struct Extraction<'d, 'o> {
     pub streams: &'d mut ObjectStreams<'o>,
     pub signs: &'d mut DocumentSigns,
     pub decryption: Option<&'d Decryption>,
+    pub crypt_filters: CryptFiltersOfAStream,
     pub still_encrypted: bool,
     pub read_by_the_reference: &'d mut Option<ReadByTheReference>,
     pub by_the_format: &'d mut ReadingByTheFormat<'o>,
@@ -108,9 +116,12 @@ impl<'o> Extraction<'_, 'o> {
         wanted: Wanted,
         context: &mut ModuleContext,
     ) -> Result<Extracted<'o>, ModuleError> {
-        let Some(object) = self.table.get(index).cloned() else {
+        let Some(mut object) = self.table.get(index).cloned() else {
             return Ok(Extracted::Nothing);
         };
+        if self.crypt_filters == CryptFiltersOfAStream::PassedOver {
+            object.filters = object.filters.without_crypt_filters();
+        }
         match ExtractedAs::with_marks(object.marks, &object) {
             ExtractedAs::Nothing => Ok(Extracted::Nothing),
             ExtractedAs::AStream(stream) => self.stream(index, &object, stream, wanted, context),
@@ -365,14 +376,24 @@ impl<'o> Extraction<'_, 'o> {
         context: &ModuleContext,
     ) -> Result<(StreamWindow<'o>, Measured), ModuleError> {
         let filters = object.filters.in_order();
-        let window =
-            match stream_deciphering(self.decryption, self.document, object, dictionary_length) {
-                Deciphering::Copied => window,
-                Deciphering::Deciphered(cipher) => window.deciphered_with(cipher),
-                Deciphering::Refused => return Ok((window, refused_deciphering())),
-            };
+        let window = match self.deciphering_of(object, dictionary_length) {
+            Deciphering::Copied => window,
+            Deciphering::Deciphered(cipher) => window.deciphered_with(cipher),
+            Deciphering::Refused => return Ok((window, refused_deciphering())),
+        };
         let measured = measure(&window, &filters, keeping, context)?;
         Ok((window, measured))
+    }
+
+    fn deciphering_of(&self, object: &PdfObject, dictionary_length: u64) -> Deciphering {
+        match self.crypt_filters {
+            CryptFiltersOfAStream::NotUndone | CryptFiltersOfAStream::PassedOver => {
+                stream_deciphering(self.decryption, self.document, object, dictionary_length)
+            }
+            CryptFiltersOfAStream::Undone(cipher) => {
+                Deciphering::Deciphered(cipher.applied_where_each_crypt_filter_stands())
+            }
+        }
     }
 
     fn script_strings(&self, object: &PdfObject) -> ScriptStrings {

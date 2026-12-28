@@ -35,6 +35,13 @@ impl StatedLength {
         matches!(self.value, LengthValue::HeldByTheObject(_))
     }
 
+    pub fn holder(self, table: &ObjectTable, index: usize) -> Option<&PdfObject> {
+        match self.value {
+            LengthValue::Itself(_) => None,
+            LengthValue::HeldByTheObject(id) => table.get(table.find_from(index, id)?),
+        }
+    }
+
     pub fn among(self, first_objects: usize, table: &ObjectTable, index: usize) -> u64 {
         let length = match self.value {
             LengthValue::Itself(length) => Some(length),

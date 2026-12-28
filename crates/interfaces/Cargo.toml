@@ -18,10 +18,14 @@ sha2.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+aes.workspace = true
+cbc.workspace = true
 debar-formats.workspace = true
 flate2.workspace = true
 lzma-rust2 = { workspace = true, features = ["encoder"] }
+md-5.workspace = true
 ppmd-rust.workspace = true
+rc4.workspace = true
 regex-syntax.workspace = true
 
 [lints]

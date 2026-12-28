@@ -1,5 +1,8 @@
 use crate::pdf::searchable::Searchable;
-use crate::pdf::syntax::lexer::{Lexer, Token, Word};
+use crate::pdf::syntax::lexer::{EndsInsideAToken, Lexer, Token, Word};
+use crate::pdf::syntax::stream_dictionary::{
+    is_the_rest_of_a_reference, skip_the_rest_of, skip_to_the_close,
+};
 use crate::pdf::tokens::is_digit;
 
 const DEEPEST_VALUE: usize = 3;
@@ -24,6 +27,20 @@ pub fn entries_read_alike<T: Searchable + ?Sized, const KEYS: usize>(
     at: u64,
     keys: [&[u8]; KEYS],
 ) -> Option<[Option<Entry>; KEYS]> {
+    let mut entries = [None; KEYS];
+    each_entry_read_alike(text, at, &mut |key, entry| {
+        let sought = keys.iter().zip(&mut entries).find(|(name, _)| key.is(name));
+        let is_given_twice = sought.is_some_and(|(_, place)| place.replace(entry).is_some());
+        (!is_given_twice).then_some(())
+    })?;
+    Some(entries)
+}
+
+pub fn each_entry_read_alike<T: Searchable + ?Sized>(
+    text: &T,
+    at: u64,
+    each: &mut dyn FnMut(&Word, Entry) -> Option<()>,
+) -> Option<()> {
     let mut tokens = TokensReadAlike {
         text,
         lexer: Lexer::within(text, at, text.length()),
@@ -32,21 +49,55 @@ pub fn entries_read_alike<T: Searchable + ?Sized, const KEYS: usize>(
     if tokens.next()? != Token::DictionaryOpen {
         return None;
     }
-    let mut entries = [None; KEYS];
     loop {
         match tokens.next()? {
-            Token::DictionaryClose => return Some(entries),
+            Token::DictionaryClose => return Some(()),
             Token::Name(key) => {
                 let entry = tokens.value()?;
-                let sought = keys.iter().zip(&mut entries).find(|(name, _)| key.is(name));
-                if let Some((_, place)) = sought
-                    && place.replace(entry).is_some()
-                {
-                    return None;
-                }
+                each(&key, entry)?;
             }
             _ => return None,
         }
+    }
+}
+
+pub fn dictionary_walked_in<T: Searchable + ?Sized>(
+    text: &T,
+    at: u64,
+    end: u64,
+    each: &mut dyn FnMut(&Word, Entry),
+) -> bool {
+    let mut lexer = Lexer::within(text, at, end);
+    lexer.next() == Ok(Some(Token::DictionaryOpen)) && walked_to_its_close(&mut lexer, each).is_ok()
+}
+
+fn walked_to_its_close<T: Searchable + ?Sized>(
+    lexer: &mut Lexer<'_, T>,
+    each: &mut dyn FnMut(&Word, Entry),
+) -> Result<(), EndsInsideAToken> {
+    loop {
+        let key = match lexer.next()?.ok_or(EndsInsideAToken)? {
+            Token::DictionaryClose => return Ok(()),
+            Token::Name(key) => key,
+            Token::DictionaryOpen | Token::ArrayOpen => {
+                skip_to_the_close(lexer)?;
+                continue;
+            }
+            Token::ArrayClose | Token::Count(_) | Token::Keyword(_) | Token::Text => continue,
+        };
+        lexer.skip_white_space_and_comments();
+        let at = lexer.at();
+        let token = lexer.next()?.ok_or(EndsInsideAToken)?;
+        let given = match token {
+            Token::DictionaryClose => return Ok(()),
+            Token::Count(_) if is_the_rest_of_a_reference(lexer)? => Given::ByReference,
+            token => {
+                skip_the_rest_of(Some(token), lexer)?;
+                Given::InPlace(token)
+            }
+        };
+        let end = lexer.at();
+        each(&key, Entry { given, at, end });
     }
 }
 

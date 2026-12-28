@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use debar_image::{EngineFeature, FoundBy, ObjectKind, ProgramKind};
-use debar_matching::{EmbeddedCertificate, ExecutableSection};
+use debar_matching::{EmbeddedCertificate, ExecutableSection, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::AfterTheWindow;
@@ -140,6 +140,15 @@ pub trait PartSource<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError>;
+
+    fn copy_to_read_again(
+        &mut self,
+        most_bytes: u64,
+        work: WorkMeter,
+    ) -> Result<Option<Vec<u8>>, InputError> {
+        let _ = (most_bytes, work);
+        Ok(None)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,6 +277,7 @@ pub enum ModuleOutput<'o> {
     },
     TextReadAsAPage(Vec<u8>),
     Links(LinksInAText),
+    ReadAgainAfterAllElse(&'static dyn FormatModule),
 }
 
 impl ModuleOutput<'_> {

@@ -42,3 +42,28 @@ observed = "knowledge/format-modules-documents.md"
 path = "crates/formats/src/pdf/syntax/dictionary_entries.rs"
 name = "DEEPEST_VALUE"
 format = "a PDF's encryption dictionary holds a dictionary of crypt filters, each a dictionary whose recipients are an array: three values deep"
+
+[[bound]]
+path = "crates/formats/src/pdf/crypt_filters_of_the_format.rs"
+name = "MOST_CRYPT_FILTERS_HELD"
+security = "a file chooses how many crypt filters it lists, and each stream's is sought among them, so a setting would let a file set the memory they hold and the work of every stream; of a longer list none is held, and a stream that names one is named as not wholly scanned"
+
+[[bound]]
+path = "crates/formats/src/pdf/crypt_filters.rs"
+name = "MOST_NAMES_HELD"
+security = "a file chooses how many names its list of crypt filters holds, and each stream may name any of them any number of times, so a setting would let a file set the memory they hold and the work of every name; a filter first listed after these is refused, and a stream that names one is named as not wholly scanned"
+
+[[bound]]
+path = "crates/formats/src/pdf/crypt_filters.rs"
+name = "MOST_BYTES_HELD_OF_A_NAME"
+security = "a file chooses how long the names of its crypt filters are, so a setting would let a file set the memory they hold; the format allows a name 127 bytes, a longer one that starts as a listed one does is refused, and a stream that names it is named as not wholly scanned"
+
+[[bound]]
+path = "crates/formats/src/pdf/crypt_filters.rs"
+name = "MOST_BYTES_UP_TO_A_METHOD"
+security = "a file chooses how far the method of a crypt filter stands behind its key, and one stretch may be passed for each of many keys, so a setting would let a file set that work; a method further away is refused, and a stream that names its filter is named as not wholly scanned"
+
+[[bound]]
+path = "crates/formats/src/pdf/copy_to_decipher.rs"
+name = "MOST_STREAMS_NAMED"
+security = "a file chooses how many streams with a crypt filter it holds, and the place of each is remembered while the others are read, so a setting would let a file set the memory they hold; a PDF inside another file with more of them is not read again, and is named as not wholly scanned as it is without that reading"

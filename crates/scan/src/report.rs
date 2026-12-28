@@ -152,6 +152,17 @@ impl ScanFailure {
         }
     }
 
+    pub(crate) const fn ends_only_a_reading_after_all_else(&self) -> bool {
+        self.ends_only_the_object_it_came_from()
+            || self.is_work_spent()
+            || matches!(
+                self,
+                Self::Store(_)
+                    | Self::Input(InputError::SpillUnreadable(_))
+                    | Self::Patterns(PatternScanError::Input(InputError::SpillUnreadable(_)))
+            )
+    }
+
     pub(crate) const fn is_work_spent(&self) -> bool {
         matches!(
             self,

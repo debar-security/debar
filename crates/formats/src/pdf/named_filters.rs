@@ -85,6 +85,15 @@ impl NamedFilters {
         }
         *self = left_encoded;
     }
+
+    #[must_use]
+    pub fn without_crypt_filters(&self) -> Self {
+        let mut others = Self::default();
+        for filter in self.each().filter(|filter| *filter != Filter::Crypt) {
+            others.add_unless_full(filter);
+        }
+        others
+    }
 }
 
 #[cfg(test)]
@@ -111,5 +120,8 @@ mod tests {
         filters.leave_lzw_encoded();
         assert!(!filters.contains(Filter::Lzw));
         assert_eq!(filters.len(), MOST_FILTERS);
+        let without_crypt_filters = filters.without_crypt_filters();
+        assert!(!without_crypt_filters.contains(Filter::Crypt));
+        assert!(without_crypt_filters.contains(Filter::Jpx));
     }
 }

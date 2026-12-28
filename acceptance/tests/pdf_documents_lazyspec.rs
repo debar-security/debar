@@ -22,8 +22,8 @@ use sha2::{Digest as _, Sha256};
 mod encrypted_pdf;
 
 use encrypted_pdf::{
-    Ending, Handler, HandlerWritten, LastTrailer, Part, Stored, encrypted_pdf,
-    pdf_whose_security_handler_is_written, pdf_with_a_security_handler,
+    Ending, Handler, HandlerWritten, LastTrailer, Part, Stored, enciphered_for_a_crypt_filter,
+    encrypted_pdf, pdf_whose_security_handler_is_written, pdf_with_a_security_handler,
 };
 
 #[path = "builders/pdf_of_many_objects.rs"]
@@ -614,6 +614,348 @@ fn an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted() {
     without_a_trailer_read_nothing_is_deciphered(REQUIREMENT, &directory, &compiled.image, &flated);
     saved_for_the_web_it_is_deciphered(REQUIREMENT, &directory, &compiled.image, &flated);
     an_encryption_programs_may_read_otherwise_is_told(REQUIREMENT, &directory, &compiled.image);
+}
+
+const CRYPT_FILTERS_OF_EACH_KIND: HandlerWritten<'_> = HandlerWritten::Changed(
+    "/CF << ",
+    "/CF << /Fast << /CFM /V2 /Length 16 >> /None << /CFM /None >> /Later << /CFM /AESV9 >> ",
+);
+
+fn with_crypt_filters_of_each_kind(stream: &[u8]) -> Vec<u8> {
+    pdf_whose_security_handler_is_written(
+        Handler::AesOfRevision4,
+        CRYPT_FILTERS_OF_EACH_KIND,
+        b"",
+        &[
+            Part::Plain(b"<< /Type /Catalog >>"),
+            Part::Plain(stream),
+            Part::Plain(b"<< /Name /Fast >>"),
+        ],
+        Stored::Enciphered,
+        Ending::StartOfTheCrossReferenceAndEndOfFile,
+    )
+}
+
+fn enciphered_by(method: Handler, plain: &[u8]) -> Vec<u8> {
+    enciphered_for_a_crypt_filter(Handler::AesOfRevision4, method, 2, plain)
+}
+
+fn names_no_crypt_filter(keys: &str) -> bool {
+    !keys.contains("DecodeParms") || keys.contains("/DecodeParms <</Name/Identity>>")
+}
+
+struct StreamsWithCryptFilters {
+    as_the_reference_reads_them: Vec<(&'static str, Vec<u8>)>,
+    as_the_format_defines_them: Vec<(&'static str, Vec<u8>)>,
+}
+
+fn streams_with_crypt_filters(file: &[u8]) -> StreamsWithCryptFilters {
+    let aes = |plain: &[u8]| enciphered_by(Handler::AesOfRevision4, plain);
+    let rc4 = |plain: &[u8]| enciphered_by(Handler::Rc4OfRevision3, plain);
+    let flated = zlib(file);
+    let as_the_reference_reads_them = vec![
+        (
+            "/Type /EmbeddedFile /Filter /Crypt /DecodeParms <</Name/StdCF>>",
+            aes(file),
+        ),
+        (
+            "/Type /EmbeddedFile /Filter /Crypt /DecodeParms <</Name/Fast>>",
+            rc4(file),
+        ),
+        (
+            "/DecodeParms [<</Name/Fast>>] /Type /EmbeddedFile /Filter [/Crypt]",
+            rc4(file),
+        ),
+        (
+            "/Filter [/FlateDecode /Crypt] /DecodeParms [null <</Name/Fast>>]",
+            zlib(&rc4(file)),
+        ),
+        (
+            "/Filter [/FlateDecode /Crypt] /DecodeParms <</Name/Identity>>",
+            flated.clone(),
+        ),
+        ("/Filter [/FlateDecode /Crypt]", flated.clone()),
+    ];
+    let as_the_format_defines_them = vec![
+        (
+            "/Filter [/Crypt /FlateDecode] /DecodeParms <</Name/StdCF>>",
+            aes(&flated),
+        ),
+        (
+            "/Filter [/Crypt /FlateDecode] /DecodeParms <</Name/Fast>>",
+            rc4(&flated),
+        ),
+        ("/Filter [/Crypt /FlateDecode]", flated.clone()),
+        (
+            "/Filter [/Crypt /FlateDecode] /DecodeParms [<< /N#61me /F#61st >> null]",
+            rc4(&flated),
+        ),
+        (
+            "/Filter [/Crypt /FlateDecode] /DecodeParms [3 0 R null]",
+            rc4(&flated),
+        ),
+        (
+            "/Filter [/FlateDecode /Crypt] /DecodeParms [null << /Name /Fast >>]",
+            zlib(&rc4(file)),
+        ),
+        (
+            "/Filter [/Crypt /Crypt /FlateDecode] /DecodeParms [<< /Name /StdCF >> << /Name /Fast >> null]",
+            aes(&rc4(&flated)),
+        ),
+        (
+            "/Filter [/Crypt /Crypt /FlateDecode] /DecodeParms [<< /Name /StdCF >> << /Name /StdCF >> null]",
+            aes(&aes(&flated)),
+        ),
+        (
+            "/Filter [/Crypt /Crypt /FlateDecode] /DecodeParms [<< /Name /Identity >> << /Name /StdCF >> null]",
+            aes(&flated),
+        ),
+        (
+            "/Filter [/FlateDecode /Crypt] /DecodeParms [null << /Name /Fast >>]",
+            flated.clone(),
+        ),
+        (
+            "/Filter [/FlateDecode /Crypt] /DecodeParms [null << /Name /StdCF >>]",
+            zlib(&aes(file)),
+        ),
+        ("/Filter /Crypt /DecodeParms << /Name /Fast >>", rc4(file)),
+    ];
+    StreamsWithCryptFilters {
+        as_the_reference_reads_them,
+        as_the_format_defines_them,
+    }
+}
+
+fn limits_named(image: &Path, input: &Path, document: &[u8]) -> Vec<Value> {
+    write_file(input, document).unwrap();
+    let scanned = native_scan(image, &[], input).unwrap();
+    let findings = scanned["findings"].as_array().unwrap();
+    findings
+        .iter()
+        .map(|finding| finding["limit"].clone())
+        .collect()
+}
+
+#[test]
+fn a_pdf_stream_is_also_deciphered_by_the_crypt_filters_it_names_after_all_else_is_scanned() {
+    const REQUIREMENT: &str =
+        "A PDF Stream Is Also Deciphered By The Crypt Filters It Names, After All Else Is Scanned";
+    let (directory, compiled) = databases("pdf-crypt-filters");
+    let image = compiled.image.as_path();
+    a_crypt_filter_deciphers_its_own_streams(REQUIREMENT, &directory, image);
+    the_objects_of_a_stream_with_a_crypt_filter_are_found(REQUIREMENT, &directory, image);
+    what_a_crypt_filter_leaves_unread_is_told(REQUIREMENT, &directory, image);
+    what_programs_hand_out_before_the_later_filters_is_scanned(REQUIREMENT, &directory, image);
+    a_file_attached_behind_many_names_of_crypt_filters_is_scanned(REQUIREMENT, &directory, image);
+    a_crypt_filter_in_no_encryption_changes_nothing(REQUIREMENT, &directory, image);
+}
+
+fn a_crypt_filter_in_no_encryption_changes_nothing(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let file = text_holding(STREAM_BODY, "a crypt filter named in no encryption");
+    let named = attachment(
+        "/Filter [/Crypt /FlateDecode] /DecodeParms [<< /Name /StdCF >> null]",
+        "",
+        ON_ITS_OWN_LINE,
+        &zlib(&file),
+    );
+    let document = pdf(&[b"<< /Type /Catalog >>", &named]);
+    assert_eq!(
+        copies_reported(directory, image, &document, &[UNPROVED], &file),
+        1,
+        "{requirement}"
+    );
+}
+
+fn a_crypt_filter_deciphers_its_own_streams(requirement: &str, directory: &Path, image: &Path) {
+    let file = text_holding(STREAM_BODY, "a stream with a cipher of its own");
+    let input = directory.join("crypt-filter.pdf");
+    let written = |keys: &str, data: &[u8]| {
+        with_crypt_filters_of_each_kind(&attachment(keys, "", ON_ITS_OWN_LINE, data))
+    };
+    let streams = streams_with_crypt_filters(&file);
+    for (keys, data) in streams
+        .as_the_reference_reads_them
+        .iter()
+        .chain(&streams.as_the_format_defines_them)
+    {
+        let copies = copies_reported(directory, image, &written(keys, data), &[UNPROVED], &file);
+        assert!(
+            matches!(copies, 1 | 2),
+            "{requirement}: {keys}: {copies} copies"
+        );
+    }
+
+    let quiet = streams_with_crypt_filters(&text_holding(b"nothing to find", "a quiet stream"));
+    for (keys, data) in quiet
+        .as_the_reference_reads_them
+        .iter()
+        .chain(&quiet.as_the_format_defines_them)
+    {
+        let told = limits_named(image, &input, &written(keys, data));
+        assert_eq!(
+            told.contains(&"not-built".into()),
+            !names_no_crypt_filter(keys),
+            "{requirement}: {keys}: {told:?}"
+        );
+    }
+}
+
+fn the_objects_of_a_stream_with_a_crypt_filter_are_found(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let launch = b"<< /S /JavaScript /JS (var body = 'PDFSCRIPTBODY';) >>";
+    let members = [b"8 0 ".as_slice(), launch].concat();
+    let keys =
+        "/Type/ObjStm /N 1 /First 4 /Filter [/FlateDecode /Crypt] /DecodeParms <</Name/Fast>>";
+    let data = zlib(&enciphered_by(Handler::Rc4OfRevision3, &members));
+    let found = objects(
+        directory,
+        image,
+        &with_crypt_filters_of_each_kind(&attachment(keys, "", ON_ITS_OWN_LINE, &data)),
+        &[UNPROVED],
+    );
+    assert!(
+        all_detections(&found).contains(&"Test.Script.UNOFFICIAL".to_owned()),
+        "{requirement}: an object stream: {found:?}"
+    );
+}
+
+fn what_a_crypt_filter_leaves_unread_is_told(requirement: &str, directory: &Path, image: &Path) {
+    let input = directory.join("crypt-filter-unread.pdf");
+    let quiet = zlib(&text_holding(b"nothing to find", "a quiet stream"));
+    let told_for = |document: &[u8]| limits_named(image, &input, document);
+    let written = |keys: &str, data: &[u8]| {
+        with_crypt_filters_of_each_kind(&attachment(keys, "", ON_ITS_OWN_LINE, data))
+    };
+    let naming =
+        |names: &str| format!("/Filter [/Crypt /FlateDecode] /DecodeParms [<< {names} >> null]");
+    let enciphered_as_the_document_is = enciphered_by(Handler::AesOfRevision4, &quiet);
+    for (names, data) in [
+        ("/Name /Unlisted", quiet.as_slice()),
+        ("/Name /None", &quiet),
+        ("/Name /Later", &quiet),
+        ("/Name /Fast", &enciphered_as_the_document_is),
+        ("/Name /StdCF", &enciphered_as_the_document_is),
+        ("/Name /StdCF /Name /Identity", &quiet),
+        ("/Name /StdCF", b""),
+    ] {
+        let told = told_for(&written(&naming(names), data));
+        assert!(
+            told.contains(&"not-built".into()),
+            "{requirement}: {names}: {told:?}"
+        );
+    }
+    a_list_too_long_to_hold_is_told(requirement, directory, image);
+}
+
+fn what_programs_hand_out_before_the_later_filters_is_scanned(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let file = format!("{}>", lowercase_hex(b"text that is hexadecimal data too")).into_bytes();
+    let document = with_crypt_filters_of_each_kind(&attachment(
+        "/Type /EmbeddedFile /Filter [/Crypt /ASCIIHexDecode] /DecodeParms [<< /Name /StdCF >> null]",
+        "",
+        ON_ITS_OWN_LINE,
+        &enciphered_by(Handler::AesOfRevision4, &file),
+    ));
+    assert_eq!(
+        copies_reported(directory, image, &document, &[UNPROVED], &file),
+        1,
+        "{requirement}: deciphered and left encoded"
+    );
+}
+
+fn a_list_too_long_to_hold_is_told(requirement: &str, directory: &Path, image: &Path) {
+    let input = directory.join("long-list-of-crypt-filters.pdf");
+    let file = text_holding(
+        b"nothing to find",
+        "a stream whose filter is in a long list",
+    );
+    let listing = |others: usize, keys: &str, data: &[u8]| {
+        let others = (0..others).fold(String::new(), |listed, other| {
+            listed + &format!("/Named{other} << /CFM /V2 >> ")
+        });
+        pdf_whose_security_handler_is_written(
+            Handler::AesOfRevision4,
+            HandlerWritten::Changed("/CF << ", &format!("/CF << {others}/Last << /CFM /V2 >> ")),
+            b"",
+            &[
+                Part::Plain(b"<< /Type /Catalog >>"),
+                Part::Plain(&attachment(keys, "", ON_ITS_OWN_LINE, data)),
+            ],
+            Stored::Enciphered,
+            Ending::StartOfTheCrossReferenceAndEndOfFile,
+        )
+    };
+    let as_the_format_defines_it =
+        "/Filter [/Crypt /FlateDecode] /DecodeParms [<< /Name /La#73t >> null]";
+    let as_the_reference_reads_it =
+        "/Type /EmbeddedFile /Filter /Crypt /DecodeParms <</Name/Last>>";
+    let flated = enciphered_by(Handler::Rc4OfRevision3, &zlib(&file));
+    let alone = enciphered_by(Handler::Rc4OfRevision3, &file);
+    for (others, keys, data, is_deciphered) in [
+        (30, as_the_format_defines_it, &flated, true),
+        (31, as_the_format_defines_it, &flated, false),
+        (64, as_the_reference_reads_it, &alone, true),
+        (256, as_the_reference_reads_it, &alone, false),
+    ] {
+        let document = listing(others, keys, data);
+        assert_eq!(
+            copies_reported(directory, image, &document, &[UNPROVED], &file),
+            usize::from(is_deciphered),
+            "{requirement}: behind {others} others: {keys}"
+        );
+        let told = limits_named(image, &input, &document);
+        assert!(
+            told.contains(&"not-built".into()),
+            "{requirement}: behind {others} others: {keys}: {told:?}"
+        );
+    }
+}
+
+fn a_file_attached_behind_many_names_of_crypt_filters_is_scanned(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    const TIMES: usize = 40_000;
+    let input = directory.join("many-names-of-crypt-filters.pdf");
+    let file = text_holding(STREAM_BODY, "a file attached behind many names");
+    let listed = "/A<<>>".repeat(TIMES);
+    let names = "/Name/StdCF ".repeat(TIMES);
+    for handler in [Handler::AesOfRevision4, Handler::AesOfRevision6] {
+        let document = pdf_whose_security_handler_is_written(
+            handler,
+            HandlerWritten::Changed("/CF << ", &format!("/CF << {listed}")),
+            b"",
+            &[
+                Part::Plain(b"<< /Type /Catalog >>"),
+                Part::Plain(&attachment(
+                    &format!("/Type /EmbeddedFile /Filter /Crypt /DecodeParms <<{names}>>"),
+                    "",
+                    ON_ITS_OWN_LINE,
+                    b"x",
+                )),
+                Part::Stream {
+                    dictionary: &format!("/Type /EmbeddedFile {FLATE}"),
+                    data: &zlib(&file),
+                },
+            ],
+            Stored::Enciphered,
+            Ending::StartOfTheCrossReferenceAndEndOfFile,
+        );
+        write_file(&input, &document).unwrap();
+        let scanned = native_scan(image, &[], &input).unwrap();
+        assert_eq!(scanned["verdict"], "detected", "{requirement}: {handler:?}");
+    }
 }
 
 fn an_encryption_programs_may_read_otherwise_is_told(
