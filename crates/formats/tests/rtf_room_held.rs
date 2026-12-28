@@ -226,6 +226,67 @@ fn pulled_within(
     }
 }
 
+fn work_to_read(rtf: String) -> Result<u64, ModuleError> {
+    let work = WorkMeter::unlimited();
+    let (room, held, store) = (
+        unbounded_room(),
+        ProducedBytesHeld::default(),
+        BytesKept::default(),
+    );
+    let reading = BoundedMemory::default();
+    let deepest = DEFAULT_DEEPEST_RTF_OBJECT_DATA;
+    let mut opening = context(&room, &store, deepest, &held, &reading);
+    let rtf = Object::held(rtf.into_bytes(), work.clone());
+    let mut objects = RTF_DOCUMENTS.open(rtf, &mut opening)?;
+    while objects
+        .next(&mut context(&room, &store, deepest, &held, &reading))?
+        .is_some()
+    {}
+    Ok(work.spent())
+}
+
+#[test]
+fn every_byte_of_object_data_costs_work_even_when_it_is_no_digit() -> Result<(), ModuleError> {
+    const BYTES: usize = 70_000;
+    const MOST_BYTES_FOR_A_UNIT: u64 = 7;
+    let holding = |word: &str| {
+        format!(
+            "{{\\rtf1{{\\object{{\\*\\{word} {}}}}}}}",
+            "z".repeat(BYTES)
+        )
+    };
+
+    let as_object_data = work_to_read(holding("objdata"))?;
+    let as_text = work_to_read(holding("objtext"))?;
+
+    let more = as_object_data - as_text;
+    assert!(more >= as_length(BYTES) / MOST_BYTES_FOR_A_UNIT, "{more}");
+    Ok(())
+}
+
+#[test]
+fn every_object_ended_costs_work_even_when_it_holds_nothing() -> Result<(), ModuleError> {
+    const OBJECTS: usize = 2_000;
+    const LEAST_UNITS_FOR_AN_OBJECT: u64 = 10;
+    let objects_of = |header: &[u8]| {
+        let object = format!("{{\\object{{\\*\\objdata {}}}}}", hex(header));
+        format!("{{\\rtf1{}}}", object.repeat(OBJECTS))
+    };
+    let whole = ole1_object(b"A\0", b"");
+    let mut without_an_end = whole.clone();
+    without_an_end[8] = 0xff;
+
+    let ended = work_to_read(objects_of(&whole))?;
+    let never_ended = work_to_read(objects_of(&without_an_end))?;
+
+    let more = ended.saturating_sub(never_ended);
+    assert!(
+        more >= as_length(OBJECTS) * LEAST_UNITS_FOR_AN_OBJECT,
+        "{more}"
+    );
+    Ok(())
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut text, byte| {
         write!(text, "{byte:02x}").unwrap();

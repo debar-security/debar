@@ -24,7 +24,7 @@ const STEPS_FOR_AN_ESCAPE: u32 = 75;
 const STEPS_FOR_A_CONTEXT_VISITED: u32 = 10;
 const STEPS_FOR_A_CONTEXT_WIDENED: u32 = 30;
 const STEPS_FOR_A_CONTEXT_CREATED: u32 = 20;
-const STEPS_FOR_A_SEARCH: u32 = 10;
+const STEPS_FOR_A_SEARCH: u32 = 5;
 const RESTART_STEPS: u32 = 15_000;
 const SUMMED_FREQUENCY_FIELD: u32 = 2;
 const STATS_FIELD: u32 = 4;
@@ -887,7 +887,7 @@ impl PpmdModel {
             .count();
         if dropped != 0 {
             let dropped = u32::try_from(dropped).map_err(|_| Stop::Broken)?;
-            return self.zeros_dropped(heap, context, dropped, summed, escaped);
+            return self.zeros_dropped(heap, context, (dropped, summed, escaped), steps);
         }
         set_summed_frequency(
             heap,
@@ -896,13 +896,12 @@ impl PpmdModel {
         )
     }
 
-    fn zeros_dropped(
+    fn zeros_dropped<S: Steps>(
         &mut self,
         heap: &mut [u8],
         context: Context,
-        dropped: u32,
-        summed: u32,
-        escaped: u32,
+        (dropped, summed, escaped): (u32, u32, u32),
+        steps: &mut S,
     ) -> Result<(), Stop> {
         let Context {
             count, first_state, ..
@@ -932,6 +931,7 @@ impl PpmdModel {
         let new_index = self.units.index_for(new_units)?;
         if old_index != new_index {
             if let Some(smaller) = self.units.removed(heap, new_index)? {
+                steps.take(new_units)?;
                 set_u32(heap, self.min_context.wrapping_add(STATS_FIELD), smaller)?;
                 moved(
                     heap,
@@ -942,7 +942,8 @@ impl PpmdModel {
                 self.units.inserted(heap, first_state, old_index)?;
                 self.found_state = smaller;
             } else {
-                self.units.split(heap, first_state, old_index, new_index)?;
+                self.units
+                    .split(heap, first_state, old_index, new_index, steps)?;
             }
         }
         set_count_and_summed(
@@ -1022,22 +1023,27 @@ fn states_mut(heap: &mut [u8], first_state: u32, count: u32) -> Result<&mut [Sta
 }
 
 fn index_of<S: Steps>(states: &[StateRecord], symbol: u8, steps: &mut S) -> Result<usize, Stop> {
-    let count = u32::try_from(states.len()).map_err(|_| Stop::Broken)?;
-    steps.take((count >> STATES_WALKED_TOGETHER.ilog2()).wrapping_add(STEPS_FOR_A_SEARCH))?;
-    let (fours, rest) = states.as_chunks::<STATES_WALKED_TOGETHER>();
-    let mut before = 0usize;
-    for four in fours {
-        if let Some(index) = place_of(four, symbol) {
-            return Ok(before.wrapping_add(index));
-        }
-        before = before.wrapping_add(STATES_WALKED_TOGETHER);
-    }
-    let index = place_of(rest, symbol).ok_or(Stop::Broken)?;
-    Ok(before.wrapping_add(index))
+    let index = place_of(states, symbol).ok_or(Stop::Broken)?;
+    let walked = u32::try_from(index).map_err(|_| Stop::Broken)?;
+    steps.take(walked.wrapping_add(STEPS_FOR_A_SEARCH))?;
+    Ok(index)
 }
 
 #[inline]
 fn place_of(states: &[StateRecord], symbol: u8) -> Option<usize> {
+    let (fours, rest) = states.as_chunks::<STATES_WALKED_TOGETHER>();
+    let mut before = 0usize;
+    for four in fours {
+        if let Some(index) = place_in(four, symbol) {
+            return Some(before.wrapping_add(index));
+        }
+        before = before.wrapping_add(STATES_WALKED_TOGETHER);
+    }
+    Some(before.wrapping_add(place_in(rest, symbol)?))
+}
+
+#[inline]
+fn place_in(states: &[StateRecord], symbol: u8) -> Option<usize> {
     states.iter().position(|state| state[0] == symbol)
 }
 
@@ -1193,18 +1199,48 @@ mod tests {
     }
 
     #[test]
-    fn a_search_for_a_symbol_among_a_contexts_states_is_charged_for_every_state_before_it_starts() {
+    fn a_search_for_a_symbol_is_charged_for_every_state_it_walks_over() {
         let (model, heap) = started_model();
         let Ok(root) = Context::read(&heap, model.min_context) else {
             panic!("the first context is in the model's memory");
         };
         assert_eq!(root.count, 256);
         assert_eq!(
-            state_of(&heap, root, 255, &mut Funded(73)),
+            state_of(&heap, root, 255, &mut Funded(259)),
             Err(Stop::Refused)
         );
-        let mut funded = Funded(74);
-        assert!(state_of(&heap, root, 255, &mut funded).is_ok());
-        assert_eq!(funded.0, 0);
+        for (symbol, charged) in [(0, 5), (100, 105), (255, 260)] {
+            let mut funded = Funded(charged);
+            assert!(state_of(&heap, root, symbol, &mut funded).is_ok());
+            assert_eq!(funded.0, 0);
+        }
+    }
+
+    #[test]
+    fn states_moved_to_a_smaller_block_are_charged_for() {
+        const STATES_DROPPED: u32 = 100;
+        const UNITS_MOVED: u32 = 78;
+        let dropped_with = |funds: u32| {
+            let (mut model, mut heap) = started_model();
+            let Ok(root) = Context::read(&heap, model.min_context) else {
+                panic!("the first context is in the model's memory");
+            };
+            let Ok(index) = model.units.index_for(UNITS_MOVED) else {
+                panic!("a block holds the states left");
+            };
+            let Ok(Some(block)) = model
+                .units
+                .allocated(&mut heap, index, &mut Funded(u32::MAX))
+            else {
+                panic!("the model's memory has a block for the states left");
+            };
+            assert_eq!(model.units.inserted(&mut heap, block, index), Ok(()));
+            let mut funded = Funded(funds);
+            let dropped =
+                model.zeros_dropped(&mut heap, root, (STATES_DROPPED, 156, 356), &mut funded);
+            (dropped, funded.0, model.found_state == block)
+        };
+        assert_eq!(dropped_with(UNITS_MOVED), (Ok(()), 0, true));
+        assert_eq!(dropped_with(UNITS_MOVED - 1).0, Err(Stop::Refused));
     }
 }

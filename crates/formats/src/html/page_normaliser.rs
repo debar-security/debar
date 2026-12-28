@@ -8,7 +8,7 @@ use crate::html::entities::named_entity_value;
 use crate::html::links::{ClosedElement, LinkEvent, OpenedElement};
 use crate::html::output::Output;
 use crate::html::style_text::{StyleEnd, StyleText};
-use crate::html::tag_arguments::{Argument, LANGUAGE, ScriptTagMemory, TagArguments};
+use crate::html::tag_arguments::{ScriptTagMemory, TagArguments};
 use crate::html::view_work::ViewWork;
 
 const MOST_NAME_BYTES: usize = 1024;
@@ -27,6 +27,8 @@ const FIRST_REFERENCE_TOO_LARGE_FOR_A_HEXADECIMAL_DIGIT: i64 = i64::MAX / 16;
 const DATA_URI_START: &[u8] = b"data:";
 const QUOTED_DATA_URI_START: &[u8] = b"\"data:";
 const MOST_MEDIA_TYPE_BYTES: usize = 1024;
+const REWRITTEN_TAG_BYTES_WRITTEN_AT_ONCE: u64 = 64 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     WithoutComments,
@@ -128,6 +130,18 @@ impl Radix {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RewrittenTag {
+    Whole,
+    InPart,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteInHand {
+    Normalised,
+    BehindATagBeingRewritten,
+}
+
 enum Step {
     Consumed,
     Again,
@@ -195,37 +209,20 @@ impl Tag {
         self.skipping_whitespace_in_value = false;
     }
 
-    fn keep(&mut self, argument: Argument) {
-        self.arguments.keep(&self.name, argument);
-    }
-
     fn store_argument_without_value(&mut self) {
         if !self.argument_name.is_empty() {
-            let argument = Argument {
-                name: std::mem::take(&mut self.argument_name),
-                value: Vec::new(),
-                has_a_value: false,
-            };
-            self.keep(argument);
+            self.arguments.keep(&self.name, &self.argument_name, None);
+            self.argument_name.clear();
         }
         self.argument_name_ended = false;
     }
 
     fn store_argument_with_its_value(&mut self) {
-        let mut value = std::mem::take(&mut self.value);
-        if let Some(end) = value.iter().position(|byte| *byte == 0) {
-            value.truncate(end);
-        }
-        if value.first() == Some(&b'"') {
-            value.remove(0);
-            value.pop();
-        }
-        let argument = Argument {
-            name: std::mem::take(&mut self.argument_name),
-            value,
-            has_a_value: true,
-        };
-        self.keep(argument);
+        let value = value_read_again(&self.value);
+        self.arguments
+            .keep(&self.name, &self.argument_name, Some(value));
+        self.argument_name.clear();
+        self.value.clear();
         self.argument_name_ended = false;
         self.quote = None;
         self.quoting_ended = false;
@@ -240,10 +237,10 @@ impl Tag {
             .saturating_add(self.value.capacity())
     }
 
-    const fn bytes_a_place_holds(&self) -> usize {
+    fn bytes_a_place_holds(&self) -> usize {
         self.name
             .len()
-            .saturating_add(self.arguments.bytes_held())
+            .saturating_add(self.arguments.bytes_a_place_holds())
             .saturating_add(self.argument_name.len())
             .saturating_add(self.value.len())
     }
@@ -337,6 +334,7 @@ pub struct PageNormaliser {
     style: StyleText,
     byte_in_hand_at: usize,
     stopped_at_a_style_end: bool,
+    rewritten_tag: RewrittenTag,
     work: ViewWork,
     link_events: Option<Vec<LinkEvent>>,
 }
@@ -382,6 +380,7 @@ impl PageNormaliser {
             style: StyleText::default(),
             byte_in_hand_at: 0,
             stopped_at_a_style_end: false,
+            rewritten_tag: RewrittenTag::Whole,
             work: work.clone(),
             link_events: None,
         }
@@ -422,7 +421,7 @@ impl PageNormaliser {
             .saturating_add(self.style.bytes_held())
     }
 
-    pub const fn bytes_a_place_holds(&self) -> usize {
+    pub fn bytes_a_place_holds(&self) -> usize {
         self.text_group
             .0
             .len()
@@ -582,13 +581,18 @@ impl PageNormaliser {
         consumed
     }
 
-    pub fn normalise_byte_at(&mut self, byte: u8, at: usize) {
+    pub fn normalise_byte_at(&mut self, byte: u8, at: usize) -> ByteInHand {
         if self.stopped_at_a_style_end {
-            return;
+            return ByteInHand::Normalised;
         }
         self.byte_in_hand_at = at;
-        while let Step::Again = self.step(byte) {}
+        while let Step::Again = self.step(byte) {
+            if self.a_script_tag_is_being_rewritten() {
+                return ByteInHand::BehindATagBeingRewritten;
+            }
+        }
         self.place_in_the_chunk = PlaceInTheChunk::Within;
+        ByteInHand::Normalised
     }
 
     pub fn finish(&mut self) {
@@ -1048,31 +1052,35 @@ impl PageNormaliser {
     }
 
     fn rewrite_an_encoded_script_tag(&mut self) {
-        let Some(decoded) = self.tag.arguments.language_an_encoded_script_is_in() else {
+        if !self.tag.arguments.are_of_an_encoded_script() {
             return;
-        };
+        }
         self.without_comments.write(b'<');
-        let name = self.tag.name.clone();
-        self.without_comments.write_all(&name);
-        let mut language_written = false;
-        for argument in self.tag.arguments.of_a_script() {
-            let value = if argument.name == LANGUAGE && !language_written {
-                language_written = true;
-                decoded
+        self.without_comments.write_all(&self.tag.name);
+        self.rewritten_tag = RewrittenTag::InPart;
+        self.write_more_of_the_rewritten_tag();
+    }
+
+    pub fn write_more_of_the_rewritten_tag(&mut self) {
+        let written_before = self.without_comments.length();
+        while self.a_script_tag_is_being_rewritten()
+            && self
+                .without_comments
+                .length()
+                .saturating_sub(written_before)
+                < REWRITTEN_TAG_BYTES_WRITTEN_AT_ONCE
+        {
+            if let Some(piece) = self.tag.arguments.next_piece_of_a_script_tag() {
+                self.without_comments.write_all(&piece);
             } else {
-                argument.value.as_slice()
-            };
-            self.without_comments.write(b' ');
-            self.without_comments.write_all(&argument.name);
-            if !value.is_empty() {
-                self.without_comments.write_all(b"=\"");
-                for &byte in value {
-                    self.without_comments.write(byte.to_ascii_lowercase());
-                }
-                self.without_comments.write(b'"');
+                self.without_comments.write(b'>');
+                self.rewritten_tag = RewrittenTag::Whole;
             }
         }
-        self.without_comments.write(b'>');
+    }
+
+    pub const fn a_script_tag_is_being_rewritten(&self) -> bool {
+        matches!(self.rewritten_tag, RewrittenTag::InPart)
     }
 
     fn entity_opening(&mut self, from: EntityEnteredFrom, byte: u8) -> Step {
@@ -1306,6 +1314,16 @@ const fn return_state(from: EntityEnteredFrom) -> State {
         EntityEnteredFrom::Text => State::Text,
         EntityEnteredFrom::Value => State::Value,
         EntityEnteredFrom::DataUriData => State::DataUriData,
+    }
+}
+
+fn value_read_again(value: &[u8]) -> &[u8] {
+    let ended = value.split(|byte| *byte == 0).next().unwrap_or_default();
+    match ended.strip_prefix(b"\"") {
+        Some(quoted) => quoted
+            .split_last()
+            .map_or(&[][..], |(_, unquoted)| unquoted),
+        None => ended,
     }
 }
 

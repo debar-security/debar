@@ -324,17 +324,26 @@ pub fn rar3_of_literals_of_the_longest_codes() -> Vec<u8> {
 }
 
 fn rar3_ppmd(contents: &[u8], symbols: impl FnOnce(&PpmdEncoder) -> Vec<PpmdSymbol>) -> Vec<u8> {
-    rar_archive(Format::Rar4, &[rar3_ppmd_entry(contents, symbols)])
+    rar_archive(
+        Format::Rar4,
+        &[rar3_ppmd_entry(HIGHEST_PPMD_ORDER, contents, symbols)],
+    )
+}
+
+pub fn rar3_ppmd_of_order(order: u32, contents: &[u8]) -> Vec<u8> {
+    let entry = rar3_ppmd_entry(order, contents, |encoder| encoder.text(contents));
+    rar_archive(Format::Rar4, &[entry])
 }
 
 fn rar3_ppmd_entry(
+    order: u32,
     contents: &[u8],
     symbols: impl FnOnce(&PpmdEncoder) -> Vec<PpmdSymbol>,
 ) -> Entry {
     let mut encoder = PpmdEncoder::new();
     let mut symbols = symbols(&encoder);
     symbols.extend(encoder.end_of_file());
-    let header = PpmdHeader::reset(HIGHEST_PPMD_ORDER, PPMD_MEGABYTES_PAST_THE_FIRST);
+    let header = PpmdHeader::reset(order, PPMD_MEGABYTES_PAST_THE_FIRST);
     let packed = encoder.block(header, &symbols);
     Entry::file("ppmd", contents).packed_as(packed)
 }
@@ -365,7 +374,9 @@ pub fn rar3_ppmd_of_letters_past_the_declared_size() -> Vec<u8> {
     let contents: Vec<u8> = irregular(PPMD_LETTERS)
         .map(|state| b'a' + u8::try_from((state >> 16) % 5).unwrap())
         .collect();
-    let entry = rar3_ppmd_entry(&contents, |encoder| encoder.text(&contents));
+    let entry = rar3_ppmd_entry(HIGHEST_PPMD_ORDER, &contents, |encoder| {
+        encoder.text(&contents)
+    });
     rar_archive(Format::Rar4, &[entry.declaring(PPMD_LETTERS_DECLARED)])
 }
 

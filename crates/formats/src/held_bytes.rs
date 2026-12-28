@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::rc::Rc;
@@ -6,16 +6,20 @@ use std::rc::Rc;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{Production, StoreError, write_within};
+use crate::lent_places::{Holder, PlaceOnAChain, PlacesLent};
 
 const PIECE_BYTES: usize = 128 * 1024;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct ProducedBytesHeld(Rc<HeldCounts>);
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 struct HeldCounts {
     now: Cell<u64>,
     most: Cell<u64>,
+    lent: Cell<u64>,
+    lent_while_held_within: Cell<u64>,
+    places_lent: RefCell<PlacesLent>,
 }
 
 impl ProducedBytesHeld {
@@ -32,7 +36,26 @@ impl ProducedBytesHeld {
     fn charge(&self, bytes: u64) {
         let now = self.0.now.get().saturating_add(bytes);
         self.0.now.set(now);
-        self.0.most.set(self.0.most.get().max(now));
+        let lent = self.0.lent.get();
+        if lent > 0 && now.saturating_add(lent) > self.0.lent_while_held_within.get() {
+            self.lending(|places| places.take_back_what_does_not_fit_beside(now));
+        }
+        self.note_the_most();
+    }
+
+    fn note_the_most(&self) {
+        let held = self.bytes().saturating_add(self.0.lent.get());
+        self.0.most.set(self.0.most.get().max(held));
+    }
+
+    fn lending<T>(&self, change: impl FnOnce(&mut PlacesLent) -> T) -> T {
+        let mut places = self.0.places_lent.borrow_mut();
+        let changed = change(&mut places);
+        self.0.lent.set(places.bytes());
+        self.0
+            .lent_while_held_within
+            .set(places.least_held_within().unwrap_or(u64::MAX));
+        changed
     }
 
     fn release(&self, bytes: u64) {
@@ -91,9 +114,57 @@ impl BoundedMemory {
 
     #[must_use]
     pub fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
-        let held_with_it = self.held.bytes().checked_add(bytes)?;
-        let fits = self.most.is_none_or(|most| held_with_it <= most);
-        fits.then(|| ChargedRoom::charged_to(&self.held, bytes))
+        self.has_room_for(bytes)
+            .then(|| ChargedRoom::charged_to(&self.held, bytes))
+    }
+
+    #[must_use]
+    pub fn has_room_for(&self, bytes: u64) -> bool {
+        self.held
+            .bytes()
+            .checked_add(bytes)
+            .is_some_and(|held| self.most.is_none_or(|most| held <= most))
+    }
+
+    #[must_use]
+    pub fn lent(&self) -> u64 {
+        self.held.0.lent.get()
+    }
+
+    #[must_use]
+    pub fn lend_places_from(&self, first: PlaceOnAChain) -> Option<Holder> {
+        let room = self.room_to_lend();
+        let holder = self
+            .held
+            .lending(|places| places.lent_to_another(first, self.most, room));
+        self.held.note_the_most();
+        holder
+    }
+
+    #[must_use]
+    pub fn place_passed(&self, holder: Holder, place: PlaceOnAChain) -> Option<Holder> {
+        let room = self.room_to_lend();
+        let is_still_lent = self.held.lending(|places| {
+            places.passes(holder, place, room);
+            places.still_lent_to(holder)
+        });
+        self.held.note_the_most();
+        is_still_lent.then_some(holder)
+    }
+
+    #[must_use]
+    pub fn last_place_up_to(&self, holder: Holder, units_passed: u64) -> Option<PlaceOnAChain> {
+        let places = self.held.0.places_lent.borrow();
+        places.last_up_to(holder, units_passed)
+    }
+
+    pub fn places_returned_by(&self, holder: Holder) {
+        self.held.lending(|places| places.returned_by(holder));
+    }
+
+    fn room_to_lend(&self) -> u64 {
+        self.most
+            .map_or(u64::MAX, |most| most.saturating_sub(self.held()))
     }
 
     #[must_use]
@@ -118,10 +189,7 @@ impl GrowingRoom {
 
     #[must_use]
     pub fn grown_by(&mut self, bytes: u64) -> bool {
-        let Some(held_with_it) = self.memory.held.bytes().checked_add(bytes) else {
-            return false;
-        };
-        if self.memory.most.is_some_and(|most| held_with_it > most) {
+        if !self.memory.has_room_for(bytes) {
             return false;
         }
         self.memory.held.charge(bytes);

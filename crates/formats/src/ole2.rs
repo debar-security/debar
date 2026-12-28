@@ -47,6 +47,7 @@ mod streams_read_again;
 mod utf16_text;
 mod visited;
 mod walk;
+mod waymarks;
 mod word_basic_macros;
 mod zlib_stream;
 

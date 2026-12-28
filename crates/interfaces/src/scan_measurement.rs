@@ -7,8 +7,8 @@ use debar_platform::mapped_file::{MappedFile, MappingError, MappingRules};
 use debar_platform::stopwatch::Stopwatch;
 use debar_platform::threads::{ThreadCount, ThreadsError, each_in_parallel};
 use debar_scan::{
-    Completion, DEFAULT_SPILL_DIRECTORY, Limit, Matching, ProcessSpill, ScanFailure, ScanReport,
-    ScanSettings, SpillOfTheProcess, Unobserved, Verdict, scan,
+    Completion, DEFAULT_SPILL_DIRECTORY, Limit, Limits, Matching, ProcessSpill, ScanFailure,
+    ScanReport, ScanSettings, SpillOfTheProcess, Unobserved, Verdict, scan,
 };
 use serde_json::{Value, json};
 
@@ -43,6 +43,7 @@ pub fn measure_scan(
     image_path: &Path,
     threads: ThreadCount,
     matching: Matching,
+    limits: &Limits,
     inputs: &[PathBuf],
     mapping_rules: &MappingRules<'_>,
 ) -> Result<Value, ScanMeasurementError> {
@@ -56,6 +57,7 @@ pub fn measure_scan(
     let spill = ProcessSpill::in_directory(Path::new(DEFAULT_SPILL_DIRECTORY), threads);
     let settings = ScanSettings {
         matching,
+        limits: *limits,
         spill: SpillOfTheProcess(&spill),
         ..ScanSettings::default()
     };
