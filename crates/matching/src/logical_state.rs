@@ -493,6 +493,7 @@ pub(crate) struct LogicalState<'m> {
     armed_in_order: Vec<u32>,
     left_incomplete: Box<[u64]>,
     counted_starts_held: u32,
+    program_place_bytes_held: u64,
     second_pass_wanted: bool,
 }
 
@@ -540,6 +541,7 @@ impl<'m> LogicalState<'m> {
             armed_in_order: Vec::new(),
             left_incomplete: Box::default(),
             counted_starts_held: 0,
+            program_place_bytes_held: 0,
             second_pass_wanted: false,
         }
     }
@@ -905,12 +907,20 @@ impl<'m> LogicalState<'m> {
         matches: &CountedMatches,
     ) -> Result<(), LogicalGroupMalformed> {
         let held = u64::try_from(self.program_counts.len()).unwrap_or(u64::MAX);
-        match self.program_counts.entry(global) {
-            Entry::Occupied(count) => count.into_mut().add(matches),
+        let count = match self.program_counts.entry(global) {
+            Entry::Occupied(count) => count.into_mut(),
             Entry::Vacant(_) if held >= self.view.program_trigger_subsignature_count() => {
                 return Err(LogicalGroupMalformed::StatePastItsHeader);
             }
-            Entry::Vacant(count) => count.insert(ProgramCount::default()).add(matches),
+            Entry::Vacant(count) => count.insert(ProgramCount::default()),
+        };
+        let held_before = count.place_bytes();
+        count.add(matches);
+        self.program_place_bytes_held = self
+            .program_place_bytes_held
+            .saturating_add(widened(count.place_bytes().saturating_sub(held_before)));
+        if self.program_place_bytes_held > self.view.program_trigger_place_bytes() {
+            return Err(LogicalGroupMalformed::StatePastItsHeader);
         }
         Ok(())
     }

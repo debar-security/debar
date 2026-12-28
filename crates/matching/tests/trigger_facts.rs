@@ -741,3 +741,34 @@ fn the_places_a_trigger_is_told_of_are_held_within_what_the_image_states() {
         assert!(longest != 200 || places > 0);
     }
 }
+
+#[test]
+fn an_image_understating_the_places_a_trigger_is_told_of_is_refused_once_they_are_held() {
+    let object = b"XY\0\0\0\0.ABC";
+    let mut image = trigger_image(
+        &leaf(0),
+        &[in_parts_with_alternatives_before_the_bytes_that_place_the_last(&[200, 1])],
+    );
+    let stated = Image::open(&image)
+        .unwrap()
+        .logical_group(GENERIC)
+        .unwrap()
+        .unwrap()
+        .program_trigger_place_bytes();
+    let trigger_and_places = [1u64.to_le_bytes(), stated.to_le_bytes()].concat();
+    let at: Vec<usize> = (0..image.len() - trigger_and_places.len())
+        .filter(|at| image[*at..].starts_with(&trigger_and_places))
+        .collect();
+    assert_eq!(at.len(), 1, "one header states them");
+    image[at[0] + 8..at[0] + 16].copy_from_slice(&1u64.to_le_bytes());
+    let image = Image::open(&image).unwrap();
+    let mut scan = PatternScan::new(&image, request(object), &object[..], || Ok(None)).unwrap();
+    let refused = scan
+        .feed(object)
+        .and_then(|_| scan.finish().map(|_| ()))
+        .unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("StatePastItsHeader"),
+        "{refused:?}"
+    );
+}

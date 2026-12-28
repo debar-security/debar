@@ -12,7 +12,6 @@ pub struct MatchingCounts {
     pub counted_subsignatures: u64,
     pub counted_matches_at_most: u64,
     pub program_trigger_subsignatures: u64,
-    pub program_trigger_place_bytes: u64,
     pub armed_programs: u64,
     pub armed_at_one_position: u64,
     pub macro_subsignatures: u64,
@@ -21,6 +20,7 @@ pub struct MatchingCounts {
     pub macro_match_reach: u64,
     pub window_overlap: u64,
     pub part_ends_in_reach: u64,
+    pub program_trigger_place_bytes: u64,
 }
 
 pub(crate) const COUNTED_FIELDS: usize = 17;
@@ -91,7 +91,6 @@ impl MatchingCounts {
             self.counted_subsignatures,
             self.counted_matches_at_most,
             self.program_trigger_subsignatures,
-            self.program_trigger_place_bytes,
             self.armed_programs,
             self.armed_at_one_position,
             self.macro_subsignatures,
@@ -100,6 +99,7 @@ impl MatchingCounts {
             self.macro_match_reach,
             self.window_overlap,
             self.part_ends_in_reach,
+            self.program_trigger_place_bytes,
         ]
         .into_iter()
     }
@@ -115,7 +115,6 @@ impl MatchingCounts {
             counted_subsignatures: next(),
             counted_matches_at_most: next(),
             program_trigger_subsignatures: next(),
-            program_trigger_place_bytes: next(),
             armed_programs: next(),
             armed_at_one_position: next(),
             macro_subsignatures: next(),
@@ -124,6 +123,7 @@ impl MatchingCounts {
             macro_match_reach: next(),
             window_overlap: next(),
             part_ends_in_reach: next(),
+            program_trigger_place_bytes: next(),
         }
     }
 }
