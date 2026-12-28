@@ -6812,6 +6812,9 @@ fn what_lies_in_a_free_sector_of_a_cabinet_is_named(
         arj_archive::arj_archive(&[arj_archive::Entry::compressed("a.txt", 1, contents)])
     };
     let archive = archive_of(MEMBER_BODY);
+    let marks_of_no_archive = |count: usize| b"\x60\xea\x20\0\x1e\x0b\x01\0\0\0\x02".repeat(count);
+    let past_the_count = [marks_of_no_archive(12), archive.clone()].concat();
+    let one_of_many = [past_the_count.clone(), marks_of_no_archive(330)].concat();
     let in_the_stream_too = archive_of(b"an ordinary file");
     let random = bytes_that_do_not_compress(3 * LARGE_SECTOR_BYTES);
     let holding = |compression: CabinetCompression, files: Vec<File>| {
@@ -6836,6 +6839,19 @@ fn what_lies_in_a_free_sector_of_a_cabinet_is_named(
         (&with_an_archive, &[], "clean", vec![]),
         (&stored, hidden, "incomplete", vec!["damaged-structure"]),
         (&packed, &archive, "incomplete", vec!["damaged-structure"]),
+        (&packed, &marks_of_no_archive(100), "clean", vec![]),
+        (
+            &packed,
+            &past_the_count,
+            "incomplete",
+            vec!["damaged-structure"],
+        ),
+        (
+            &packed,
+            &one_of_many,
+            "incomplete",
+            vec!["damaged-structure"],
+        ),
     ] {
         let (document, starts) = installer_of(its_cabinet);
         let (verdict, _, named) = scanned_at_the_defaults(
