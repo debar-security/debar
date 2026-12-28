@@ -12,7 +12,7 @@ const KIND_OF_A_NODE_AT: usize = 8;
 const HEADER_NODE: u8 = 1;
 const NODE_SIZE_AT: usize = 32;
 const SMALLEST_NODE: u16 = 512;
-const SPARE_HEADER_FROM_THE_END: u64 = 1024;
+pub const SPARE_HEADER_FROM_THE_END: u64 = 1024;
 const MARKS_AS_THE_REFERENCE_READS_THEM: [&[u8]; 2] = [b"H+\0\x04", b"HX\0\x05"];
 const MARKS: [&[u8]; 2] = [b"H+", b"HX"];
 const MARKS_THE_OTHER_WAY_ROUND: [&[u8]; 2] = [b"+H", b"XH"];
@@ -137,7 +137,7 @@ impl Volume {
         Ok(Self::marked_in(&header))
     }
 
-    fn is_one_macos_opens(&self) -> bool {
+    pub fn is_one_macos_opens(&self) -> bool {
         VERSIONS.contains(&big_endian_u16(&self.mark, VERSION_AT))
             && self.block_size.is_power_of_two()
             && self.block_size >= SMALLEST_BLOCK_OF_MACOS

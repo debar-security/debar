@@ -596,7 +596,28 @@ struct FindsWaitingForTheParts {
     passed_as: ObjectKind,
     sought: TypesSought,
     finds: Vec<TypeFound>,
+    second_readings: Vec<TypeFound>,
     opened: OpenedStretches,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecondReadings {
+    LookedForInTheSamePass,
+    NotLookedFor,
+}
+
+impl SecondReadings {
+    const fn selection(self, sought: TypesSought, matched_as: ObjectKind) -> GroupSelection {
+        match self {
+            Self::LookedForInTheSamePass => GroupSelection::ForKindRecognisingTypes(matched_as),
+            Self::NotLookedFor => sought.selection(matched_as),
+        }
+    }
+}
+
+struct TypesTold {
+    types_found: Vec<TypeFound>,
+    second_readings: FindsKept,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -719,6 +740,7 @@ fn nothing_waits_for_the_parts_of(kind: ObjectKind, opened: OpenedStretches) -> 
             passed_as: kind,
             sought: TypesSought::NotAny,
             finds: Vec::new(),
+            second_readings: Vec::new(),
             opened,
         }),
     }
@@ -726,6 +748,8 @@ fn nothing_waits_for_the_parts_of(kind: ObjectKind, opened: OpenedStretches) -> 
 
 const FOUND_AS_ONE_MEMBER: ObjectKind = ObjectKind::Zip;
 const SHORTEST_MARK: u64 = 4;
+const LONGEST_MARK: u64 = 4096;
+const LONGEST_MARK_OF_AN_EMBEDDED_OBJECT: u64 = 64;
 const MAIL_MESSAGE_KINDS: [ObjectKind; 2] = [ObjectKind::Mail, ObjectKind::Mhtml];
 const NO_COMPARISON_PROVES_AN_ARCHIVE_ENDING: [ObjectKind; 1] = [ObjectKind::AnyPartition];
 
@@ -1903,6 +1927,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             return Ok(Flow::Abort);
         }
+        self.name_a_second_reading_no_part_holds(&waiting.second_readings)?;
         if self.the_formats_its_first_bytes_hide_handed_on()? == Flow::Abort {
             return Ok(Flow::Abort);
         }
@@ -1943,12 +1968,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         else {
             return Ok(Flow::Continue);
         };
+        self.read_again_as(found.kind, bytes)
+    }
+
+    fn read_again_as(&mut self, kind: ObjectKind, bytes: Object<'o>) -> Result<Flow, ScanFailure> {
         match self.content {
             Content::Required => {
                 let bytes = WaitingBytes::Found(bytes);
                 self.left_waiting(FoundBeyondTheReference {
                     arrival: Arrival::ReadAgain,
-                    kind: Some(found.kind),
+                    kind: Some(kind),
                     bytes,
                     held: None,
                     begins: Begins::default(),
@@ -1960,9 +1989,126 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Content::Extra => {
                 let of = self.current().id;
                 self.layers.push_read_again(bytes, self.ledger.work());
-                self.opened_as_what_it_is_read_again_as(found.kind, of)
+                self.opened_as_what_it_is_read_again_as(kind, of)
             }
         }
+    }
+
+    fn second_readings_looked_for(
+        &mut self,
+        kind: ObjectKind,
+        sought: TypesSought,
+    ) -> SecondReadings {
+        let is_matched_as_it_is_read = matches!(
+            self.current().arrival,
+            Arrival::Embedded(_) | Arrival::OwnBytesOnly
+        );
+        if !KINDS_WHOSE_SECOND_READINGS_ARE_NAMED.contains(&kind)
+            || is_matched_as_it_is_read
+            || !self.asks_for_what_the_reference_passes_over()
+        {
+            return SecondReadings::NotLookedFor;
+        }
+        match sought {
+            TypesSought::NotAny => SecondReadings::LookedForInTheSamePass,
+            TypesSought::BeyondTheReferenceEndingTheObject | TypesSought::Every => {
+                self.name_a_second_reading();
+                SecondReadings::NotLookedFor
+            }
+        }
+    }
+
+    fn types_told_apart(
+        &mut self,
+        kind: ObjectKind,
+        second_readings: SecondReadings,
+        types_found: Vec<TypeFound>,
+    ) -> Result<Stepped<TypesTold>, ScanFailure> {
+        if second_readings == SecondReadings::NotLookedFor {
+            return Ok(Stepped::On(TypesTold {
+                types_found,
+                second_readings: FindsKept::default(),
+            }));
+        }
+        let read_again = self.read_again_as_each_kind_a_volume_hides(kind, &types_found)?;
+        if read_again == Flow::Abort {
+            return Ok(Stepped::Ended(read_again));
+        }
+        Ok(Stepped::On(TypesTold {
+            types_found: Vec::new(),
+            second_readings: FindsKept::of(types_found, &self.finds_past_the_count, |_| {
+                Ok::<_, ScanFailure>(ActedOn::AtOnce)
+            })?,
+        }))
+    }
+
+    fn name_a_second_reading_no_part_holds(
+        &mut self,
+        second_readings: &[TypeFound],
+    ) -> Result<(), ScanFailure> {
+        for found in second_readings {
+            let description = self.description(found.kind)?;
+            let acts = description.acts_in(ObjectKind::BinaryData);
+            let longest_mark = match description.offset_action {
+                Some(OffsetAction::Recorded) if stands_unopened(found.kind).is_some() => {
+                    LONGEST_MARK
+                }
+                Some(OffsetAction::RetypesTheObject) if acts => LONGEST_MARK,
+                Some(OffsetAction::Embedded(_)) if acts => LONGEST_MARK_OF_AN_EMBEDDED_OBJECT,
+                Some(_) | None => continue,
+            };
+            if !self.one_part_holds(found.offset, longest_mark) {
+                self.name_a_second_reading();
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    fn name_a_second_reading(&mut self) {
+        let parent = self.current().id;
+        self.omission_recorded_at(Limit::NotBuilt, parent, OmittedContent::Extra);
+        self.layers.mark_each_from_the_current_up_not_to_be_cached();
+    }
+
+    fn one_part_holds(&mut self, offset: u64, bytes: u64) -> bool {
+        let length = self.current().bytes.length();
+        let ends_at = offset.saturating_add(bytes).min(length);
+        self.current_mut()
+            .places_of_its_parts
+            .holding_whole(offset, ends_at)
+            .is_some()
+    }
+
+    fn read_again_as_each_kind_a_volume_hides(
+        &mut self,
+        hidden_by: ObjectKind,
+        second_readings: &[TypeFound],
+    ) -> Result<Flow, ScanFailure> {
+        let mut read_as: Vec<ObjectKind> = Vec::new();
+        for found in second_readings {
+            let description = self.description(found.kind)?;
+            let is_hidden = description.offset_action == Some(OffsetAction::RetypesTheObject)
+                && description.acts_in(ObjectKind::BinaryData)
+                && !description.acts_in(hidden_by);
+            if !is_hidden
+                || found.recording == Recording::NotRecorded
+                || read_as.contains(&found.kind)
+            {
+                continue;
+            }
+            read_as.push(found.kind);
+            let mut bytes = self
+                .current()
+                .bytes
+                .clone()
+                .read_again_and_metered_by(self.work_beyond_the_reference());
+            bytes.note_the_mark_it_was_recognised_by(Some(found.offset));
+            if self.read_again_as(found.kind, bytes)? == Flow::Abort {
+                return Ok(Flow::Abort);
+            }
+        }
+        Ok(Flow::Continue)
     }
 
     fn opened_as_what_it_is_read_again_as(
@@ -3529,6 +3675,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if matches!(child, Child::Scanned | Child::Trusted) {
             self.note_scanned_by_itself(read_from, text);
         }
+        if child.is_scanned_or_answered_for_by_the_queue() {
+            self.note_the_place_of_a_part(in_the_account.where_it_lies(its_own_windows.as_slice()));
+        }
         if child.is_scanned_or_answered_for_by_the_queue()
             && let Some(account) = &mut self.current_mut().account
         {
@@ -3738,20 +3887,48 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let stretches = stretches_of(windows, searched.search);
         let objects_found =
             where_the_carrier_holds(windows, &searched.objects_found, &self.ledger.shared_work())?;
+        if let Some(room) = self.room_for_what_a_part_carries(&stretches, &objects_found) {
+            self.current_mut()
+                .bytes_its_parts_carry
+                .add(stretches, objects_found, room);
+        }
+        Ok(())
+    }
+
+    fn note_the_place_of_a_part(&mut self, windows: &[ObjectWindow]) {
+        let is_asked_for = self
+            .current()
+            .kind
+            .is_some_and(|kind| KINDS_WHOSE_SECOND_READINGS_ARE_NAMED.contains(&kind));
+        if !is_asked_for || windows.is_empty() {
+            return;
+        }
+        let search = OwnBytesSearch {
+            searched_as: ObjectKind::Untyped,
+            archives: None,
+        };
+        let stretches = stretches_of(windows, search);
+        if let Some(room) = self.room_for_what_a_part_carries(&stretches, &[]) {
+            self.current_mut()
+                .places_of_its_parts
+                .add(stretches, Vec::new(), room);
+        }
+    }
+
+    fn room_for_what_a_part_carries(
+        &mut self,
+        stretches: &[CarriedStretch],
+        objects_found: &[EmbeddedObjectFound],
+    ) -> Option<ChargedRoom> {
         let count = widened(stretches.len().saturating_add(objects_found.len()));
-        let bytes = BytesPartsCarry::held_once_added(&stretches, &objects_found);
+        let bytes = BytesPartsCarry::held_once_added(stretches, objects_found);
         let room = if bytes <= self.room_made_for(bytes) {
             ChargedRoom::charged_to(self.held(), bytes)
-        } else if let Some(room) = self.accounts.memory().room_for(bytes) {
-            room
         } else {
-            return Ok(());
+            self.accounts.memory().room_for(bytes)?
         };
         self.ledger.shared_work().charge(count);
-        self.current_mut()
-            .bytes_its_parts_carry
-            .add(stretches, objects_found, room);
-        Ok(())
+        Some(room)
     }
 
     fn tables_read_of_a_part(&self, bytes: &PartBytes<'o>) -> TablesRead {
@@ -5144,7 +5321,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             sought @ (TypesSought::Every | TypesSought::NotAny) => sought,
         };
-        let selection = sought.selection(matched_as);
+        let second_readings = self.second_readings_looked_for(kind, sought);
+        let selection = second_readings.selection(sought, matched_as);
         let kept = if self.description(kind)?.matched_again_as.is_some() {
             GroupsKept::ForAnotherPass
         } else {
@@ -5158,6 +5336,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             types_found,
             matched_groups,
         } = self.bytes_matched(selection, &MatchedGroups::default(), kept)?
+        else {
+            return Ok(OwnBytesPassed::Aborted);
+        };
+        let Stepped::On(TypesTold {
+            types_found,
+            second_readings,
+        }) = self.types_told_apart(kind, second_readings, types_found)?
         else {
             return Ok(OwnBytesPassed::Aborted);
         };
@@ -5183,7 +5368,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 TypesSought::NotAny => None,
             },
         });
-        if finds.some_found_no_room {
+        if finds.some_found_no_room || second_readings.some_found_no_room {
             self.limit_reached_silently(Limit::HeldTypeFinds);
         }
         let mut opened = OpenedStretches::default();
@@ -5194,6 +5379,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             passed_as: kind,
             sought,
             finds: finds.left_once_the_parts_are_scanned(),
+            second_readings: second_readings.at_once,
             opened,
         });
         if self.current().trusted_by_its_signature {
@@ -7513,6 +7699,8 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
     }
 }
 
+const KINDS_WHOSE_SECOND_READINGS_ARE_NAMED: [ObjectKind; 1] = [ObjectKind::HfsPlusPartition];
+
 const KINDS_A_HIDDEN_MARK_LEAVES_AS_THEY_ARE: [ObjectKind; 2] = [
     ObjectKind::GuidPartitionTable,
     ObjectKind::ApplePartitionMap,
@@ -7550,8 +7738,7 @@ const KINDS_THEIR_MODULE_NAMES_AT_A_MARK: [ObjectKind; 3] = [
     ObjectKind::ApplePartitionMap,
 ];
 
-const KINDS_OPENED_AND_NAMED_ALL_THE_SAME: [ObjectKind; 4] = [
-    ObjectKind::HfsPlusPartition,
+const KINDS_OPENED_AND_NAMED_ALL_THE_SAME: [ObjectKind; 3] = [
     ObjectKind::MasterBootRecord,
     ObjectKind::GuidPartitionTable,
     ObjectKind::ApplePartitionMap,

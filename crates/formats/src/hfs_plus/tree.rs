@@ -24,6 +24,7 @@ const FIRST_LEAF_AT: usize = 24;
 const NODE_SIZE_AT: usize = 32;
 const NODES_AT: usize = 36;
 const NODE_SIZES: std::ops::RangeInclusive<u16> = 512..=32768;
+const BYTES_OF_A_NODE_FOR_A_UNIT: u64 = 64;
 const UNITS_FOR_A_NODE: u64 = 16;
 const UNITS_FOR_A_RECORD: u64 = 4;
 
@@ -99,6 +100,10 @@ impl Node {
 
     pub fn is_an_index_of(&self, height: u16) -> bool {
         self.is_of(INDEX_NODE, height)
+    }
+
+    pub fn is_a_header(&self) -> bool {
+        self.is_of(HEADER_NODE, 0)
     }
 
     pub fn is_a_map(&self) -> bool {
@@ -187,6 +192,10 @@ impl<'o> Tree<'o> {
         self.first_leaf
     }
 
+    pub const fn records_of_all_leaves(&self) -> u32 {
+        self.records_of_all_leaves
+    }
+
     pub fn charge(&self, units: u64) -> Result<(), InputError> {
         self.file.work().charge_within_the_budget(units)
     }
@@ -197,6 +206,7 @@ impl<'o> Tree<'o> {
 
     pub fn node(&self, number: u32) -> Result<Node, InputError> {
         self.charge_a_node()?;
+        self.charge(u64::from(self.node_size) / BYTES_OF_A_NODE_FOR_A_UNIT)?;
         let mut node = Node {
             number,
             bytes: vec![0; usize::from(self.node_size)],

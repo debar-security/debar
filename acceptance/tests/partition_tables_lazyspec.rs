@@ -32,8 +32,7 @@ const FOUND_SECOND: &str = "Test.Second.UNOFFICIAL";
 const FOUND_THIRD: &str = "Test.Third.UNOFFICIAL";
 const DAMAGED: &str = "damaged-structure";
 const NOTHING: Vec<String> = Vec::new();
-const OPENED_AND_NAMED_ALL_THE_SAME: [&str; 4] = [
-    "hfs-plus-partition",
+const OPENED_AND_NAMED_ALL_THE_SAME: [&str; 3] = [
     "mbr-partition-table",
     "gpt-partition-table",
     "apple-partition-map",

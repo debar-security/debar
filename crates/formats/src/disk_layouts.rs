@@ -43,16 +43,7 @@ pub fn disk_layouts_of(
         .min(BYTES_HOLDING_THE_MARKS_NEAR_THE_START);
     let mut start = vec![0u8; present];
     object.read_at(0, &mut start)?;
-    let disc = disc_described_in(object)?;
-    if disc.holds_an_iso_9660_volume {
-        layouts.kinds.push(ObjectKind::Iso9660);
-    }
-    if disc.holds_a_udf_volume {
-        layouts.kinds.push(ObjectKind::Udf);
-    }
-    if holds_at(object, BTRFS_MARK_AT, BTRFS_MARK)? {
-        layouts.kinds.push(ObjectKind::BtrfsVolume);
-    }
+    layouts.kinds = kinds_marked_behind_their_first_sectors(object)?;
     layouts.volume = match sought {
         WhereAVolumeIsSought::AtTheStartAlone => {
             volume_marked_at_the_start_of(&start, object.length())
@@ -60,6 +51,21 @@ pub fn disk_layouts_of(
         WhereAVolumeIsSought::AlsoAtTheEnd => file_system_volume(&start, object)?,
     };
     Ok(layouts)
+}
+
+pub fn kinds_marked_behind_their_first_sectors(
+    object: &Object<'_>,
+) -> Result<Vec<ObjectKind>, InputError> {
+    let disc = disc_described_in(object)?;
+    let holds_a_btrfs_volume = holds_at(object, BTRFS_MARK_AT, BTRFS_MARK)?;
+    Ok([
+        (disc.holds_an_iso_9660_volume, ObjectKind::Iso9660),
+        (disc.holds_a_udf_volume, ObjectKind::Udf),
+        (holds_a_btrfs_volume, ObjectKind::BtrfsVolume),
+    ]
+    .into_iter()
+    .filter_map(|(is_marked, kind)| is_marked.then_some(kind))
+    .collect())
 }
 
 pub fn a_disk_is_laid_out_in(object: &Object<'_>) -> Result<bool, InputError> {

@@ -1,6 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::big_endian::{big_endian_u16, big_endian_u32};
+use crate::disk_layouts::kinds_marked_behind_their_first_sectors;
 use crate::hfs_plus::Volume;
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -15,8 +16,6 @@ const APFS_BLOCK_SIZE_AT: usize = 36;
 const APFS_BLOCK_SIZES: std::ops::RangeInclusive<u32> = 4096..=65536;
 const HFS_PLUS_HEADER_AT: u64 = 1024;
 const SMALLEST_HFS_PLUS_BLOCK: u32 = 512;
-const BTRFS_MARK_AT: u64 = 0x1_0040;
-const BTRFS_MARK: &[u8; 8] = b"_BHRfS_M";
 const HFS_MARK: &[u8] = b"BD";
 const HFS_BITMAP_STARTS_AT: usize = 14;
 const HFS_BITMAP_START: &[u8] = &[0, 3];
@@ -164,15 +163,7 @@ pub fn holds_a_volume_of_another_kind(object: &Object<'_>) -> Result<bool, Input
     if marked_by_its_first_sector(&start).is_some() || marked_as_ext(&header).is_some() {
         return Ok(true);
     }
-    if is_a_disc(object)? {
-        return Ok(true);
-    }
-    let mut mark = [0u8; BTRFS_MARK.len()];
-    if object.length() < BTRFS_MARK_AT.saturating_add(mark.length()) {
-        return Ok(false);
-    }
-    object.read_at(BTRFS_MARK_AT, &mut mark)?;
-    Ok(mark == *BTRFS_MARK)
+    Ok(is_a_disc(object)? || !kinds_marked_behind_their_first_sectors(object)?.is_empty())
 }
 
 fn volume_a_wrapper_holds(wrapper: &Object<'_>) -> Result<Option<ObjectWindow>, InputError> {

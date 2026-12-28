@@ -23,12 +23,13 @@ use hfs_plus_volume::{
     chunks_between_offsets, chunks_in_a_resource, hfs_plus_volume,
 };
 use lzfse_stream::{BlockKind, bare_lzvn, lzfse_stream};
-use one_format_scans::{MARK, OneFormat, Scanned};
+use one_format_scans::{OneFormat, Scanned};
 
+const MARK: [u8; 1] = *b"H";
 const VOLUMES: OneFormat = OneFormat {
     modules: &[&HFS_PLUS_VOLUMES],
     for_any_kind: &[],
-    typed_by: (0, &MARK),
+    typed_by: (1024, &MARK),
 };
 const DAMAGED: &str = "DamagedStructure";
 const UNDECODED: &str = "UndecodedCompression";
@@ -78,7 +79,7 @@ fn packed_by(method: u32, contents: &[u8]) -> Packed {
 }
 
 fn marked(mut volume: HfsPlusVolume) -> HfsPlusVolume {
-    volume.boot_blocks = vec![MARK[0]; HEADER_AT];
+    volume.boot_blocks = vec![0; HEADER_AT];
     volume
 }
 
@@ -270,20 +271,20 @@ fn bytes_the_volume_does_not_give_to_a_file_are_scanned_or_named() {
     file[2000..2700].copy_from_slice(&hidden);
     let seen = VOLUMES.scanned(&file);
     assert_eq!(seen.times_holding(&file[behind_the_header]), 1);
-    assert_eq!(seen.named(), Vec::<String>::new());
+    assert_eq!(seen.named(), ["NotBuilt"]);
 
     let mut behind = marked(HfsPlusVolume::of(vec![File::holding("one", &text(1, 50))]));
     behind.behind_the_volume.clone_from(&hidden);
     let seen = VOLUMES.scanned(&hfs_plus_volume(&behind).bytes);
     assert_eq!(seen.times_holding(&hidden), 1);
-    assert_eq!(seen.named(), Vec::<String>::new());
+    assert_eq!(seen.named(), ["DamagedStructure"]);
 
     let mut slack = written(vec![File::holding("one", &text(1, 50))]).bytes;
     slack[BLOCK + 100..BLOCK + 800].copy_from_slice(&hidden);
     let seen = VOLUMES.scanned(&slack);
     assert_eq!(seen.times_holding(&text(1, 50)), 1);
     assert_eq!(seen.times_holding(&slack[BLOCK + 50..2 * BLOCK]), 1);
-    assert_eq!(seen.named(), Vec::<String>::new());
+    assert_eq!(seen.named(), ["NotBuilt"]);
 
     let mut nobody = marked(HfsPlusVolume::of(vec![File::holding("one", &text(1, 50))]));
     nobody.blocks_of_nothing = vec![hidden];
@@ -469,10 +470,7 @@ fn bytes_on_every_side_of_both_headers_are_scanned() {
         file[at..at + hidden.len()].copy_from_slice(&hidden);
         let seen = VOLUMES.scanned(&file);
         assert_eq!(seen.times_holding(&file[starts_at..ends_at]), 1, "{at}");
-        let is_typed_as_a_volume_again = file[starts_at..].starts_with(&MARK);
-        if !is_typed_as_a_volume_again {
-            assert_eq!(seen.named(), Vec::<String>::new(), "{at}");
-        }
+        assert_eq!(seen.named(), ["NotBuilt"], "{at}");
     }
 }
 

@@ -28,12 +28,13 @@ use hfs_plus_volume::{
     BLOCK, File, HEADER_AT, HfsPlusVolume, NODE, Packed, Written, chunks_in_a_resource,
     hfs_plus_volume,
 };
-use one_format_scans::{MARK, OneFormat};
+use one_format_scans::OneFormat;
 
+const MARK: [u8; 1] = *b"H";
 const VOLUMES: OneFormat = OneFormat {
     modules: &[&HFS_PLUS_VOLUMES],
     for_any_kind: &[],
-    typed_by: (0, &MARK),
+    typed_by: (1024, &MARK),
 };
 
 fn zlib(contents: &[u8]) -> Vec<u8> {
@@ -92,9 +93,7 @@ fn zlib_in_the_attribute(name: &str, contents: &[u8]) -> File {
 }
 
 fn assert_compared(bytes: &[u8], expected: &[Vec<u8>], case: &str) {
-    let mut file = bytes.to_vec();
-    file[..MARK.len()].copy_from_slice(&MARK);
-    let seen = VOLUMES.compared_within(&file, &Limits::default()).objects;
+    let seen = VOLUMES.compared_within(bytes, &Limits::default()).objects;
     let expected = expected.to_vec();
     let lengths = |objects: &[Vec<u8>]| objects.iter().map(Vec::len).collect::<Vec<_>>();
     assert_eq!(lengths(&seen), lengths(&expected), "{case}");
@@ -238,9 +237,7 @@ fn a_fork_past_the_largest_file_ends_the_walk() {
         largest_file: Some(200_000),
         ..Limits::default()
     };
-    let mut file = repeated.clone();
-    file[..MARK.len()].copy_from_slice(&MARK);
-    let seen = VOLUMES.compared_within(&file, &limits);
+    let seen = VOLUMES.compared_within(&repeated, &limits);
     assert_eq!(seen.objects, [a()]);
     assert_eq!(seen.named(), ["LargestFile"]);
 }

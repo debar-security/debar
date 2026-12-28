@@ -12,6 +12,7 @@ use crate::hfs_plus::catalog_record::{
     DigestOfWhatWasRead, FILE, FILE_RECORD_BYTES, FOLDER, FileRecord, HandedOn, PIECES_OF_A_FILE,
     PieceOfAFile, PlaceInTheCatalog, THREADS, digest_of_an_attribute,
 };
+use crate::hfs_plus::checked::what_keeps_it_from_holding_up;
 use crate::hfs_plus::compressed_content::{
     ContentRead, MarkOfAStoredChunk, chunks_listed_as_unpacked, compressed_content,
 };
@@ -21,7 +22,7 @@ use crate::hfs_plus::forks::{ForkFound, Forks, KindOfFork};
 use crate::hfs_plus::journal::waits_to_be_replayed;
 use crate::hfs_plus::own_files::{OWN_FILES, OwnFile, THE_CATALOG_FILE, THE_STARTUP_FILE};
 use crate::hfs_plus::set_aside::{
-    BytesKept, BytesLookedAt, BytesSetAside, a_header_describes_another_volume,
+    BytesLookedAt, BytesOfNothing, BytesSetAside, a_header_describes_another_volume,
 };
 use crate::hfs_plus::tree::{Leaves, Tree, WasRead};
 use crate::hfs_plus::volume::{Fork, Volume};
@@ -40,6 +41,7 @@ pub struct EverythingInTheVolume<'o> {
     handed_on: ChargedList<HandedOn>,
     waiting: Vec<ModuleOutput<'o>>,
     looked_at: BytesLookedAt,
+    holds_bytes_of_nothing: bool,
     memory: BoundedMemory,
     phase: Phase<'o>,
 }
@@ -57,6 +59,7 @@ enum Phase<'o> {
         file: Option<File>,
     },
     Attributes(Leaves<'o>),
+    WhetherItHoldsUp,
     Finished,
 }
 
@@ -148,6 +151,7 @@ impl<'o> EverythingInTheVolume<'o> {
             handed_on,
             waiting: Vec::new(),
             looked_at: BytesLookedAt::none(),
+            holds_bytes_of_nothing: false,
             memory,
         })
     }
@@ -164,9 +168,10 @@ impl<'o> EverythingInTheVolume<'o> {
             }
             let handed = match std::mem::replace(&mut self.phase, Phase::Finished) {
                 Phase::SetAside(mut set_aside) => {
-                    if let Some(kept) = set_aside.next(&self.object)? {
+                    if let Some(found) = set_aside.next(&self.object)? {
                         self.phase = Phase::SetAside(set_aside);
-                        self.wait_for(kept, context);
+                        self.holds_bytes_of_nothing |= !found.a_file_may_hold_them;
+                        self.wait_for(found.bytes, context);
                         self.waiting.pop()
                     } else {
                         self.phase = Phase::OwnFiles {
@@ -225,14 +230,29 @@ impl<'o> EverythingInTheVolume<'o> {
                     file,
                 } => self.next_in_the_catalog((leaves, of_the_fork), file, context, beyond)?,
                 Phase::Attributes(mut leaves) => {
-                    let Some(attribute) = next_attribute(&self.object, &mut leaves)? else {
+                    if let Some(attribute) = next_attribute(&self.object, &mut leaves)? {
+                        self.phase = Phase::Attributes(leaves);
+                        self.attribute(attribute, context, beyond)?
+                    } else {
                         if leaves.were_read() == WasRead::NoRoom {
                             named_if_not_read(WasRead::NoRoom, context);
                         }
-                        return Ok(None);
-                    };
-                    self.phase = Phase::Attributes(leaves);
-                    self.attribute(attribute, context, beyond)?
+                        self.phase = Phase::WhetherItHoldsUp;
+                        None
+                    }
+                }
+                Phase::WhetherItHoldsUp => {
+                    let of_its_structure = what_keeps_it_from_holding_up(
+                        &self.object,
+                        volume,
+                        &self.forks,
+                        &self.memory,
+                    )?;
+                    let of_its_other_bytes = self.holds_bytes_of_nothing.then_some(Limit::NotBuilt);
+                    if let Some(why) = of_its_structure.or(of_its_other_bytes) {
+                        context.reached_beyond_the_reference(why);
+                    }
+                    return Ok(None);
                 }
                 Phase::Finished => return Ok(None),
             };
@@ -276,7 +296,7 @@ impl<'o> EverythingInTheVolume<'o> {
             }
             self.attributes
                 .leaves(&self.memory)?
-                .map_or(Phase::Finished, Phase::Attributes)
+                .map_or(Phase::WhetherItHoldsUp, Phase::Attributes)
         };
         Ok(None)
     }
@@ -320,13 +340,16 @@ impl<'o> EverythingInTheVolume<'o> {
         window: ObjectWindow,
         context: &ModuleContext,
     ) -> Result<(), InputError> {
-        if let Some(kept) = self.looked_at.kept_in(&self.object, window)? {
-            self.wait_for(kept, context);
-        }
+        let found = self.looked_at.found_in(&self.object, window)?;
+        self.holds_bytes_of_nothing |= found != BytesOfNothing::Zeros;
+        self.wait_for(found, context);
         Ok(())
     }
 
-    fn wait_for(&mut self, kept: BytesKept, context: &ModuleContext) {
+    fn wait_for(&mut self, found: BytesOfNothing, context: &ModuleContext) {
+        let BytesOfNothing::Kept(kept) = found else {
+            return;
+        };
         for window in kept.behind_its_zeros.into_iter().chain([kept.whole]) {
             self.waiting.push(window_handed_on(window, context));
         }
@@ -352,7 +375,7 @@ impl<'o> EverythingInTheVolume<'o> {
         Ok(self
             .attributes
             .leaves(&self.memory)?
-            .map_or(Phase::Finished, Phase::Attributes))
+            .map_or(Phase::WhetherItHoldsUp, Phase::Attributes))
     }
 
     fn piece_of(

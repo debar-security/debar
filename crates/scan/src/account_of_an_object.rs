@@ -44,6 +44,17 @@ impl PartInTheAccount {
             ended,
         }
     }
+
+    pub(crate) fn where_it_lies<'w>(
+        &'w self,
+        its_own_windows: &'w [ObjectWindow],
+    ) -> &'w [ObjectWindow] {
+        match &self.from {
+            Some(ReadFrom::TheObject(lies)) => lies.in_the_order_read(),
+            Some(ReadFrom::ARun { .. } | ReadFrom::BytesOtherPartsHold) => &[],
+            None => its_own_windows,
+        }
+    }
 }
 
 impl AccountOfAnObject {

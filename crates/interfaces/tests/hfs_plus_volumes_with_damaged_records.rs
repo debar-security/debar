@@ -28,12 +28,13 @@ use hfs_plus_volume::{
     BLOCK, CHUNK, File, HEADER_AT, HfsPlusVolume, NODE, Packed, Value, Written,
     chunks_between_offsets, chunks_in_a_resource, hfs_plus_volume,
 };
-use one_format_scans::{MARK, OneFormat, Scanned};
+use one_format_scans::{OneFormat, Scanned};
 
+const MARK: [u8; 1] = *b"H";
 const VOLUMES: OneFormat = OneFormat {
     modules: &[&HFS_PLUS_VOLUMES],
     for_any_kind: &[],
-    typed_by: (0, &MARK),
+    typed_by: (1024, &MARK),
 };
 const DAMAGED: &str = "DamagedStructure";
 const COMPRESSION: &str = "com.apple.decmpfs";
@@ -53,7 +54,7 @@ fn zlib(contents: &[u8]) -> Vec<u8> {
 
 fn written(files: Vec<File>) -> Written {
     let mut volume = HfsPlusVolume::of(files);
-    volume.boot_blocks = vec![MARK[0]; HEADER_AT];
+    volume.boot_blocks = vec![0; HEADER_AT];
     hfs_plus_volume(&volume)
 }
 

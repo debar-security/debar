@@ -22,8 +22,7 @@ pub struct Scanned {
     pub objects: Vec<Vec<u8>>,
 }
 
-const OPENED_AND_NAMED_ALL_THE_SAME: [WhatWasNotScanned; 6] = [
-    WhatWasNotScanned::Content("hfs-plus-partition"),
+const OPENED_AND_NAMED_ALL_THE_SAME: [WhatWasNotScanned; 5] = [
     WhatWasNotScanned::Content("mbr-partition-table"),
     WhatWasNotScanned::Content("gpt-partition-table"),
     WhatWasNotScanned::Content("apple-partition-map"),
@@ -272,7 +271,9 @@ fn image_typing_marked_files(
         EngineFeature::DocumentScript,
     ]);
     builder.set_typing(TypingRules {
-        prefix_length: 1024,
+        prefix_length: at
+            .saturating_add(u32::try_from(mark.len()).unwrap())
+            .max(1024),
         recognition_group: Some(RECOGNITION),
         entries_beyond_the_reference: 0,
         recognition_beyond_the_reference: None,

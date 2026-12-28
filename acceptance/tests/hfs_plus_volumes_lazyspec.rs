@@ -23,19 +23,22 @@ use sha2::{Digest as _, Sha256};
 const FILE_TYPES: &str = "\
 1:EOF-512:6b6f6c79:DMG:CL_TYPE_ANY:CL_TYPE_DMG
 4:1024:482B0004:HFS+:CL_TYPE_PART_ANY:CL_TYPE_PART_HFSPLUS
+1:*:526172211a0700:RAR-SFX:CL_TYPE_ANY:CL_TYPE_RARSFX
+1:*:0a4d494d452d56657273696f6e3a20:MHTML:CL_TYPE_ANY:CL_TYPE_MHTML
 ";
 const BODIES: &str = "\
 Test.First:0:*:4649525354424f4459
 Test.Second:0:*:5345434f4e44424f4459
 ";
 const FIRST: &str = "FIRSTBODY";
+const FIRST_IN_BASE64: &[u8] = b"RklSU1RCT0RZ";
+const RAR_MARK: &[u8] = b"Rar!\x1a\x07\0";
 const SECOND: &str = "SECONDBODY";
 const PLAIN: &str = "nothing to find";
 const FOUND_FIRST: &str = "Test.First.UNOFFICIAL";
 const FOUND_LARGE: &str = "Test.Large.UNOFFICIAL";
 const FOUND_SECOND: &str = "Test.Second.UNOFFICIAL";
 const VOLUME: &str = "CL_TYPE_PART_HFSPLUS";
-const EVERY_VOLUME_IS_NAMED: &str = "hfs-plus-partition";
 const VOLUMES_READERS_DISAGREE_ON: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/hfs_plus_volumes_readers_disagree_on"
@@ -409,6 +412,58 @@ fn what_the_reference_scanner_passes_over_in_an_hfs_volume_is_scanned_too() {
     );
 }
 
+fn with_bytes_at(volume: &[u8], at: usize, bytes: &[u8]) -> Vec<u8> {
+    let mut changed = volume.to_vec();
+    changed[at..at + bytes.len()].copy_from_slice(bytes);
+    changed
+}
+
+fn start_of_a_tar_file() -> Vec<u8> {
+    let mut header = vec![0u8; SECTOR];
+    header[..5].copy_from_slice(b"a.txt");
+    header[100..107].copy_from_slice(b"0000644");
+    header[124..135].copy_from_slice(b"00000000000");
+    header[148..156].fill(b' ');
+    header[156] = b'0';
+    header[257..265].copy_from_slice(b"ustar\x0000");
+    let sum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
+    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    header
+}
+
+fn volumes_of_which_a_second_reading_is_named(plain: &[u8]) -> Vec<Vec<u8>> {
+    let (before, behind) = RAR_MARK.split_at(3);
+    let mut across = vec![b'-'; BLOCK - before.len()];
+    across.extend_from_slice(before);
+    let across_two_files = volume(vec![
+        File::holding("a", &across),
+        File::holding("b", behind),
+    ]);
+    let whole = volume(vec![File::holding("a", plain)]);
+    vec![
+        across_two_files,
+        with_bytes_at(&whole, 0, &start_of_a_tar_file()),
+    ]
+}
+
+fn volume_that_reads_as_a_mail_with_an_attachment_across_two_files() -> Vec<u8> {
+    let (before, behind) = FIRST_IN_BASE64.split_at(5);
+    let mut start_of_the_attachment =
+        b"\r\n--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+            .to_vec();
+    start_of_the_attachment.extend_from_slice(before);
+    let mut first = vec![b'-'; BLOCK - start_of_the_attachment.len()];
+    first.extend_from_slice(&start_of_the_attachment);
+    let second = [behind, b"\r\n--b--\r\n".as_slice()].concat();
+    let mut volume = HfsPlusVolume::of(vec![
+        File::holding("a", &first),
+        File::holding("b", &second),
+    ]);
+    volume.boot_blocks =
+        b"\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n".to_vec();
+    hfs_plus_volume(&volume).bytes
+}
+
 #[test]
 fn what_an_hfs_volume_holds_that_debar_cannot_read_is_named() {
     const REQUIREMENT: &str = "What An HFS+ Volume Holds That Debar Cannot Read Is Named";
@@ -446,7 +501,15 @@ fn what_an_hfs_volume_holds_that_debar_cannot_read_is_named() {
     let behind_its_stream = [zlib(&plain), b"behind the stream".to_vec()].concat();
     let mut claimed_by_nobody = HfsPlusVolume::of(vec![File::holding("a", &plain)]);
     claimed_by_nobody.blocks_of_nothing = vec![text_of(PLAIN, 90)];
+    let mut nothing_in_its_blocks = HfsPlusVolume::of(vec![File::holding("a", &plain)]);
+    nothing_in_its_blocks.blocks_of_nothing = vec![vec![0; BLOCK]];
+    let mut starts_as_something_else = HfsPlusVolume::of(vec![File::holding("a", &plain)]);
+    starts_as_something_else.boot_blocks = text_of(PLAIN, 90);
     let cases = [
+        (
+            hfs_plus_volume(&starts_as_something_else).bytes,
+            "not-built",
+        ),
         (packed(13, vec![1, 2, 3]), "undecoded-compression"),
         (packed(11, vec![b'b'; 40]), "damaged-structure"),
         (volume(vec![without_its_attribute]), "damaged-structure"),
@@ -454,7 +517,14 @@ fn what_an_hfs_volume_holds_that_debar_cannot_read_is_named() {
         (another_catalog, "damaged-structure"),
         (packed(3, behind_its_stream), "damaged-structure"),
         (waits_to_be_replayed, "not-built"),
-        (hfs_plus_volume(&claimed_by_nobody).bytes, "bytes-in-use"),
+        (
+            hfs_plus_volume(&claimed_by_nobody).bytes,
+            "damaged-structure",
+        ),
+        (
+            hfs_plus_volume(&nothing_in_its_blocks).bytes,
+            "damaged-structure",
+        ),
         (in_an_hfs_volume(&whole.bytes), "hfs-volume"),
     ];
     for (case, (bytes, name)) in cases.into_iter().enumerate() {
@@ -465,13 +535,21 @@ fn what_an_hfs_volume_holds_that_debar_cannot_read_is_named() {
             "{REQUIREMENT}: {case}: {seen:?}"
         );
     }
-    let mut nothing_in_its_blocks = HfsPlusVolume::of(vec![File::holding("a", &plain)]);
-    nothing_in_its_blocks.blocks_of_nothing = vec![vec![0; BLOCK]];
-    for bytes in [whole.bytes, hfs_plus_volume(&nothing_in_its_blocks).bytes] {
-        let seen = bench.scanned(&bytes);
-        assert_eq!(seen.verdict, "incomplete", "{REQUIREMENT}: {seen:?}");
-        assert_eq!(seen.named, [EVERY_VOLUME_IS_NAMED], "{REQUIREMENT}");
+    let behind_the_end_of_a_file =
+        with_bytes_at(&whole.bytes, 2 * BLOCK + plain.len() % BLOCK, &[1]);
+    let of_another_format = volumes_of_which_a_second_reading_is_named(&plain);
+    for bytes in of_another_format.iter().chain([&behind_the_end_of_a_file]) {
+        let seen = bench.scanned(bytes);
+        assert!(
+            seen.named.contains(&"not-built".to_owned()),
+            "{REQUIREMENT}: {seen:?}"
+        );
     }
+    let seen = bench.scanned(&volume_that_reads_as_a_mail_with_an_attachment_across_two_files());
+    assert_eq!(seen.detections, [FOUND_FIRST], "{REQUIREMENT}: {seen:?}");
+    let seen = bench.scanned(&whole.bytes);
+    assert_eq!(seen.verdict, "clean", "{REQUIREMENT}: {seen:?}");
+    assert_eq!(seen.named, Vec::<String>::new(), "{REQUIREMENT}");
     let volumes = std::fs::read_dir(VOLUMES_READERS_DISAGREE_ON).unwrap();
     let mut tried = 0;
     for volume in volumes {
@@ -479,10 +557,7 @@ fn what_an_hfs_volume_holds_that_debar_cannot_read_is_named() {
         let image = std::fs::read(&path).unwrap();
         let seen = native_scan(&bench.directory, &bench.compiled.image, &image, &[]).unwrap();
         assert_eq!(seen.verdict, "incomplete", "{REQUIREMENT}: {path:?}");
-        assert!(
-            seen.named.contains(&EVERY_VOLUME_IS_NAMED.to_owned()),
-            "{REQUIREMENT}: {path:?}: {seen:?}"
-        );
+        assert_ne!(seen.named, Vec::<String>::new(), "{REQUIREMENT}: {path:?}");
         tried += 1;
     }
     assert_eq!(tried, 14, "{REQUIREMENT}");

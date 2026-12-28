@@ -21,12 +21,13 @@ use hfs_plus_records::{COUNT_OF_BLOCKS_AT, put, put_half, put_word};
 use hfs_plus_volume::{
     BLOCK, File, HEADER_AT, HfsPlusVolume, NODE, Packed, Value, hfs_plus_volume,
 };
-use one_format_scans::{MARK, OneFormat, Scanned};
+use one_format_scans::{OneFormat, Scanned};
 
+const MARK: [u8; 1] = *b"H";
 const VOLUMES: OneFormat = OneFormat {
     modules: &[&HFS_PLUS_VOLUMES],
     for_any_kind: &[],
-    typed_by: (0, &MARK),
+    typed_by: (1024, &MARK),
 };
 const EXTRA_SIZE: &str = "ExtraSize";
 const EXTENTS_FORK_AT: usize = 192;
@@ -40,7 +41,7 @@ fn text(of: &str, bytes: usize) -> Vec<u8> {
 
 fn written(files: Vec<File>) -> Vec<u8> {
     let mut volume = HfsPlusVolume::of(files);
-    volume.boot_blocks = vec![MARK[0]; HEADER_AT];
+    volume.boot_blocks = vec![0; HEADER_AT];
     hfs_plus_volume(&volume).bytes
 }
 
@@ -92,6 +93,26 @@ fn a_fork_there_is_no_room_to_list_never_passes_as_scanned() {
         let seen = holding_extra_content_of(&volume, most_bytes_held);
         assert!(
             seen.times_holding(&contents) == 1 || !seen.named().is_empty(),
+            "{most_bytes_held}"
+        );
+    }
+}
+
+#[test]
+fn a_volume_there_is_no_room_to_check_is_named_for_that_alone() {
+    let volume = written(
+        (0..300)
+            .map(|number| File::holding(&format!("file {number:03}"), b""))
+            .collect(),
+    );
+    assert_eq!(
+        holding_extra_content_of(&volume, 200_000).named(),
+        Vec::<String>::new()
+    );
+    for most_bytes_held in [1_000, 4_000, 10_000] {
+        assert_eq!(
+            holding_extra_content_of(&volume, most_bytes_held).named(),
+            [EXTRA_SIZE],
             "{most_bytes_held}"
         );
     }
