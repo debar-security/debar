@@ -1789,11 +1789,8 @@ Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{}\
 
 fn data_only_the_text_as_written_goes_on_to_give() -> (&'static str, String) {
     const ENDS_ITS_LAST_GROUP: &str = "AAA";
-    let longer_than_the_extra_content_held = vec![0u8; 20_000_000];
-    let archive = zip_archive(&[Member::deflated(
-        "a.txt",
-        &longer_than_the_extra_content_held,
-    )]);
+    let longer_than_a_file_may_be = vec![0u8; 110 << 20];
+    let archive = zip_archive(&[Member::deflated("a.txt", &longer_than_a_file_may_be)]);
     let message = mail(&format!(
         "Content-Type: application/zip\n\
 X-A: b=0AContent-Type: multipart/mixed; boundary=3Dabcd=0A=0A--abcd=0AX-B: c\n\
@@ -1804,7 +1801,7 @@ Content-Transfer-Encoding: base64\n\n{ENDS_ITS_LAST_GROUP}{}\n",
     let attached = format!(
         "Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{message}"
     );
-    ("extra-content", mail(&multipart("mixed", &[&attached])))
+    ("file-size", mail(&multipart("mixed", &[&attached])))
 }
 
 fn ordinary_messages_attached_in_quoted_printable() -> Vec<(String, Vec<u8>)> {

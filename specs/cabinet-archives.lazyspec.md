@@ -40,6 +40,8 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 
 - A stored file whose folder's data ends early holds the whole 4,096-byte runs, counted from its own start, that the data held.
 - An MSZIP block that fails to decode keeps what was decoded of it, followed by zeros to 32 KiB, and the blocks after it are still decoded.
+- The block after one that failed is looked for again from inside what that block was decoded from: from the furthest of the end of its mark, the start and the end of the last code lengths read in it, and the start of the 4,096-byte run of the folder's data it failed in. Bits already taken from the data at the place the search goes back to are searched first, also where they came from the run before. So the blocks it was decoded over are decoded too, where they start in that run.
+- An MSZIP block whose codes of at most 9 bits, or for distances 6, leave none unused is decoded by them, whatever longer codes it lists.
 - An MSZIP file whose folder's data ends early holds what was decoded and zeros after it, up to 32 KiB of the block being decoded.
 - A file at a higher offset in that folder holds only bytes the folder still had when its data ended, and is empty when it had none.
 - A file listed after it at a lower offset in that folder holds the same bytes it holds when listed first.
