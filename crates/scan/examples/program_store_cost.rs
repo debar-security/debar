@@ -9,9 +9,10 @@ use std::process::ExitCode;
 
 use debar_image::{
     ByteSet, Category, ContentSubsignature, Expression, Image, ImageBuilder, Indicator,
-    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MaskedByte, ObjectKind,
-    OwnBytes, Pattern, PatternElement, Placement, RecognitionRank, SignatureGroup,
-    SignatureProgram, Subsignature, TextNormalisation, TypingRules,
+    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MaskedByte,
+    NormalisedTextTrusted, ObjectKind, OwnBytes, Pattern, PatternElement, Placement,
+    RecognitionRank, SignatureGroup, SignatureProgram, Subsignature, TextNormalisation,
+    TypingRules,
 };
 use debar_platform::command_line::arguments;
 use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
@@ -86,6 +87,7 @@ fn image_running(program: SignatureProgram) -> Result<Vec<u8>, Refused> {
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: 131_072,
         of_texts_found_to_be_pages: false,
+        trusted: NormalisedTextTrusted::ByItsOwnHashToo,
     });
     for kind in [
         ObjectKind::BinaryData,
@@ -134,6 +136,7 @@ fn image_running(program: SignatureProgram) -> Result<Vec<u8>, Refused> {
                         .collect(),
                     after: None,
                 }],
+                in_either_case: false,
             })],
             conditions: &LogicalConditions::default(),
         })
