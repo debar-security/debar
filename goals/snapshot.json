@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-28T05:55:15Z",
+ "generatedAt": "2026-12-28T08:49:32Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -313,7 +313,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -784,10 +784,10 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1156,10 +1156,10 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1177,10 +1177,10 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1198,10 +1198,10 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1219,10 +1219,10 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1240,10 +1240,10 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1261,10 +1261,10 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1282,10 +1282,10 @@
       "title": "Read certificate rules, switches, ignore lists, containers and short bodies as the reference does",
       "url": "https://github.com/debar-security/debar/pull/1255",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
