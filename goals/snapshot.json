@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-30T15:02:53Z",
+ "generatedAt": "2026-12-30T15:11:26Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -5639,7 +5639,7 @@
    "draft": false,
    "conflicts": false,
    "gates": {
-    "ci": "pending",
+    "ci": "pass",
     "review": "none",
     "harness": "none"
    }
