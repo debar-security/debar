@@ -153,8 +153,8 @@ mod zlib_stream;
 
 pub use accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodedRun, DecodingEnd,
-    Holds, JudgedWhole, Named, RawSectors, ReadFrom, Settlement, StatesBytesInUse, WhereItLies,
-    everything_in,
+    Holds, JudgedWhole, Named, RawSectors, ReadBy, ReadFrom, Settlement, StatesBytesInUse,
+    WhereItLies, everything_in,
 };
 pub use after_an_archives_end::{BehindTheBlanks, behind_the_blanks, what_stands_behind};
 pub use alz::{ALZ_ARCHIVES, AlzArchives};

@@ -364,15 +364,12 @@ impl TypesFound {
             .recorded_in_the_host
             .is_none_or(|recorded| recorded.count.get() < most_recorded);
         if !within_the_count {
-            let furthest = starts
-                .starts()
-                .iter()
-                .copied()
-                .filter(|start| self.above_the_highest_recorded(*start))
-                .max();
-            if let Some(start) = furthest {
-                let place = self.place_of(start, (starts, recognised));
-                self.furthest_offset = self.furthest_offset.max(start);
+            for start in starts.starts() {
+                if !self.above_the_highest_recorded(*start) {
+                    continue;
+                }
+                let place = self.place_of(*start, (starts, recognised));
+                self.furthest_offset = self.furthest_offset.max(*start);
                 self.held_past_the_count(place, (kind, recognised_at), reorder_reach);
             }
             return;
@@ -433,6 +430,7 @@ impl TypesFound {
                 (place, (kind, recording, recognised_at))
             }
         };
+        let furthest_of_several = std::mem::take(&mut self.furthest_of_several);
         let mut kept: Vec<(Place, (ObjectKind, Recording, u64))> = Vec::with_capacity(
             self.may_be_taken
                 .len()
@@ -444,11 +442,16 @@ impl TypesFound {
             std::mem::take(&mut self.may_be_taken)
                 .into_iter()
                 .map(with(Recording::WithinTheCount))
-                .chain(
-                    std::mem::take(&mut self.past_the_count)
-                        .into_iter()
-                        .map(with(Recording::PastTheCount)),
-                )
+                .chain(std::mem::take(&mut self.past_the_count).into_iter().map(
+                    |(place, (kind, recognised_at))| {
+                        let recording = if furthest_of_several.contains(&place) {
+                            Recording::PastTheCountForSeveral
+                        } else {
+                            Recording::PastTheCount
+                        };
+                        (place, (kind, recording, recognised_at))
+                    },
+                ))
                 .chain(
                     std::mem::take(&mut self.beyond_the_reference.finds)
                         .into_iter()
@@ -702,7 +705,8 @@ mod tests {
         TypingRules,
     };
 
-    use super::{TypeFindsHeld, TypesFound};
+    use super::{MarkFound, MarkStarts, TypeFindsHeld, TypesFound};
+    use crate::pattern_scan::{Recording, TypeFound};
 
     const TAKEN_AT_MOST_ONCE: ObjectKind = ObjectKind::RarSelfExtracting;
     const COUNTED_AGAINST_THE_FILES: ObjectKind = ObjectKind::ZipSelfExtracting;
@@ -791,6 +795,69 @@ mod tests {
         assert_eq!(kept.first(), Some(&(TAKEN_AT_MOST_ONCE, 0)));
         assert_eq!(kept.last(), Some(&(TAKEN_AT_MOST_ONCE, 300)));
         assert!(kept.windows(2).all(|pair| pair[0].1 < pair[1].1));
+    }
+
+    #[test]
+    fn a_find_kept_for_several_past_the_count_is_told_from_one_kept_for_itself() {
+        let one_every_other_place = |finds: u64| {
+            let finds: Vec<_> = (0..=finds)
+                .map(|find| (TAKEN_AT_MOST_ONCE, 2 * find))
+                .collect();
+            collection_after(&finds, None, REACH).0.in_offset_order()
+        };
+        let past_the_count = |found: &[TypeFound], recording: Recording| {
+            found
+                .iter()
+                .filter(|found| found.recording == recording)
+                .map(|found| found.offset)
+                .collect::<Vec<_>>()
+        };
+        for finds in [256, 300] {
+            let found = one_every_other_place(finds);
+            let for_several = past_the_count(&found, Recording::PastTheCountForSeveral);
+            let for_itself = past_the_count(&found, Recording::PastTheCount);
+            let merged = if finds > 256 { 2 * 258 - REACH } else { 0 };
+            assert!(for_several.iter().all(|offset| *offset < merged));
+            assert_eq!(for_several.len(), usize::from(finds > 256));
+            assert!(for_itself.iter().all(|offset| *offset >= merged));
+            assert_eq!(for_itself.last(), Some(&(2 * finds)));
+        }
+    }
+
+    #[test]
+    fn each_start_of_a_mark_past_the_count_above_the_highest_recorded_is_kept() {
+        let image_bytes = image_taking_one_of_each_typed_kind();
+        let image = Image::open(&image_bytes).unwrap();
+        for (starts, kept) in [
+            (vec![20], vec![20]),
+            (vec![5, 20], vec![20]),
+            (vec![15, 20], vec![15, 20]),
+        ] {
+            let mut found = TypesFound::new(ObjectKind::BinaryData, Some(3), None, None);
+            found
+                .found(&image, RECOGNITION, TAKEN_AT_MOST_ONCE, 10, || REACH)
+                .unwrap();
+            let mark = MarkFound {
+                group: RECOGNITION,
+                signature: 0,
+                kind: TAKEN_AT_MOST_ONCE,
+                no_later_mark_starts_before: u64::MAX,
+            };
+            let starts = MarkStarts::EachHeld {
+                starts,
+                recognised_at: 20,
+            };
+            found
+                .found_where_admitted(&image, mark, starts, || REACH, None)
+                .unwrap();
+            let past_the_count: Vec<u64> = found
+                .in_offset_order()
+                .iter()
+                .filter(|found| found.recording == Recording::PastTheCount)
+                .map(|found| found.offset)
+                .collect();
+            assert_eq!(past_the_count, kept);
+        }
     }
 
     #[test]

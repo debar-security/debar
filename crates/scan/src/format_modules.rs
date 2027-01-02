@@ -5,7 +5,7 @@ use debar_formats::{
     ReadAgainAs, Settled, Stage, StoreError,
 };
 use debar_image::ObjectKind;
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::report::ScanFailure;
 
@@ -96,6 +96,19 @@ impl<'r> FormatModules<'r> {
             }
         }
         Ok(HeaderCheck::NotNeeded)
+    }
+
+    pub(crate) fn holds_all_it_states(
+        self,
+        kind: ObjectKind,
+        object: &Object<'_>,
+    ) -> Result<Option<u64>, InputError> {
+        for module in self.claiming(kind) {
+            if let Some(length) = module.length_it_states(object)? {
+                return Ok((length <= object.length()).then_some(length));
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) fn mark_ending_archives(self) -> Option<[u8; 4]> {

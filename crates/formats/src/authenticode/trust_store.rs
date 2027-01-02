@@ -9,7 +9,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::authenticode::algorithms::DigestAlgorithm;
 use crate::authenticode::certificates::{
-    CertificateOutcome, LONGEST_MODULUS, ReadCertificate, Validity, ValidityReadings, certificate,
+    CertificateOutcome, LONGEST_MODULUS, ReadCertificate, StatedAuthority, Validity,
+    ValidityReadings, certificate,
 };
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, SHA1_LENGTH, Span, Unread};
 use crate::authenticode::rsa::{PublicKey, signature_verifies};
@@ -38,7 +39,7 @@ pub struct HeldCertificate {
     validity: Validity,
     validity_as_written: Option<Validity>,
     uses: CertificateUses,
-    may_issue_certificates: bool,
+    stated_authority: StatedAuthority,
     digest_algorithm: Option<DigestAlgorithm>,
     trusting_rule: Option<u32>,
 }
@@ -67,7 +68,7 @@ impl HeldCertificate {
             validity: read.validity,
             validity_as_written: read.validity_as_written,
             uses: read.uses,
-            may_issue_certificates: read.may_issue_certificates,
+            stated_authority: read.stated_authority,
             digest_algorithm: read.digest_algorithm,
             trusting_rule: rules
                 .newest_first()
@@ -105,7 +106,7 @@ impl HeldCertificate {
             && self.validity == read.validity
             && self.validity_as_written == read.validity_as_written
             && self.uses == read.uses
-            && self.may_issue_certificates == read.may_issue_certificates
+            && self.stated_authority == read.stated_authority
             && self.digest_algorithm == read.digest_algorithm
             && self.key == key_digest(&read.modulus, &read.exponent, work)?)
     }
@@ -201,6 +202,14 @@ enum AuthorisedKey<'r> {
 }
 
 impl AuthorisedKey<'_> {
+    const fn allows_issuing(&self, stated: StatedAuthority) -> bool {
+        match (self, stated) {
+            (_, StatedAuthority::Named) | (Self::OfItsRule(_), StatedAuthority::Unstated) => true,
+            (Self::SignedIntoItsCertificate { .. }, StatedAuthority::Unstated)
+            | (_, StatedAuthority::Denied) => false,
+        }
+    }
+
     fn verifies(
         &self,
         signature: &[u8],
@@ -491,8 +500,8 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
                 rule.uses.certificate_signing
                     && within_the_rules_validity(rule, certificate.validity_readings())
             }
-            Entry::Held { index, .. } => self.held.get(*index).is_some_and(|held| {
-                held.may_issue_certificates
+            Entry::Held { index, key, .. } => self.held.get(*index).is_some_and(|held| {
+                key.allows_issuing(held.stated_authority)
                     && issued_while_its_issuer_was_valid(
                         held.validity_readings(),
                         certificate.validity_readings(),
