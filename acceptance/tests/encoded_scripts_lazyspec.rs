@@ -29,6 +29,7 @@ const DETECTED: &str = "Test.Script.UNOFFICIAL";
 const SCRIPT: &[u8] = b"Set shell = CreateObject(\"WScript.Shell\")\r\nshell.Run \"a@b\"\t'<%>\r\n";
 const UNPROVED: &str = "--unproved-extra-content";
 const DAMAGED: &str = "damaged-structure";
+const NOT_READ: &str = "encoded-script";
 const SWITCHED_OFF: &[u8] = b"OTHER:0x7fbd:\n";
 
 fn databases(test: &str, switches: Option<&[u8]>) -> (ScratchDirectory, CompiledImage) {
@@ -274,7 +275,7 @@ fn each_encoded_block_wherever_it_stands_is_scanned_as_its_script_alone_in_nativ
             assert!(!holds(&proved, content), "{REQUIREMENT}: {case}");
             assert!(holds(&every, content), "{REQUIREMENT}: {case}");
         }
-        detected_and_nothing_named(&directory, &compiled.image, &file, case);
+        detected(&directory, &compiled.image, &file, case);
     }
 
     blocks_read_two_ways_are_scanned_as_both(REQUIREMENT, &directory, &compiled.image);
@@ -286,25 +287,26 @@ fn each_encoded_block_wherever_it_stands_is_scanned_as_its_script_alone_in_nativ
     );
 }
 
-fn in_each_place(block: &[u8]) -> [Vec<u8>; 6] {
+fn in_texts(block: &[u8]) -> [Vec<u8>; 4] {
+    let xml = b"<?xml version=\"1.0\"?><job><script><![CDATA[".as_slice();
     [
         block.to_vec(),
         [b"' ", block].concat(),
         [&encoded_script(b"x = 1"), b"\r\n".as_slice(), block].concat(),
-        [
-            b"<html><script language=jscript.encode>".as_slice(),
-            block,
-            b"</script></html>",
-        ]
-        .concat(),
-        [b"<html><p>a</p>", block, b"</html>"].concat(),
-        [
-            b"<?xml version=\"1.0\"?><job><script><![CDATA[".as_slice(),
-            block,
-            b"]]></script></job>",
-        ]
-        .concat(),
+        [xml, block, b"]]></script></job>"].concat(),
     ]
+}
+
+fn in_pages(block: &[u8]) -> [Vec<u8>; 2] {
+    let tag = b"<html><script language=jscript.encode>".as_slice();
+    [
+        [tag, block, b"</script></html>"].concat(),
+        [b"<html><p>a</p>", block, b"</html>"].concat(),
+    ]
+}
+
+fn in_each_place(block: &[u8]) -> Vec<Vec<u8>> {
+    [in_texts(block).to_vec(), in_pages(block).to_vec()].concat()
 }
 
 fn characters_are_split_as_each_encoding_splits_them(
@@ -316,7 +318,7 @@ fn characters_are_split_as_each_encoding_splits_them(
         ("code page 932", b"\x93\xfa\xb1\x83\x40".as_slice(), 3),
         ("code page 936", b"\xd6\xd0\x81\x40", 2),
         ("code page 1361", b"\xd0\x65\x8b\x69", 2),
-        ("code page 1361 alone", b"\xd4\xd4\xd0\x65", 3),
+        ("the sign of the euro in code page 936", b"\x80\xd6\xd0", 2),
         ("UTF-8", "é日𝄞".as_bytes(), 4),
         ("GB 18030", b"\x81\x30\xd3\x30\xd6\xd0", 2),
         ("EUC-JP", b"\x8f\xb0\xa1\xc6\xfc\x8e\xb1", 3),
@@ -333,7 +335,8 @@ fn characters_are_split_as_each_encoding_splits_them(
         for file in in_each_place(&block) {
             let every = objects(directory, image, &file, &[UNPROVED]);
             assert!(holds(&every, &script), "{requirement}: {encoding}");
-            detected_and_nothing_named(directory, image, &file, encoding);
+            let found = detected(directory, image, &file, encoding);
+            assert_eq!(found.limits_named, Vec::<String>::new(), "{encoding}");
         }
     }
 }
@@ -379,18 +382,12 @@ fn every_encoding_that_ends_a_block_as_it_states_gives_its_script(
             let found = scanned(directory, image, &file);
             assert_eq!(found.detections, [DETECTED], "{requirement}: {case}");
         }
-        let nested = [b"' ".as_slice(), &encoded_script(&block)].concat();
-        let found = scanned(directory, image, &nested);
-        assert_eq!(found.limits_named, [DAMAGED], "{requirement}: {case}");
     }
 }
 
 fn blocks_read_two_ways_are_scanned_as_both(requirement: &str, directory: &Path, image: &Path) {
     let second = b"WScript.Echo \"another one\"\r\n".as_slice();
     let two_ways = encoded_script_read_two_ways(b"x = 1 '", &[SCRIPT, b" "].concat());
-    let mut one_character_short_in_pairs = two_ways.clone();
-    one_character_short_in_pairs.remove(two_ways.len() - 8 - END.len() - 1);
-    let without_an_end_in_pairs = two_ways[..two_ways.len() - 8 - END.len()].to_vec();
     for (case, before) in [
         ("in a text", b"' ".to_vec()),
         ("in a page", b"<html><script>".to_vec()),
@@ -398,15 +395,9 @@ fn blocks_read_two_ways_are_scanned_as_both(requirement: &str, directory: &Path,
     ] {
         let follows = encoded_script(second);
         let file = [&before, &two_ways, b"\r\n".as_slice(), &follows].concat();
-        detected_and_nothing_named(directory, image, &file, case);
+        detected(directory, image, &file, case);
         let every = objects(directory, image, &file, &[UNPROVED]);
         assert!(holds(&every, second), "{requirement}: {case}");
-
-        for damaged_in_pairs in [&one_character_short_in_pairs, &without_an_end_in_pairs] {
-            let file = [before.as_slice(), damaged_in_pairs].concat();
-            let found = scanned(directory, image, &file);
-            assert_eq!(found.limits_named, [DAMAGED], "{requirement}: {case}");
-        }
     }
 }
 
@@ -543,50 +534,113 @@ fn an_encoded_block_that_is_not_as_its_format_defines_is_named_as_damaged() {
     }
 }
 
-#[test]
-fn a_block_that_another_encoding_may_read_past_its_end_is_named_as_damaged() {
-    let (directory, compiled) = databases("encoded-readings-left", None);
-    let pairs = Filler {
-        bytes: b"\x81\x81",
-        counted_up_to_the_end_inside: 2,
-        counted_up_to_the_last_end: 1,
-    };
-    let block = encoded_script_with_an_end_inside(&[], &pairs, b"x = 1");
-    let end = [b"==".as_slice(), END].concat();
-    let ends_at = block
-        .windows(end.len())
-        .position(|bytes| bytes == end)
-        .unwrap()
-        + end.len();
-    let (whole, goes_on) = block.split_at(ends_at);
-    let next = encoded_script(b"y = 2");
+type Around = fn(&[u8]) -> Vec<u8>;
 
-    for (case, follows, named) in [
-        ("nothing", b"".to_vec(), false),
-        ("words", b"\r\nx = 1".to_vec(), false),
-        ("a block", [b"\r\n", next.as_slice()].concat(), false),
-        ("a block at once", next.clone(), false),
-        ("an escape without its end", goes_on[..4].to_vec(), true),
+#[test]
+fn a_text_is_read_only_where_each_of_its_encoded_blocks_is_plain_whole_and_scanned() {
+    const REQUIREMENT: &str =
+        "A Text Is Read Only Where Each Of Its Encoded Blocks Is Plain, Whole And Scanned";
+    let (directory, compiled) = databases("encoded-plain", None);
+    let harmless = b"MsgBox \"a@b\"\t'<%>\r\n~\x7f".as_slice();
+    let plain = encoded_script(harmless);
+    let checked = |file: &[u8], left_out: &[&str], case: &str| {
+        let found = scanned(&directory, &compiled.image, file);
+        assert_eq!(found.left_out, left_out, "{REQUIREMENT}: {case}");
+        assert_eq!(
+            found.verdict == "clean",
+            left_out.is_empty(),
+            "{REQUIREMENT}: {case}"
+        );
+    };
+    let little = |text: &[u8]| {
+        let wide = in_utf_16(&[b"' ", text].concat(), u16::to_le_bytes);
+        [b"\xff\xfe".as_slice(), &wide].concat()
+    };
+    let around: [(&str, Around); 2] = [
+        ("one", <[u8]>::to_vec),
+        ("among plain ones", |block| {
+            let plain = encoded_script(b"x = 1");
+            [&plain, b"\r\n".as_slice(), block, b"\r\n", &plain].concat()
+        }),
+    ];
+
+    for file in in_each_place(&plain) {
+        checked(&file, &[], "plain");
+    }
+    checked(&little(&plain), &[], "plain in UTF-16");
+    for (case, script) in [
         (
-            "a high byte and the end stated",
-            [b"\x81\x81", &goes_on[2..]].concat(),
-            true,
+            "a letter of a one-byte code page",
+            b"' \xe9\r\nx = 1".as_slice(),
         ),
-        (
-            "a high byte and an end",
-            [b"\x81\x81", &goes_on[1..]].concat(),
-            true,
-        ),
-        (
-            "a block behind a high byte",
-            [b"\x81", next.as_slice()].concat(),
-            true,
-        ),
+        ("a character in UTF-8", "' 日\r\nx = 1".as_bytes()),
+        ("an escape character", b"' \x1b$B\r\nx = 1"),
+        ("a shift to other characters", b"' \x0e\x0f\r\nx = 1"),
+        ("a byte of zero", b"' \0\r\nx = 1"),
+        ("a form feed", b"' \x0c\r\nx = 1"),
     ] {
-        let file = [b"' ".as_slice(), whole, &follows].concat();
-        let found = scanned(&directory, &compiled.image, &file);
-        let expected: &[&str] = if named { &[DAMAGED] } else { &[] };
-        assert_eq!(found.limits_named, expected, "{case}");
+        let block = encoded_script(script);
+        for (how_many, around) in around {
+            let case = format!("{case}, {how_many}");
+            for file in in_texts(&around(&block)) {
+                checked(&file, &[NOT_READ], &case);
+            }
+            checked(&little(&around(&block)), &[NOT_READ], &case);
+            for file in in_pages(&around(&block)) {
+                checked(&file, &[], &case);
+            }
+        }
+    }
+    checked(
+        &[b"\xff\xfe' \0".as_slice(), &with_a_wide_character()].concat(),
+        &[NOT_READ],
+        "a wide character in UTF-16",
+    );
+    for file in in_texts(&with_line_ends(&plain)) {
+        checked(&file, &[NOT_READ], "line ends between the characters");
+    }
+    inside_the_script_of_another_block(REQUIREMENT, &checked);
+    scripts_left_out_by_a_limit(REQUIREMENT, &directory, &compiled.image, &plain);
+}
+
+fn with_a_wide_character() -> Vec<u8> {
+    let block = in_utf_16(&encoded_script(b"' ?"), u16::to_le_bytes);
+    let last = block.len() - 2 * (8 + END.len()) - 2;
+    [&block[..last], b"\xe5\x65", &block[last + 2..]].concat()
+}
+
+fn inside_the_script_of_another_block(requirement: &str, checked: &dyn Fn(&[u8], &[&str], &str)) {
+    let plain = encoded_script(b"MsgBox 1");
+    let other = encoded_script(b"' \x1b$B\r\nx = 1");
+    for (case, inside, left_out) in [
+        ("a plain block", plain, [].as_slice()),
+        ("another block", other, &[NOT_READ]),
+    ] {
+        for held in in_each_place(&inside) {
+            let block = encoded_script(&held);
+            for file in in_each_place(&block) {
+                checked(&file, left_out, &format!("{requirement}: {case}"));
+            }
+        }
+    }
+}
+
+fn scripts_left_out_by_a_limit(requirement: &str, directory: &Path, image: &Path, block: &[u8]) {
+    let input = directory.join("limited");
+    for (option, files) in [
+        ("--limits.extra-content-objects=0", in_texts(block).to_vec()),
+        ("--memory.extra-content=0B", in_texts(block).to_vec()),
+        ("--limits.extra-content-work=0ms", vec![block.to_vec()]),
+    ] {
+        for file in files {
+            write_file(&input, &file).unwrap();
+            let record = native_scan(image, &[option], &input).unwrap();
+            let named = record["findings"].as_array().unwrap();
+            assert!(
+                named.iter().any(|finding| finding["what"] == NOT_READ),
+                "{requirement}: {option}: {named:?}"
+            );
+        }
     }
 }
 
@@ -616,9 +670,8 @@ fn encoded_scripts_are_named_as_not_scanned_where_the_databases_switch_their_dec
     assert_eq!(without_a_block.verdict, "clean", "{REQUIREMENT}");
 }
 
-fn detected_and_nothing_named(directory: &Path, image: &Path, file: &[u8], case: &str) {
+fn detected(directory: &Path, image: &Path, file: &[u8], case: &str) -> Scanned {
     let native = scanned(directory, image, file);
     assert!(native.detections.contains(&DETECTED.to_owned()), "{case}");
-    assert_eq!(native.limits_named, Vec::<String>::new(), "{case}");
-    assert_eq!(native.left_out, Vec::<String>::new(), "{case}");
+    native
 }

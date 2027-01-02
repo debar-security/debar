@@ -211,6 +211,9 @@ pub(crate) struct Layer<'o> {
     pub(crate) picture_fingerprint: Option<u64>,
     pub(crate) own_bytes_search: Option<OwnBytesSearch>,
     pub(crate) encoded_script_at: Option<u64>,
+    pub(crate) encoded_scripts_are_named: bool,
+    pub(crate) hands_on_encoded_scripts: bool,
+    pub(crate) lies_in_an_encoded_script: bool,
     pub(crate) bytes_its_parts_carry: BytesPartsCarry,
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
     pub(crate) installers_its_search_answers_for: NotedByOffset<()>,
@@ -244,6 +247,7 @@ pub(crate) struct PlaceInTheTree {
     nearest_object: LayerId,
     kinds_above: Vec<ObjectKind>,
     reading_of_other_parts: Option<ReadingId>,
+    lies_in_an_encoded_script: bool,
     within: Within,
 }
 
@@ -341,6 +345,9 @@ impl<'o> Layer<'o> {
             picture_fingerprint: None,
             own_bytes_search: None,
             encoded_script_at: None,
+            encoded_scripts_are_named: false,
+            hands_on_encoded_scripts: false,
+            lies_in_an_encoded_script: parent.is_some_and(Self::its_parts_lie_in_an_encoded_script),
             bytes_its_parts_carry: BytesPartsCarry::default(),
             objects_its_search_found: Vec::new(),
             installers_its_search_answers_for: NotedByOffset::default(),
@@ -373,6 +380,12 @@ impl<'o> Layer<'o> {
             program_executable: ProgramExecutable::NotRead,
             blocks_programs_read: None,
         }
+    }
+
+    const fn its_parts_lie_in_an_encoded_script(&self) -> bool {
+        self.lies_in_an_encoded_script
+            || self.hands_on_encoded_scripts
+            || matches!(self.kind, Some(ObjectKind::ScriptEncoded))
     }
 
     fn object_its_children_lie_in(&self) -> LayerId {
@@ -510,6 +523,7 @@ impl<'o> Layers<'o> {
             place.parent_depth.saturating_add(1)
         };
         child.reading_of_other_parts = place.reading_of_other_parts;
+        child.lies_in_an_encoded_script = place.lies_in_an_encoded_script;
         child.within = place.within;
         child.place = Some(place);
         self.take_up(child, work);
@@ -571,6 +585,7 @@ impl<'o> Layers<'o> {
             nearest_object: self.nearest_object(),
             kinds_above: chain.kinds_holding_each_other_up().collect(),
             reading_of_other_parts: current.reading_of_other_parts,
+            lies_in_an_encoded_script: current.its_parts_lie_in_an_encoded_script(),
             within: current.within.of_a_part(),
         }
     }

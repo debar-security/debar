@@ -55,7 +55,7 @@ use crate::account_of_an_object::{
 };
 use crate::archives_ending_the_object::{
     EndingArchiveSearch, MarkLeftUnopened, MarksNamedIn, admitting_only_archives_ending,
-    admitting_only_kinds_acting_in, holds_encoded_scripts,
+    admitting_only_kinds_acting_in, holds_encoded_data, holds_encoded_scripts,
 };
 use crate::behind_the_end::Recognised;
 use crate::byte_store::{KeptBytes, KeptBytesMeteredBy, KeptBytesSettings, WhenMemoryIsFull};
@@ -78,10 +78,10 @@ use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::names_held_back::{MetIn, Name, NamesHeldBack};
 use crate::not_scanned::{
     ACCOUNT_NOT_CHECKED, ASKED_FOR_PAST_THE_ROOM, BINHEX_FILE_NOT_OPENED, BYTES_IN_USE,
-    ContentNotScanned, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
-    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff, WhatWasNotScanned,
-    format_left_unopened, kind_left_unopened, left_by_a_switch, left_unscanned_by,
-    opened_only_with, volume_left_unopened, xml_document_left_unopened,
+    ContentNotScanned, ENCODED_SCRIPT_NOT_READ, LONGEST_START_TESTED, LeftUnscanned,
+    NotScannedCause, OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff,
+    WhatWasNotScanned, format_left_unopened, kind_left_unopened, left_by_a_switch,
+    left_unscanned_by, opened_only_with, volume_left_unopened, xml_document_left_unopened,
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::opened_stretches::{FirstFind, ItsEnd, OpenedInOrder, OpenedStretches};
@@ -704,7 +704,8 @@ impl Child {
             Self::Trusted if object.trusted => Some(PartOutcome::TrustedWithItsObject),
             Self::Scanned | Self::Trusted => Some(PartOutcome::Scanned),
             Self::Refused(limit) => Some(PartOutcome::Refused(limit)),
-            Self::Queued | Self::LeftOutOfTheQueue => Some(PartOutcome::Queued),
+            Self::Queued => Some(PartOutcome::Queued),
+            Self::LeftOutOfTheQueue => Some(PartOutcome::LeftOutOfTheQueue),
             Self::FailedOnItsOwn => Some(PartOutcome::FailedOnItsOwn),
             Self::Aborted => None,
         }
@@ -2412,13 +2413,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.note_an_unopened_kind(kind)?;
             return Ok(Flow::Continue);
         }
-        self.current_mut()
+        let current = self.current_mut();
+        current.encoded_scripts_are_named |= current.lies_in_an_encoded_script;
+        current
             .bytes
             .note_the_mark_it_was_recognised_by(Some(first_at));
-        let flow = self.run_those_for(kind, self.modules.for_kind(kind, Stage::BeforeOwnBytes));
+        let flow = self.encoded_scripts_handed_on(kind);
         self.current_mut()
             .bytes
             .note_the_mark_it_was_recognised_by(None);
+        flow
+    }
+
+    fn encoded_scripts_handed_on(&mut self, kind: ObjectKind) -> Result<Flow, ScanFailure> {
+        self.current_mut().hands_on_encoded_scripts = true;
+        let flow = self.run_those_for(kind, self.modules.for_kind(kind, Stage::BeforeOwnBytes));
+        self.current_mut().hands_on_encoded_scripts = false;
         flow
     }
 
@@ -2720,6 +2730,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead { trust_judgement })) => {
                 self.every_embedded_certificate_read(run, trust_judgement)?
             }
+            Ok(Some(ModuleOutput::EveryEncodedScriptRead)) => {
+                self.current_mut().encoded_scripts_are_named = false;
+                Flow::Continue
+            }
             Ok(Some(ModuleOutput::EmbeddedCertificatesUnreadable { at })) => {
                 self.record_fact(Fact::BrokenStructure { at });
                 Flow::Continue
@@ -2801,7 +2815,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | ModuleOutput::EmbeddedCertificatesUnreadable { .. }
             | ModuleOutput::ListedMember(_)
             | ModuleOutput::HookPoint { .. }
-            | ModuleOutput::MemberHandedOnFrom { .. } => false,
+            | ModuleOutput::MemberHandedOnFrom { .. }
+            | ModuleOutput::EveryEncodedScriptRead => false,
         }
     }
 
@@ -2909,7 +2924,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     | ModuleOutput::HookPoint { .. }
                     | ModuleOutput::TextWithLinks(_)
                     | ModuleOutput::ListedMember(_)
-                    | ModuleOutput::MemberHandedOnFrom { .. } => break,
+                    | ModuleOutput::MemberHandedOnFrom { .. }
+                    | ModuleOutput::EveryEncodedScriptRead => break,
                 }
             }
             scan.end_signature_trusts_work();
@@ -3305,6 +3321,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .leaving_no_place_beyond_the_reference(no_place_beyond_the_reference)
             .scanned_for(self.scanned_for)
             .scanning(self.content.being_scanned())
+            .lying_in_an_encoded_script(self.current().lies_in_an_encoded_script)
             .read_as_told_by(self.current().arrival.listing())
             .holding_a_script_within(room_for_a_script)
             .whose_member_is(if self.layers.current_is_a_fragment() {
@@ -4520,6 +4537,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             && !KINDS_OPENED_AND_NAMED_ALL_THE_SAME.contains(&kind)
             && self.switch_leaving_unopened(kind)?.is_none()
         {
+            if kind == ObjectKind::ScriptEncoded {
+                self.current_mut().encoded_scripts_are_named = true;
+            }
             return Ok(());
         }
         self.note_an_unopened_kind(kind)
@@ -6253,7 +6273,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 && self.modules.claim(kind)
                 && self.switch_leaving_unopened(kind)?.is_none()
             {
-                self.current_mut().encoded_script_at = at;
+                let are_named = holds_encoded_data(self.current_kind())
+                    && !self.layers.current_is_a_page_of_a_script_beside_it();
+                let current = self.current_mut();
+                current.encoded_script_at = at;
+                current.encoded_scripts_are_named = are_named;
                 continue;
             }
             if let Some(unopened) = kind_left_unopened(kind) {
@@ -7281,10 +7305,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.record_fact(Fact::BrokenStructure { at: broken.at });
             self.limit_reached_silently(Limit::DamagedStructure);
         }
+        self.name_the_encoded_scripts_not_read();
         if flow.is_err() || self.ledger.scan_time_spent() {
             self.layers.mark_each_from_the_current_up_not_to_be_cached();
         }
         self.finish_layer();
+    }
+
+    fn name_the_encoded_scripts_not_read(&mut self) {
+        if std::mem::take(&mut self.current_mut().encoded_scripts_are_named) {
+            self.record_left_unscanned(ENCODED_SCRIPT_NOT_READ);
+        }
     }
 
     fn finish_layer(&mut self) {

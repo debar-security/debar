@@ -137,7 +137,16 @@ impl<'o> PartSource<'o> for Scripts<'o> {
                         None => Next::Nothing,
                     };
                 }
-                Next::Blocks(blocks) => return blocks.next(context),
+                Next::Blocks(blocks) => {
+                    if let Some(script) = blocks.next(context)? {
+                        return Ok(Some(script));
+                    }
+                    let every_block_is_read = blocks.every_block_is_read();
+                    self.next = Next::Nothing;
+                    if every_block_is_read {
+                        return Ok(Some(ModuleOutput::EveryEncodedScriptRead));
+                    }
+                }
                 Next::Nothing => return Ok(None),
             }
         }

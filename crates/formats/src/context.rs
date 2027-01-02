@@ -44,6 +44,7 @@ pub struct ModuleContext<'s> {
     largest_vba_module: Option<u64>,
     deepest_rtf_object_data: u64,
     found_inside_another: bool,
+    lies_in_an_encoded_script: bool,
     facts_wanted: bool,
     records_wanted: bool,
     current_kind: ObjectKind,
@@ -410,9 +411,23 @@ pub enum PartOutcome {
     TrustedWithItsObject,
     Refused(Limit),
     Queued,
+    LeftOutOfTheQueue,
     FailedOnItsOwn,
     StoppedByWhatIsSetAside,
     StoppedByAProgram,
+}
+
+impl PartOutcome {
+    pub(crate) const fn is_taken_by_the_scan(self) -> bool {
+        match self {
+            Self::Scanned | Self::TrustedWithItsObject | Self::Queued => true,
+            Self::Refused(_)
+            | Self::LeftOutOfTheQueue
+            | Self::FailedOnItsOwn
+            | Self::StoppedByWhatIsSetAside
+            | Self::StoppedByAProgram => false,
+        }
+    }
 }
 
 impl<'s> ModuleContext<'s> {
@@ -438,6 +453,7 @@ impl<'s> ModuleContext<'s> {
             largest_vba_module: object.largest_vba_module,
             deepest_rtf_object_data: object.deepest_rtf_object_data,
             found_inside_another: object.found_inside_another,
+            lies_in_an_encoded_script: false,
             facts_wanted: object.facts_wanted,
             records_wanted: object.records_wanted,
             current_kind: object.current_kind,
@@ -654,6 +670,16 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub const fn content_being_scanned(&self) -> ContentBeingScanned {
         self.content_being_scanned
+    }
+
+    #[must_use]
+    pub const fn lying_in_an_encoded_script(mut self, lies_in_one: bool) -> Self {
+        self.lies_in_an_encoded_script = lies_in_one;
+        self
+    }
+
+    pub(crate) const fn lies_in_an_encoded_script(&self) -> bool {
+        self.lies_in_an_encoded_script
     }
 
     #[must_use]

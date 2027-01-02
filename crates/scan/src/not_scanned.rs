@@ -88,6 +88,11 @@ pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnsca
     cause: NotScannedCause::Limit,
 };
 
+pub(crate) const ENCODED_SCRIPT_NOT_READ: LeftUnscanned = LeftUnscanned {
+    what: ENCODED_SCRIPT,
+    cause: NotScannedCause::NotBuilt,
+};
+const ENCODED_SCRIPT: &str = "encoded-script";
 pub(crate) const BINHEX_FILE_NOT_OPENED: LeftUnscanned = LeftUnscanned {
     what: "binhex-file",
     cause: NotScannedCause::NotBuilt,
@@ -215,7 +220,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::Uuencoded => Some(content_shown_by(UUENCODED_FILE, Structure::UuencodedLines)),
         ObjectKind::UuencodedDataInAText => Some(content(UUENCODED_FILE)),
         ObjectKind::ScriptEncoded | ObjectKind::EncodedScriptInAText => {
-            Some(content("encoded-script"))
+            Some(content(ENCODED_SCRIPT))
         }
         ObjectKind::CryptFf => Some(content("cryptff-file")),
         ObjectKind::RichText => Some(content("rtf-document")),

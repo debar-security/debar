@@ -13,6 +13,13 @@ pub struct ScriptRead {
     pub ends_at: u64,
     pub is_whole: bool,
     pub held_a_high_byte: bool,
+    pub is_plain: bool,
+}
+
+impl ScriptRead {
+    pub const fn is_whole_and_plain(self) -> bool {
+        self.is_whole && self.is_plain
+    }
 }
 
 pub fn script_of(
@@ -27,6 +34,7 @@ pub fn script_of(
     let mut counted = 0u64;
     let mut held_a_high_byte = false;
     let mut is_damaged = false;
+    let mut is_plain = true;
     let mut ended = None;
     while let Some(unit) = characters.unit()? {
         if counted >= block.length() && !is_a_line_end(unit) {
@@ -39,6 +47,7 @@ pub fn script_of(
             break;
         }
         let character = characters.next(unit)?;
+        is_plain &= character.is_plain();
         match character {
             Character::LineEnd => {}
             Character::Written(written) => {
@@ -70,6 +79,7 @@ pub fn script_of(
         ends_at: ended.unwrap_or(characters.at()),
         is_whole: ended.is_some() && counted == block.length() && !is_damaged,
         held_a_high_byte,
+        is_plain,
     })
 }
 

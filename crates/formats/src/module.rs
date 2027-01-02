@@ -266,6 +266,7 @@ pub enum ModuleOutput<'o> {
         executable: Rc<ExecutableFacts>,
     },
     TextWithLinks(Vec<u8>),
+    EveryEncodedScriptRead,
 }
 
 impl ModuleOutput<'_> {

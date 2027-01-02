@@ -1,5 +1,7 @@
 use crate::encoded_scripts::alphabet::{ESCAPE, escaped};
-use crate::encoded_scripts::block_of_a_text::{Block, BlockEnd, MarkFound, block_starts_at};
+use crate::encoded_scripts::block_of_a_text::{
+    Block, CHARACTERS_TO_LOOK_FOR_AN_END, MarkFound, block_ends_at, block_starts_at,
+};
 use crate::encoded_scripts::splitting_rule::{
     CharacterTaken, MOST_BYTES_OF_A_CHARACTER, SplittingRule,
 };
@@ -7,6 +9,8 @@ use crate::encoded_text::{Characters, EncodedDataInAText};
 use crate::module::ModuleError;
 
 const FIRST_HIGH_CHARACTER: u16 = 0x80;
+const FIRST_PRINTED_CHARACTER: u8 = b' ';
+const LAST_ONE_BYTE_CHARACTER: u8 = 0x7f;
 const CHARACTERS_CHARGED_TOGETHER: u64 = 256;
 const CHARACTERS_TO_SPLIT_ONE_OFF: u64 = 2;
 
@@ -44,6 +48,14 @@ impl Character {
             Self::Escape(_) => 2,
             Self::High(character) => character.taken.counted,
         }
+    }
+
+    pub const fn is_plain(self) -> bool {
+        matches!(
+            self,
+            Self::Written(b'\t' | FIRST_PRINTED_CHARACTER..=LAST_ONE_BYTE_CHARACTER)
+                | Self::Escape(Some(_))
+        )
     }
 
     pub const fn is_one_the_encoder_writes(self) -> bool {
@@ -129,12 +141,8 @@ impl<'t, 'o> CharactersOfABlock<'t, 'o> {
     }
 
     pub fn the_block_ends_here(&mut self) -> Result<Option<u64>, ModuleError> {
-        self.also_read(BlockEnd::CHARACTERS_CHARGED)?;
-        Ok(BlockEnd::WithItsChecksum.ends_at(self.text, self.block.characters(), self.at)?)
-    }
-
-    pub fn an_end_stands_here(&mut self) -> Result<Option<u64>, ModuleError> {
-        Ok(BlockEnd::BehindItsChecksum.ends_at(self.text, self.block.characters(), self.at)?)
+        self.also_read(CHARACTERS_TO_LOOK_FOR_AN_END)?;
+        Ok(block_ends_at(self.text, self.block.characters(), self.at)?)
     }
 
     pub fn another_block_starts_at(&mut self, at: u64) -> Result<bool, ModuleError> {

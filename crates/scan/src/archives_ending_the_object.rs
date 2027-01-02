@@ -201,7 +201,7 @@ impl MarkNaming {
     }
 }
 
-fn holds_encoded_data(kind: ObjectKind) -> bool {
+pub(crate) fn holds_encoded_data(kind: ObjectKind) -> bool {
     kind == ObjectKind::Uuencoded || KINDS_OF_PLAIN_TEXT.contains(&kind)
 }
 

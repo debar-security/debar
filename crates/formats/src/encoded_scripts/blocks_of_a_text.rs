@@ -6,10 +6,10 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{DecodingEnd, ReadFrom, WhereItLies};
 use crate::byte_store::{Production, StoreError};
-use crate::context::{ContentBeingScanned, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
+use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome};
 use crate::encoded_scripts::block_of_a_text::{Block, MarkFound};
 use crate::encoded_scripts::marks_in_a_text::MarksInAText;
-use crate::encoded_scripts::readings_of_a_block::readings_of;
+use crate::encoded_scripts::readings_of_a_block::whole_readings_of;
 use crate::encoded_scripts::script_of_a_block::{ScriptRead, script_of};
 use crate::encoded_scripts::splitting_rule::SplittingRule;
 use crate::limits::Limit;
@@ -34,6 +34,7 @@ pub struct BlocksOfAText<'o> {
     marks: MarksInAText<'o>,
     a_mark_alone: MarkNoBlockFollows,
     also_whole_split_by: VecDeque<ReadingLeft>,
+    every_block_is_read: bool,
 }
 
 impl<'o> BlocksOfAText<'o> {
@@ -46,21 +47,31 @@ impl<'o> BlocksOfAText<'o> {
         Self {
             a_mark_alone,
             also_whole_split_by: VecDeque::new(),
+            every_block_is_read: true,
             marks: MarksInAText::from(text.clone().read_again_and_metered_by(beyond.work()), at),
         }
+    }
+
+    pub const fn every_block_is_read(&self) -> bool {
+        self.every_block_is_read
     }
 
     pub fn next(
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        self.every_block_is_read &= context
+            .last_part()
+            .is_none_or(PartOutcome::is_taken_by_the_scan);
         let Some(mut beyond) = context.beyond_the_reference() else {
+            self.every_block_is_read = false;
             return Ok(None);
         };
         let script = self.next_script(&mut beyond);
         if self.a_mark_alone == MarkNoBlockFollows::IsDamage
             && self.marks.passed_a_mark_no_block_follows()
         {
+            self.every_block_is_read = false;
             beyond.reached_silently(Limit::DamagedStructure);
         }
         let limit = match script {
@@ -79,6 +90,7 @@ impl<'o> BlocksOfAText<'o> {
             }
             Err(error) => return Err(error),
         };
+        self.every_block_is_read = false;
         self.marks.go_on_from(u64::MAX);
         let owed = beyond.content_owed();
         beyond.left_out_under(limit).settles(owed);
@@ -126,29 +138,23 @@ impl<'o> BlocksOfAText<'o> {
         &mut self,
         mark: MarkFound,
         block: Block,
-        beyond: &mut ModuleContext,
+        beyond: &ModuleContext,
     ) -> Result<(ScriptRead, Box<dyn Production>), ModuleError> {
         let (each_byte_alone, script) =
             self.decoded_with(block, SplittingRule::EachByteAlone, beyond)?;
-        let readings = readings_of(block, each_byte_alone, self.marks.characters())?;
-        self.marks.go_on_from(readings.go_on_at(each_byte_alone));
-        if readings.another_may_go_on {
-            beyond.reached_silently(Limit::DamagedStructure);
-        }
-        let Some((first, others)) = readings.whole.split_first() else {
+        self.every_block_is_read &= each_byte_alone.is_whole_and_plain();
+        let whole = whole_readings_of(block, each_byte_alone, self.marks.characters())?;
+        self.marks.go_on_from(each_byte_alone.ends_at);
+        let Some((first, others)) = whole.split_first() else {
             return Ok((each_byte_alone, script));
         };
-        match beyond.content_being_scanned() {
-            ContentBeingScanned::Required => {
-                self.also_whole_split_by
-                    .extend(others.iter().map(|other| ReadingLeft {
-                        mark,
-                        block,
-                        rule: other.rule,
-                    }));
-            }
-            ContentBeingScanned::Extra if others.is_empty() => {}
-            ContentBeingScanned::Extra => beyond.reached_silently(Limit::DamagedStructure),
+        if !beyond.lies_in_an_encoded_script() {
+            self.also_whole_split_by
+                .extend(others.iter().map(|other| ReadingLeft {
+                    mark,
+                    block,
+                    rule: other.rule,
+                }));
         }
         if first.rule == SplittingRule::EachByteAlone {
             return Ok((each_byte_alone, script));

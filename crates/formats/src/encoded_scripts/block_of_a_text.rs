@@ -1,6 +1,5 @@
 use debar_platform::input::InputError;
 
-use crate::encoded_scripts::alphabet::escaped;
 use crate::encoded_scripts::length_field::{LENGTH_CHARACTERS, base64_value, length_stated_in};
 use crate::encoded_scripts::mark::MARK;
 use crate::encoded_text::{Characters, EncodedDataInAText};
@@ -9,6 +8,7 @@ use crate::module::ObjectWindow;
 const LENGTH_ENDS: &[u8] = b"==";
 const BLOCK_ENDS: &[u8] = b"==^#~@";
 const CHARACTERS_BEFORE_A_BLOCK: u64 = 14;
+pub const CHARACTERS_TO_LOOK_FOR_AN_END: u64 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MarkFound {
@@ -81,66 +81,26 @@ impl Block {
     pub const fn length(&self) -> u64 {
         self.length
     }
+}
 
-    pub fn end_at(
-        &self,
-        text: &mut EncodedDataInAText<'_>,
-        ends_at: u64,
-    ) -> Result<EndOfAWholeBlock, InputError> {
-        let follows = self.characters.unit_at(text, ends_at)?;
-        let mark = MarkFound {
-            at: ends_at,
-            characters: self.characters,
-        };
-        Ok(EndOfAWholeBlock {
-            ends_at,
-            an_escaped_character_follows: follows
-                .and_then(|unit| u8::try_from(unit).ok())
-                .is_some_and(|character| escaped(character).is_some())
-                && block_starts_at(text, mark)?.is_none(),
-        })
+pub fn block_ends_at(
+    text: &mut EncodedDataInAText<'_>,
+    characters: Characters,
+    checksum_at: u64,
+) -> Result<Option<u64>, InputError> {
+    let checksum_ends_at = characters.place(checksum_at, LENGTH_CHARACTERS);
+    if !holds(text, characters, checksum_ends_at, BLOCK_ENDS)? {
+        return Ok(None);
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EndOfAWholeBlock {
-    pub ends_at: u64,
-    pub an_escaped_character_follows: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BlockEnd {
-    WithItsChecksum,
-    BehindItsChecksum,
-}
-
-impl BlockEnd {
-    pub const CHARACTERS_CHARGED: u64 = 2;
-
-    pub fn ends_at(
-        self,
-        text: &mut EncodedDataInAText<'_>,
-        characters: Characters,
-        at: u64,
-    ) -> Result<Option<u64>, InputError> {
-        let checksum = match self {
-            Self::WithItsChecksum => LENGTH_CHARACTERS,
-            Self::BehindItsChecksum => 0,
-        };
-        let checksum_ends_at = characters.place(at, checksum);
-        if !holds(text, characters, checksum_ends_at, BLOCK_ENDS)? {
+    for index in 0..LENGTH_CHARACTERS {
+        if !characters
+            .unit_at(text, characters.place(checksum_at, index))?
+            .is_some_and(is_base64)
+        {
             return Ok(None);
         }
-        for index in 0..checksum {
-            if !characters
-                .unit_at(text, characters.place(at, index))?
-                .is_some_and(is_base64)
-            {
-                return Ok(None);
-            }
-        }
-        Ok(Some(characters.place(checksum_ends_at, BLOCK_ENDS.len())))
     }
+    Ok(Some(characters.place(checksum_ends_at, BLOCK_ENDS.len())))
 }
 
 impl Characters {
