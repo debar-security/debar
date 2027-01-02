@@ -12,6 +12,9 @@ use crate::object::Object;
 
 const SYMBOL_LOOKAHEAD_BITS: u32 = 16;
 const CODE_LENGTH_LOOKAHEAD_BITS: u32 = 7;
+const LITERAL_BITS_READ_AT_ONE_LOOK: usize = 9;
+const DISTANCE_BITS_READ_AT_ONE_LOOK: usize = 6;
+const CODE_LENGTH_BITS_READ_AT_ONE_LOOK: usize = 7;
 const LITERAL_SYMBOLS: usize = 288;
 const DISTANCE_SYMBOLS: usize = 32;
 const CODE_LENGTH_SYMBOLS: usize = 19;
@@ -64,14 +67,21 @@ struct Codes {
     distance: MszipCode,
 }
 
+#[derive(Clone, Copy, Default)]
+struct BitsHeld {
+    buffer: u64,
+    left: u32,
+    after_the_input: u32,
+}
+
 pub struct MszipFrames<'o> {
     input: DecoderInput<'o>,
     failed: bool,
     repaired: bool,
     passed_over_bytes: bool,
-    bit_buffer: u64,
-    bits_left: u32,
-    bits_after_the_input: u32,
+    bits: BitsHeld,
+    bits_to_go_back_to: BitsHeld,
+    furthest_packed_byte_read: u64,
     window: DecoderHistory,
     window_position: usize,
     flushed: usize,
@@ -89,10 +99,11 @@ impl FolderFrames for MszipFrames<'_> {
     }
 
     fn packed_bytes_read(&self) -> u64 {
-        let buffered = self.bits_left.saturating_sub(self.bits_after_the_input) / u8::BITS;
+        let buffered = self.bits.left.saturating_sub(self.bits.after_the_input) / u8::BITS;
         self.input
             .bytes_of_the_input_handed_out()
             .saturating_sub(u64::from(buffered))
+            .max(self.furthest_packed_byte_read)
     }
 
     fn passed_over_bytes_between_frames(&self) -> bool {
@@ -114,6 +125,7 @@ impl FolderFrames for MszipFrames<'_> {
         }
         self.window_position = 0;
         self.flushed = 0;
+        self.look_for_the_next_frame_from_here_if_this_one_fails();
         let frame = match self.inflate() {
             Ok(()) => Frame::Decoded {
                 length: self.flushed,
@@ -121,6 +133,7 @@ impl FolderFrames for MszipFrames<'_> {
             Err(Halt::Input(error)) => return Err(error),
             Err(Halt::Malformed) => {
                 self.repair();
+                self.go_back_to_look_for_the_next_frame()?;
                 Frame::Decoded {
                     length: FRAME_BYTES,
                 }
@@ -143,9 +156,9 @@ impl<'o> MszipFrames<'o> {
             failed: false,
             repaired: false,
             passed_over_bytes: false,
-            bit_buffer: 0,
-            bits_left: 0,
-            bits_after_the_input: 0,
+            bits: BitsHeld::default(),
+            bits_to_go_back_to: BitsHeld::default(),
+            furthest_packed_byte_read: 0,
             window,
             window_position: 0,
             flushed: 0,
@@ -162,8 +175,19 @@ impl<'o> MszipFrames<'o> {
         self.flushed = FRAME_BYTES;
     }
 
+    const fn look_for_the_next_frame_from_here_if_this_one_fails(&mut self) {
+        self.bits_to_go_back_to = self.bits;
+        self.input.may_go_back_to_here();
+    }
+
+    fn go_back_to_look_for_the_next_frame(&mut self) -> Result<(), InputError> {
+        self.furthest_packed_byte_read = self.packed_bytes_read();
+        self.bits = self.bits_to_go_back_to;
+        self.input.go_back_in_the_run_held()
+    }
+
     fn frame_mark(&mut self) -> Step<()> {
-        self.skip(self.bits_left & 7);
+        self.skip(self.bits.left & 7);
         let mut after_c = false;
         let mut searched = 0u64;
         loop {
@@ -193,6 +217,7 @@ impl<'o> MszipFrames<'o> {
                     self.coded_block(&codes)?;
                 }
                 DYNAMIC_BLOCK => {
+                    self.look_for_the_next_frame_from_here_if_this_one_fails();
                     let codes = self.dynamic_codes()?;
                     self.coded_block(&codes)?;
                 }
@@ -218,10 +243,10 @@ impl<'o> MszipFrames<'o> {
     }
 
     fn stored_block(&mut self) -> Step<()> {
-        self.skip(self.bits_left & 7);
+        self.skip(self.bits.left & 7);
         let mut sizes = [0u8; 4];
         let mut filled = 0usize;
-        while self.bits_left >= 8 {
+        while self.bits.left >= 8 {
             let Some(slot) = sizes.get_mut(filled) else {
                 return Err(Halt::Malformed);
             };
@@ -282,7 +307,11 @@ impl<'o> MszipFrames<'o> {
                 *slot = u8::try_from(length).unwrap_or(0);
             }
         }
-        let code_length_code = complete(&code_length_lengths, &self.work)?;
+        let code_length_code = full(
+            &code_length_lengths,
+            CODE_LENGTH_BITS_READ_AT_ONE_LOOK,
+            &self.work,
+        )?;
         let total = literal_count.saturating_add(distance_count);
         let mut lengths = Vec::with_capacity(total);
         let mut last_length = 0u8;
@@ -306,6 +335,7 @@ impl<'o> MszipFrames<'o> {
             }
             lengths.resize(filled, value);
         }
+        self.look_for_the_next_frame_from_here_if_this_one_fails();
         let (literal_lengths, distance_lengths) = lengths.split_at(literal_count.min(total));
         let mut literal = [0u8; LITERAL_SYMBOLS];
         for (slot, length) in literal.iter_mut().zip(literal_lengths) {
@@ -316,8 +346,8 @@ impl<'o> MszipFrames<'o> {
             *slot = *length;
         }
         Ok(Codes {
-            literal: complete(&literal, &self.work)?,
-            distance: complete(&distance, &self.work)?,
+            literal: full(&literal, LITERAL_BITS_READ_AT_ONE_LOOK, &self.work)?,
+            distance: full(&distance, DISTANCE_BITS_READ_AT_ONE_LOOK, &self.work)?,
         })
     }
 
@@ -370,7 +400,7 @@ impl<'o> MszipFrames<'o> {
     fn symbol(&mut self, code: &MszipCode, lookahead: u32) -> Step<u16> {
         self.ensure(lookahead)?;
         let symbol = code
-            .symbol(self.bit_buffer, self.input.tally())?
+            .symbol(self.bits.buffer, self.input.tally())?
             .ok_or(Halt::Malformed)?;
         self.remove(symbol.bits);
         Ok(symbol.value)
@@ -387,29 +417,29 @@ impl<'o> MszipFrames<'o> {
         let mask = 1u64
             .checked_shl(count)
             .map_or(u64::MAX, |bit| bit.saturating_sub(1));
-        u32::try_from(self.bit_buffer & mask).unwrap_or(u32::MAX)
+        u32::try_from(self.bits.buffer & mask).unwrap_or(u32::MAX)
     }
 
     fn remove(&mut self, count: u32) {
-        if count > self.bits_left.saturating_sub(self.bits_after_the_input) {
+        if count > self.bits.left.saturating_sub(self.bits.after_the_input) {
             self.input.note_data_taken_past_its_end();
         }
         self.skip(count);
     }
 
     fn skip(&mut self, count: u32) {
-        self.bit_buffer = self.bit_buffer.checked_shr(count).unwrap_or(0);
-        self.bits_left = self.bits_left.saturating_sub(count);
-        self.bits_after_the_input = self.bits_after_the_input.min(self.bits_left);
+        self.bits.buffer = self.bits.buffer.checked_shr(count).unwrap_or(0);
+        self.bits.left = self.bits.left.saturating_sub(count);
+        self.bits.after_the_input = self.bits.after_the_input.min(self.bits.left);
     }
 
     fn ensure(&mut self, count: u32) -> Step<()> {
-        while self.bits_left < count {
+        while self.bits.left < count {
             let byte = self.input_byte()?;
-            self.bit_buffer |= u64::from(byte) << self.bits_left;
-            self.bits_left = self.bits_left.saturating_add(8);
+            self.bits.buffer |= u64::from(byte) << self.bits.left;
+            self.bits.left = self.bits.left.saturating_add(8);
             if self.input.handing_out_bytes_after_its_end() {
-                self.bits_after_the_input = self.bits_after_the_input.saturating_add(8);
+                self.bits.after_the_input = self.bits.after_the_input.saturating_add(8);
             }
         }
         Ok(())
@@ -436,8 +466,8 @@ impl<'o> MszipFrames<'o> {
     }
 }
 
-fn complete(lengths: &[u8], work: &WorkMeter) -> Step<MszipCode> {
-    MszipCode::complete(lengths, work)?.ok_or(Halt::Malformed)
+fn full(lengths: &[u8], read_at_one_look: usize, work: &WorkMeter) -> Step<MszipCode> {
+    MszipCode::full(lengths, read_at_one_look, work)?.ok_or(Halt::Malformed)
 }
 
 fn fixed_codes(work: &WorkMeter) -> Step<Codes> {
@@ -450,7 +480,11 @@ fn fixed_codes(work: &WorkMeter) -> Step<Codes> {
         };
     }
     Ok(Codes {
-        literal: complete(&literal, work)?,
-        distance: complete(&[5u8; DISTANCE_SYMBOLS], work)?,
+        literal: full(&literal, LITERAL_BITS_READ_AT_ONE_LOOK, work)?,
+        distance: full(
+            &[5u8; DISTANCE_SYMBOLS],
+            DISTANCE_BITS_READ_AT_ONE_LOOK,
+            work,
+        )?,
     })
 }

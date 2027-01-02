@@ -13,9 +13,18 @@ pub struct Symbol {
 pub struct MszipCode(PrefixCode);
 
 impl MszipCode {
-    pub fn complete(lengths: &[u8], work: &WorkMeter) -> Result<Option<Self>, InputError> {
+    pub fn full(
+        lengths: &[u8],
+        read_at_one_look: usize,
+        work: &WorkMeter,
+    ) -> Result<Option<Self>, InputError> {
         let code = PrefixCode::canonical(lengths, work)?;
-        Ok((code.shape() == Shape::Complete).then_some(Self(code)))
+        let full = code.shape() == Shape::Complete
+            || Some(code.space_used_in_codes_of(read_at_one_look))
+                == u32::try_from(read_at_one_look)
+                    .ok()
+                    .and_then(|bits| 1u64.checked_shl(bits));
+        Ok(full.then_some(Self(code)))
     }
 
     pub fn symbol(
@@ -48,7 +57,7 @@ mod tests {
     fn a_symbol_read_is_tallied_with_every_bit_of_its_code() {
         let mut lengths: Vec<u8> = (1..=15).collect();
         lengths.push(15);
-        let code = MszipCode::complete(&lengths, &WorkMeter::unlimited())
+        let code = MszipCode::full(&lengths, 9, &WorkMeter::unlimited())
             .unwrap()
             .unwrap();
         for (next_bits, walked) in [(0, 1), (0x0001, 2), (0x7fff, 15)] {
