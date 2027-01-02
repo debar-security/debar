@@ -240,6 +240,11 @@ struct Content {
     only_one_decoding_is_stated: bool,
     is_read_where_it_stands: bool,
     base64: Base64,
+    elsewhere: Option<Box<StartsElsewhere>>,
+}
+
+#[derive(Clone, Default)]
+struct StartsElsewhere {
     letters_in_lines_of_base64: usize,
     lines_with_an_escape: usize,
     header_above: HeaderAbove,
@@ -278,8 +283,9 @@ impl Base64 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum HeaderAbove {
+    #[default]
     Ended,
     MayGoOnToTheNextLineThatIsNoHeader,
     MayGoOnToTheNextHeader,
@@ -727,7 +733,7 @@ impl<'o> GenerousReader<'o> {
         match &mut self.at {
             At::Content(content) if content.base64 != Base64::AsStated => {
                 content.base64_may_start_at_another_place();
-                content.header_above = HeaderAbove::MayGoOnToTheNextHeader;
+                content.elsewhere_too().header_above = HeaderAbove::MayGoOnToTheNextHeader;
             }
             _ => self.may_be_read_in_another_way(),
         }
@@ -750,7 +756,7 @@ impl<'o> GenerousReader<'o> {
             return false;
         }
         content.base64_may_start_at_another_place();
-        content.header_above = HeaderAbove::MayGoOnToTheNextLineThatIsNoHeader;
+        content.elsewhere_too().header_above = HeaderAbove::MayGoOnToTheNextLineThatIsNoHeader;
         true
     }
 
@@ -762,14 +768,14 @@ impl<'o> GenerousReader<'o> {
         let At::Content(text) = &mut self.at else {
             return Ok(true);
         };
-        if text.header_above == HeaderAbove::Ended {
+        if text.header_above() == HeaderAbove::Ended {
             return Ok(true);
         }
         if is_a_content_header(&line.text) {
             if states_a_number_of_bits(&line.text, &self.memory) {
                 text.base64 = Base64::BesideANumberOfBitsFromAnotherPlace;
             } else if !states_plain_text(&line.text) {
-                text.header_above = HeaderAbove::Ended;
+                text.elsewhere_too().header_above = HeaderAbove::Ended;
                 return Ok(false);
             }
         }
@@ -777,16 +783,18 @@ impl<'o> GenerousReader<'o> {
         let ends_the_header = if blank {
             true
         } else if is_a_header(&line.text) {
-            text.header_above = HeaderAbove::MayGoOnToTheNextLineThatIsNoHeader;
+            text.elsewhere_too().header_above = HeaderAbove::MayGoOnToTheNextLineThatIsNoHeader;
             false
         } else {
             let is_folded = matches!(line.text.first(), Some(b' ' | b'\t'));
             !is_folded
-                && std::mem::replace(&mut text.header_above, HeaderAbove::MayGoOnToTheNextHeader)
-                    == HeaderAbove::MayGoOnToTheNextLineThatIsNoHeader
+                && std::mem::replace(
+                    &mut text.elsewhere_too().header_above,
+                    HeaderAbove::MayGoOnToTheNextHeader,
+                ) == HeaderAbove::MayGoOnToTheNextLineThatIsNoHeader
         };
         if line.text.is_empty() && !line.leaves_bytes_out() {
-            text.header_above = HeaderAbove::Ended;
+            text.elsewhere_too().header_above = HeaderAbove::Ended;
         }
         if !ends_the_header {
             return Ok(true);
@@ -807,12 +815,14 @@ impl<'o> GenerousReader<'o> {
         {
             return Ok(true);
         }
-        let fits =
-            u32::try_from(text.may_start_at.len()).is_ok_and(|places| places < self.deepest_level);
+        let fits = u32::try_from(text.elsewhere_too().may_start_at.len())
+            .is_ok_and(|places| places < self.deepest_level);
         if fits {
-            text.may_start_at.push(PlaceItMayStart { at, first_bytes });
+            text.elsewhere_too()
+                .may_start_at
+                .push(PlaceItMayStart { at, first_bytes });
         } else {
-            text.header_above = HeaderAbove::Ended;
+            text.elsewhere_too().header_above = HeaderAbove::Ended;
         }
         Ok(fits)
     }
@@ -1482,14 +1492,15 @@ impl<'o> GenerousReader<'o> {
                 || content.base64 == Base64::WhereSomeReadersDecode)
         {
             charge_work_on(&self.object, line.text.len())?;
-            content.letters_in_lines_of_base64 = content
+            let undone = content.base64 == Base64::BesideANumberOfBitsFromAnotherPlace
+                && holds_an_escape(&line.text);
+            let elsewhere = content.elsewhere_too();
+            elsewhere.letters_in_lines_of_base64 = elsewhere
                 .letters_in_lines_of_base64
                 .saturating_add(letters_of_a_line_of_base64(&line.text));
-            if content.base64 == Base64::BesideANumberOfBitsFromAnotherPlace
-                && holds_an_escape(&line.text)
-            {
-                content.lines_with_an_escape = content.lines_with_an_escape.saturating_add(1);
-            }
+            elsewhere.lines_with_an_escape = elsewhere
+                .lines_with_an_escape
+                .saturating_add(usize::from(undone));
         }
         Ok(())
     }
@@ -1791,17 +1802,20 @@ impl<'o> GenerousReader<'o> {
             is_a_message: false,
             because: ReadBecause::ItMayBeReadSoToo,
         };
+        let Some(elsewhere) = part.elsewhere.as_deref() else {
+            return Ok(());
+        };
         let is_decoded_from_each = part.base64 == Base64::BesideANumberOfBitsFromAnotherPlace;
         if part.base64.may_start_at_another_place()
-            && part.letters_in_lines_of_base64 >= FEWEST_LETTERS_OF_BASE64_NAMED
+            && elsewhere.letters_in_lines_of_base64 >= FEWEST_LETTERS_OF_BASE64_NAMED
         {
             self.may_be_read_in_another_way();
         }
-        let holds_escapes = is_decoded_from_each && part.lines_with_an_escape > 0;
+        let holds_escapes = is_decoded_from_each && elsewhere.lines_with_an_escape > 0;
         if holds_escapes {
             self.account_for(from(part.from, Decoded::QuotedPrintable), None, context)?;
         }
-        for place in part.may_start_at.iter().filter(|place| place.at < to) {
+        for place in elsewhere.may_start_at.iter().filter(|place| place.at < to) {
             let found = from(place.at, Decoded::AsWritten);
             let is_text_the_text_above_holds = match place.first_bytes {
                 FirstBytesThere::AFile => false,
@@ -2142,11 +2156,18 @@ impl Content {
                 && !encodings.as_written,
             is_read_where_it_stands: false,
             base64: Base64::AsStated,
-            letters_in_lines_of_base64: 0,
-            lines_with_an_escape: 0,
-            header_above: HeaderAbove::Ended,
-            may_start_at: Vec::new(),
+            elsewhere: None,
         }
+    }
+
+    fn elsewhere_too(&mut self) -> &mut StartsElsewhere {
+        self.elsewhere.get_or_insert_default()
+    }
+
+    fn header_above(&self) -> HeaderAbove {
+        self.elsewhere
+            .as_ref()
+            .map_or(HeaderAbove::Ended, |elsewhere| elsewhere.header_above)
     }
 
     fn base64_may_start_at_another_place(&mut self) {
