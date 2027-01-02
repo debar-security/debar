@@ -5,21 +5,25 @@
 mod x86_instruction_form;
 
 use debar_formats::{
-    ContentCollected, ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ProgramBounds,
-    ProgramBuffersInMemory, ProgramHost, ScanTimeCharge, TriggerFacts, run_program_charged,
+    ContentCollected, ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ObjectOrigin,
+    ProgramBounds, ProgramBuffersInMemory, ProgramHost, ScanTimeCharge, TriggerFacts,
+    run_program_charged,
 };
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    GlobalSpan, HookRules, HostCall, Indicator, NameClasses, Operand, PointerNumbering,
-    ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
-    SectionRecord, Shift, SignatureProgram, SignatureProgramId, SignaturePrograms, Width,
-    build_program_section,
+    Argument, ArgumentRange, Arithmetic, Comparison, Computation, ContentKinds, ContentScannedAs,
+    DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan, HookRules, HostAnswers, HostCall,
+    HostWord, Indicator, NameClasses, NumbersRecognised, ObjectKind, Operand, OriginAnswers,
+    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
+    ProgramKind, ProgramRules, SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift,
+    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
 use debar_matching::WorkMeter;
 use x86_instruction_form::form;
 
 const FRAME_BYTES: u32 = 96;
 const CONSTANTS_AT: u32 = 64;
+const POINTER_TO_THE_GLOBALS_AT: u32 = CONSTANTS_AT;
+const GLOBALS: i32 = 7;
 const MOST_WORK: u64 = 20_000;
 const STATE_BYTES: u64 = 1 << 16;
 const BUFFER_BYTES: u64 = 1 << 20;
@@ -51,7 +55,7 @@ const COMPARISONS: [Comparison; 4] = [
     Comparison::SignedGreaterOrEqual,
 ];
 const SHIFTS: [Shift; 3] = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic];
-const HOST_CALLS: [HostCall; 18] = [
+const HOST_CALLS: [HostCall; 28] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -70,6 +74,30 @@ const HOST_CALLS: [HostCall; 18] = [
     HostCall::ExecutableOffsetOfAnAddress,
     HostCall::DescribeHost,
     HostCall::CheckIconGroupNames,
+    HostCall::CheckTextAndRefuse,
+    HostCall::CheckTextOfALengthTextsHave,
+    HostCall::RecogniseNumber,
+    HostCall::RecogniseNumberPair,
+    HostCall::DescribeScanSettings,
+    HostCall::DescribeDatabaseSettings,
+    HostCall::DescribeOrigin,
+    HostCall::DocumentObjectBytes,
+    HostCall::ChooseContentKind,
+    HostCall::SwitchInput,
+];
+
+const COMPUTATIONS: [Computation; 11] = [
+    Computation::RefillBuffer,
+    Computation::ByteTwoDigitsSpell,
+    Computation::NumberATextStartsWith,
+    Computation::BinaryLogarithm,
+    Computation::ScaledPower,
+    Computation::ScaledExponential,
+    Computation::ScaledSine,
+    Computation::ScaledCosine,
+    Computation::EntropyOfBytes,
+    Computation::CompareVersions,
+    Computation::HostIsDescribedBy,
 ];
 
 struct Bytes<'b>(&'b [u8]);
@@ -127,7 +155,7 @@ fn instruction(
 ) -> Option<ProgramInstruction> {
     let width = bytes.pick(&WIDTHS)?;
     let destination = bytes.slot();
-    Some(match bytes.byte() % 16 {
+    Some(match bytes.byte() % 17 {
         0 => ProgramInstruction::Arithmetic {
             operation: bytes.pick(&ARITHMETIC)?,
             width,
@@ -216,8 +244,59 @@ fn instruction(
             length: bytes.operand(),
             length_width: Width::Double,
         },
+        15 => computation(bytes, destination, arguments)?,
         _ => ProgramInstruction::Jump {
             to: bytes.index(count),
+        },
+    })
+}
+
+fn computation(
+    bytes: &mut Bytes<'_>,
+    destination: u32,
+    arguments: &mut Vec<Argument>,
+) -> Option<ProgramInstruction> {
+    let first = u32::try_from(arguments.len()).ok()?;
+    let called = bytes.pick(&COMPUTATIONS)?;
+    let widths: &[Width] = match called {
+        Computation::CompareVersions => &[Width::Double, Width::Word, Width::Double, Width::Word],
+        Computation::EntropyOfBytes | Computation::NumberATextStartsWith => {
+            &[Width::Double, Width::Word]
+        }
+        Computation::RefillBuffer => &[
+            Width::Double,
+            Width::Word,
+            Width::Word,
+            Width::Word,
+            Width::Word,
+        ],
+        Computation::BinaryLogarithm
+        | Computation::ByteTwoDigitsSpell
+        | Computation::ScaledPower
+        | Computation::ScaledExponential
+        | Computation::ScaledSine
+        | Computation::ScaledCosine
+        | Computation::HostIsDescribedBy => &[Width::Word; 3],
+    };
+    for width in widths {
+        let value = match (width, bytes.byte() % 2) {
+            (Width::Double, 0) => Operand::Frame(POINTER_TO_THE_GLOBALS_AT),
+            (Width::Double, _) => Operand::FrameAddress(bytes.slot()),
+            _ => Operand::Frame(bytes.slot()),
+        };
+        arguments.push(Argument {
+            value,
+            width: *width,
+            to: 0,
+        });
+    }
+    Some(ProgramInstruction::Host {
+        call: HostCall::Compute(called),
+        width: Width::Word,
+        destination,
+        arguments: ArgumentRange {
+            first,
+            count: u32::try_from(widths.len()).ok()?,
         },
     })
 }
@@ -243,6 +322,43 @@ fn host_call(
     })
 }
 
+fn host_answers() -> HostAnswers {
+    let settings = SettingsAnswer {
+        always: 1,
+        in_force: vec![SettingBits {
+            setting: SettingInForce::EveryMatch,
+            bits: 2,
+        }],
+    };
+    HostAnswers {
+        scan_settings: settings.clone(),
+        database_settings: settings,
+        origins: OriginAnswers {
+            as_given: 0,
+            found_inside_another: 1,
+            unpacked: 2,
+        },
+        number: NumbersRecognised {
+            numbers: vec![0],
+            recognised: 1,
+            otherwise: 2,
+        },
+        number_pair: NumbersRecognised {
+            numbers: vec![0, 0],
+            recognised: 1,
+            otherwise: 2,
+        },
+        length_no_text_has: 0x100,
+        host_words: [0, 4, 6]
+            .into_iter()
+            .map(|offset| HostWord {
+                offset,
+                fields: vec![0xff00, 0xff],
+            })
+            .collect(),
+    }
+}
+
 fn function(bytes: &mut Bytes<'_>) -> Option<ProgramFunction> {
     let count = u32::from(bytes.byte() % 24).saturating_add(1);
     let mut arguments = Vec::new();
@@ -250,7 +366,9 @@ fn function(bytes: &mut Bytes<'_>) -> Option<ProgramFunction> {
     for _ in 0..count {
         instructions.push(instruction(bytes, count, &mut arguments)?);
     }
-    let constants = (0..4).map(|_| bytes.word()).collect();
+    let into_the_globals =
+        (u64::from(GLOBALS.cast_unsigned()) << 32) | u64::from(bytes.byte() % 65);
+    let constants = [into_the_globals, bytes.word(), bytes.word(), bytes.word()].to_vec();
     Some(ProgramFunction {
         frame_bytes: FRAME_BYTES,
         constants_at: CONSTANTS_AT,
@@ -262,9 +380,21 @@ fn function(bytes: &mut Bytes<'_>) -> Option<ProgramFunction> {
 
 fn rules() -> ProgramRules {
     ProgramRules {
-        hooks: HookRules::default(),
+        hooks: HookRules {
+            host_answers: host_answers(),
+            host_description: vec![0; 8],
+            content_kinds: ContentKinds {
+                by_ascending_number: vec![
+                    (0, ContentScannedAs::WhatItIsRecognisedAs),
+                    (1, ContentScannedAs::Nothing),
+                    (2, ContentScannedAs::Given(ObjectKind::Elf)),
+                ],
+                last_number: 3,
+            },
+            ..HookRules::default()
+        },
         pointers: PointerNumbering {
-            globals: 7,
+            globals: GLOBALS,
             first_buffer: 8,
             first_frame: -1,
             frame_step: -1,
@@ -388,6 +518,8 @@ fn fuzzed(data: &[u8]) {
         },
         ProgramHost {
             executable: Some(&executable),
+            origin: ObjectOrigin::Unpacked,
+            settings: &[SettingInForce::EveryMatch, SettingInForce::UnsignedPrograms],
             buffers: &buffers,
             content: &mut content,
         },

@@ -7,15 +7,16 @@ mod x86_instruction_form;
 use std::cell::Cell;
 
 use debar_formats::{
-    ContentCollected, ExecutableFacts, ProgramBounds, ProgramBuffer, ProgramBuffers,
+    ContentCollected, ExecutableFacts, ObjectOrigin, ProgramBounds, ProgramBuffer, ProgramBuffers,
     ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd,
     RunFailure, ScanTimeCharge, StoreError, TriggerFacts, run_program, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan,
-    HookRules, HostCall, Indicator, NameClasses, Operand, PointerNumbering, ProgramBody,
-    ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules,
-    SectionRecord, SignatureProgram, SignatureProgramId, SignaturePrograms, Width, X86Operation,
+    HookRules, HostAnswers, HostCall, Indicator, NameClasses, NumbersRecognised, Operand,
+    OriginAnswers, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
+    ProgramInstruction as I, ProgramKind, ProgramRules, SectionRecord, SettingBits, SettingInForce,
+    SettingsAnswer, SignatureProgram, SignatureProgramId, SignaturePrograms, Width, X86Operation,
     build_program_section,
 };
 use debar_matching::WorkMeter;
@@ -30,7 +31,10 @@ const NEEDLE_AT: u32 = 8;
 
 fn rules() -> ProgramRules {
     ProgramRules {
-        hooks: HookRules::default(),
+        hooks: HookRules {
+            host_answers: host_answers(),
+            ..HookRules::default()
+        },
         pointers: PointerNumbering {
             globals: GLOBALS,
             first_buffer: 8,
@@ -58,6 +62,48 @@ fn rules() -> ProgramRules {
             by_prefix: Vec::new(),
             otherwise: Indicator::Strong,
         },
+    }
+}
+
+const ALWAYS_TOLD: u32 = 0x40;
+const TOLD_OF_EVERY_MATCH: u32 = 1;
+const TOLD_OF_UNSIGNED_PROGRAMS: u32 = 2;
+const RECOGNISED: u32 = 0x1111;
+const NOT_RECOGNISED: u32 = 0x2222;
+const NUMBER_SOUGHT: u32 = 0xf00d;
+const LENGTH_NO_TEXT_HAS: u32 = 0x5000;
+const PAIR_SOUGHT: [u32; 2] = [0xf00d_beef, 7];
+
+fn host_answers() -> HostAnswers {
+    let recognised = |numbers| NumbersRecognised {
+        numbers,
+        recognised: RECOGNISED,
+        otherwise: NOT_RECOGNISED,
+    };
+    HostAnswers {
+        scan_settings: SettingsAnswer {
+            always: 0,
+            in_force: vec![SettingBits {
+                setting: SettingInForce::EveryMatch,
+                bits: TOLD_OF_EVERY_MATCH,
+            }],
+        },
+        database_settings: SettingsAnswer {
+            always: ALWAYS_TOLD,
+            in_force: vec![SettingBits {
+                setting: SettingInForce::UnsignedPrograms,
+                bits: TOLD_OF_UNSIGNED_PROGRAMS,
+            }],
+        },
+        origins: OriginAnswers {
+            as_given: 5,
+            found_inside_another: 6,
+            unpacked: 7,
+        },
+        number: recognised(vec![NUMBER_SOUGHT]),
+        number_pair: recognised(PAIR_SOUGHT.to_vec()),
+        length_no_text_has: LENGTH_NO_TEXT_HAS,
+        host_words: Vec::new(),
     }
 }
 
@@ -131,6 +177,8 @@ impl Program {
             charge,
             ProgramHost {
                 executable: None,
+                origin: ObjectOrigin::AsGiven,
+                settings: &[],
                 buffers,
                 content: &mut ContentCollected::default(),
             },
@@ -767,6 +815,24 @@ fn run_functions_within(
     work: u64,
     state_bytes: u64,
 ) -> ProgramRun {
+    run_functions_charged_to(
+        rules,
+        functions,
+        globals,
+        ProgramBounds { work, state_bytes },
+        &b"object".as_slice(),
+        &WorkMeter::unlimited(),
+    )
+}
+
+fn run_functions_charged_to(
+    rules: &ProgramRules,
+    functions: Vec<ProgramFunction>,
+    globals: Vec<u8>,
+    bounds: ProgramBounds,
+    object: &dyn ObjectBytes,
+    meter: &WorkMeter,
+) -> ProgramRun {
     let section = build_program_section(
         rules,
         &[SignatureProgram {
@@ -790,15 +856,26 @@ fn run_functions_within(
         .code
         .as_ref()
         .unwrap();
-    run_program(
+    run_program_charged(
         index.rules(),
         code,
-        &b"object".as_slice(),
+        object,
         TriggerFacts {
             counts: &[],
             first_offsets: &[],
         },
-        ProgramBounds { work, state_bytes },
+        bounds,
+        ScanTimeCharge {
+            meter,
+            units_for_program_work: 1,
+        },
+        ProgramHost {
+            executable: None,
+            origin: ObjectOrigin::AsGiven,
+            settings: &[],
+            buffers: &ProgramBuffersInMemory::bounded_by(None),
+            content: &mut ContentCollected::default(),
+        },
     )
     .unwrap()
 }
@@ -843,16 +920,44 @@ fn word_below(destination: u32, left: u32, right: u32) -> I {
     }
 }
 
-#[test]
-fn a_fact_load_beneath_thousands_of_live_frames_costs_what_it_costs_at_the_top() {
-    const DEPTH: u64 = 9_000;
-    const LOADS: u64 = 100_000;
-    let (counter, condition, loop_index, scratch) = (0, 8, 16, 24);
-    let (to_counter, one, depth, to_fact, loads) = (32, 40, 48, 56, 64);
+const DEPTH: u64 = 9_000;
+const LOADS: u64 = 100_000;
+const LOADED: u32 = 24;
+const TO_GLOBALS: Operand = Operand::Frame(32);
+const TO_LOADED: Operand = Operand::Frame(56);
+const LARGE_FILL_BYTES: u64 = 3_000_000;
+const LARGE_FILL_WORK: u64 = LARGE_FILL_BYTES.div_ceil(293);
+
+fn loading_beneath_thousands_of_live_frames_from(address: u64) -> ProgramRun {
+    let answering = I::Return {
+        width: Width::Word,
+        value: Operand::Frame(24),
+    };
+    loading_beneath_thousands_of_live_frames_then(answering, address)
+}
+
+fn loading_beneath_thousands_of_live_frames_then(ending: I, address: u64) -> ProgramRun {
+    let functions = functions_loading_beneath_thousands_of_live_frames_then(vec![ending], address);
+    run_functions(functions, vec![0; 8], 10_000_000)
+}
+
+fn functions_loading_beneath_thousands_of_live_frames_then(
+    ending: Vec<I>,
+    address: u64,
+) -> Vec<ProgramFunction> {
+    let (counter, condition, loop_index, scratch) = (0, 8, 16, LOADED);
+    let (to_counter, one, depth, to_loaded, loads) = (32, 40, 48, 56, 64);
     let recursing = ProgramFunction {
-        frame_bytes: 72,
+        frame_bytes: 80,
         constants_at: 32,
-        constants: vec![pointer_to_global(0), 1, DEPTH, composed(5, 0), LOADS],
+        constants: vec![
+            pointer_to_global(0),
+            1,
+            DEPTH,
+            address,
+            LOADS,
+            LARGE_FILL_BYTES,
+        ],
         instructions: vec![
             I::Load {
                 width: Width::Word,
@@ -883,7 +988,7 @@ fn a_fact_load_beneath_thousands_of_live_frames_costs_what_it_costs_at_the_top()
             I::Load {
                 width: Width::Word,
                 destination: scratch,
-                address: Operand::Frame(to_fact),
+                address: Operand::Frame(to_loaded),
             },
             word_arithmetic(Arithmetic::Add, loop_index, loop_index, one),
             word_below(condition, loop_index, loads),
@@ -892,24 +997,165 @@ fn a_fact_load_beneath_thousands_of_live_frames_costs_what_it_costs_at_the_top()
                 if_set: 7,
                 if_clear: 11,
             },
-            I::Return {
-                width: Width::Word,
-                value: Operand::Frame(scratch),
-            },
-        ],
-        arguments: Vec::new(),
+        ]
+        .into_iter()
+        .chain(ending)
+        .collect(),
+        arguments: vec![argument(Operand::Zero, Width::Word)],
     };
-    let run = run_functions(vec![calling(1), recursing], vec![0; 8], 10_000_000);
+    vec![calling(1), recursing]
+}
+
+#[test]
+fn a_fact_load_beneath_thousands_of_live_frames_costs_what_it_costs_at_the_top() {
+    let run = loading_beneath_thousands_of_live_frames_from(composed(5, 0));
     assert_eq!(returning(run.end), 6);
+    assert!(run.work < LOADS * 5, "{} units", run.work);
+}
+
+#[test]
+fn a_load_from_a_frame_beneath_thousands_of_live_ones_pays_for_the_search_that_finds_it() {
+    let outermost_frame = rules().pointers.first_frame;
+    let run = loading_beneath_thousands_of_live_frames_from(composed(outermost_frame, 0));
+    assert_eq!(returning(run.end), 0);
     let live_frames = DEPTH + 1;
-    let binary_search_over_frames = 64 - live_frames.leading_zeros();
-    let binary_search_over_one_frames_runs = 2;
-    assert!(
-        run.most_frames_visited_per_lookup
-            <= binary_search_over_frames + binary_search_over_one_frames_runs,
-        "{} visited",
-        run.most_frames_visited_per_lookup
+    assert_eq!(
+        run.most_frames_visited_per_lookup,
+        64 - live_frames.leading_zeros()
     );
+    assert!(run.work >= LOADS * 7, "{} units", run.work);
+}
+
+#[test]
+fn a_run_that_ends_beneath_its_frames_pays_for_its_last_searches_among_them_too() {
+    let outermost_frame = rules().pointers.first_frame;
+    let ended_below = |region| {
+        let run = loading_beneath_thousands_of_live_frames_then(I::Abort, composed(region, 0));
+        assert_eq!(run.end, RunEnd::Fault(ProgramFault::Abort));
+        run
+    };
+    let of_a_frame = ended_below(outermost_frame);
+    let for_a_search = u64::from(of_a_frame.most_frames_visited_per_lookup / 4);
+    assert_eq!(for_a_search, 3);
+    assert_eq!(of_a_frame.work - ended_below(5).work, LOADS * for_a_search);
+}
+
+const RETURNING: I = I::Return {
+    width: Width::Word,
+    value: Operand::Zero,
+};
+
+const FILLING_PAST_A_CHARGE_TO_THE_SCAN: I = I::FillMemory {
+    address: TO_GLOBALS,
+    value: Operand::Zero,
+    length: Operand::Frame(72),
+    length_width: Width::Word,
+};
+
+struct SpentWhenRead<'m> {
+    meter: &'m WorkMeter,
+    spent: Cell<u64>,
+}
+
+impl ObjectBytes for SpentWhenRead<'_> {
+    fn length(&self) -> u64 {
+        1
+    }
+
+    fn read_at(&self, _offset: u64, _into: &mut [u8]) -> Result<(), InputError> {
+        self.spent.set(self.meter.spent());
+        Ok(())
+    }
+}
+
+#[test]
+fn searches_among_frames_are_paid_for_during_the_run_whatever_charge_reaches_the_scan() {
+    const LAST_LOADS: usize = 100;
+    let spent_when_read = |region| {
+        let loading = I::Load {
+            width: Width::Word,
+            destination: LOADED,
+            address: TO_LOADED,
+        };
+        let reading = I::Host {
+            call: HostCall::ObjectByteAt,
+            width: Width::Word,
+            destination: LOADED,
+            arguments: ArgumentRange { first: 0, count: 1 },
+        };
+        let ending = [FILLING_PAST_A_CHARGE_TO_THE_SCAN]
+            .into_iter()
+            .chain(std::iter::repeat_n(loading, LAST_LOADS))
+            .chain([
+                FILLING_PAST_A_CHARGE_TO_THE_SCAN,
+                FILLING_PAST_A_CHARGE_TO_THE_SCAN,
+                reading,
+                RETURNING,
+            ])
+            .collect();
+        let meter = WorkMeter::unlimited();
+        let object = SpentWhenRead {
+            meter: &meter,
+            spent: Cell::new(0),
+        };
+        let functions =
+            functions_loading_beneath_thousands_of_live_frames_then(ending, composed(region, 0));
+        let run = run_functions_charged_to(
+            &rules(),
+            functions,
+            vec![0; usize::try_from(LARGE_FILL_BYTES).unwrap()],
+            ProgramBounds {
+                work: 10_000_000,
+                state_bytes: 8 << 20,
+            },
+            &object,
+            &meter,
+        );
+        assert_eq!(returning(run.end), 0);
+        object.spent.get()
+    };
+    let for_a_search = 3;
+    assert_eq!(
+        spent_when_read(rules().pointers.first_frame) - spent_when_read(5),
+        (LOADS + u64::try_from(LAST_LOADS).unwrap()) * for_a_search
+    );
+}
+
+fn stopped_loading_beneath_thousands_of_live_frames(
+    ending: Vec<I>,
+    region: i32,
+    work: u64,
+) -> (RunEnd, u64) {
+    let meter = WorkMeter::unlimited();
+    let run = run_functions_charged_to(
+        &rules(),
+        functions_loading_beneath_thousands_of_live_frames_then(ending, composed(region, 0)),
+        vec![0; usize::try_from(LARGE_FILL_BYTES).unwrap()],
+        ProgramBounds {
+            work,
+            state_bytes: 8 << 20,
+        },
+        &b"object".as_slice(),
+        &meter,
+    );
+    assert_eq!(run.work, meter.spent());
+    (run.end, run.work)
+}
+
+#[test]
+fn a_run_refused_a_charge_has_done_only_the_work_before_it_and_what_its_searches_owe() {
+    let limit = RunEnd::LimitReached(ProgramLimit::Work);
+    for region in [5, rules().pointers.first_frame] {
+        let ended_by = |ending: &[I], work| {
+            stopped_loading_beneath_thousands_of_live_frames(ending.to_vec(), region, work)
+        };
+        let (_, before) = ended_by(&[I::Abort], 10_000_000);
+        let filling = [FILLING_PAST_A_CHARGE_TO_THE_SCAN, I::Abort];
+        assert_eq!(
+            ended_by(&filling, before + LARGE_FILL_WORK - 1),
+            (limit.clone(), before)
+        );
+    }
 }
 
 #[test]
@@ -1037,6 +1283,74 @@ fn a_pointer_to_a_callers_variable_reaches_it_after_returns_from_alternating_dep
     };
     let run = run_functions(vec![caller, calling(2), leaf], Vec::new(), 1_000);
     assert_eq!(returning(run.end), 0x5a5a);
+}
+
+fn loading_from_a_frame_with_many_numbers(loads: usize, work: u64) -> ProgramRun {
+    let (scratch, to_variable, variable) = (0, 8, 16);
+    let call = |function| I::Call {
+        function,
+        destination: scratch,
+        arguments: ArgumentRange { first: 0, count: 0 },
+    };
+    let addressing = I::MemberAddress {
+        destination: to_variable,
+        base: Operand::FrameAddress(variable),
+        offset: 0,
+    };
+    let load = I::Load {
+        width: Width::Word,
+        destination: scratch,
+        address: Operand::Frame(to_variable),
+    };
+    let caller = ProgramFunction {
+        frame_bytes: 24,
+        constants_at: 24,
+        constants: Vec::new(),
+        instructions: std::iter::once(addressing)
+            .chain([call(1), call(2)].repeat(500))
+            .chain(std::iter::repeat_n(load, loads))
+            .chain([RETURNING])
+            .collect(),
+        arguments: Vec::new(),
+    };
+    let meter = WorkMeter::unlimited();
+    let run = run_functions_charged_to(
+        &rules(),
+        vec![caller, calling(2), leaf_returning(Operand::Zero)],
+        Vec::new(),
+        ProgramBounds {
+            work,
+            state_bytes: 8 << 20,
+        },
+        &b"object".as_slice(),
+        &meter,
+    );
+    assert_eq!(run.work, meter.spent());
+    run
+}
+
+#[test]
+fn a_load_from_a_frame_with_many_numbers_pays_for_the_search_among_them() {
+    let work_of = |loads| {
+        let run = loading_from_a_frame_with_many_numbers(loads, 1_000_000);
+        assert_eq!(returning(run.end), 0);
+        (run.work, run.most_frames_visited_per_lookup)
+    };
+    let (work, visited) = work_of(1_000);
+    assert!(visited >= 8, "{visited} visited");
+    assert_eq!(work - work_of(0).0, 1_000 * u64::from(1 + visited / 4));
+}
+
+#[test]
+fn a_run_whose_last_searches_meet_its_limit_is_refused_and_has_done_all_the_work_it_may() {
+    let whole = loading_from_a_frame_with_many_numbers(1_000, 1_000_000).work;
+    let finished = loading_from_a_frame_with_many_numbers(1_000, whole);
+    assert_eq!(returning(finished.end), 0);
+    for work in [whole - 1, whole - 1_000] {
+        let stopped = loading_from_a_frame_with_many_numbers(1_000, work);
+        assert_eq!(stopped.end, RunEnd::LimitReached(ProgramLimit::Work));
+        assert_eq!(stopped.work, work);
+    }
 }
 
 struct ObjectOfFourGibibytes {
@@ -1927,6 +2241,8 @@ fn asking_about_icons_named_at(
             },
             ProgramHost {
                 executable,
+                origin: ObjectOrigin::AsGiven,
+                settings: &[],
                 buffers: &ProgramBuffersInMemory::bounded_by(None),
                 content: &mut ContentCollected::default(),
             },
@@ -1996,6 +2312,262 @@ fn asking_whether_icons_are_alike_costs_the_same_whatever_the_names() {
     };
     let work = |lengths| asking_whether_icons_are_alike(Some(&entered), lengths).work;
     assert_eq!(work([0, 0]), work([127, 127]));
+}
+
+fn asking_with(call: HostCall, constants: &[u64], widths: &[Width]) -> Program {
+    Program {
+        globals: starting_with(b"text".to_vec()),
+        frame_bytes: 0,
+        constants: constants.to_vec(),
+        ..host_then_return(
+            call,
+            (0u32..)
+                .zip(widths)
+                .map(|(index, width)| argument(Program::constant(index), *width))
+                .collect(),
+            Vec::new(),
+        )
+    }
+}
+
+fn answer_hosted_by(
+    program: &Program,
+    origin: ObjectOrigin,
+    settings: &[SettingInForce],
+) -> ProgramRun {
+    program
+        .run_hosted_by(
+            &b"object".as_slice(),
+            SEARCH_ALLOWANCE,
+            ScanTimeCharge {
+                meter: &WorkMeter::unlimited(),
+                units_for_program_work: 1,
+            },
+            ProgramHost {
+                executable: None,
+                origin,
+                settings,
+                buffers: &ProgramBuffersInMemory::bounded_by(None),
+                content: &mut ContentCollected::default(),
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn numbers_are_recognised_only_when_every_one_is_the_one_sought() {
+    let recognising = |call, given: &[u32]| {
+        let constants: Vec<u64> = given.iter().map(|number| u64::from(*number)).collect();
+        let program = asking_with(call, &constants, &vec![Width::Word; given.len()]);
+        returning(program.run_over(b"", SEARCH_ALLOWANCE))
+    };
+    let [first, second] = PAIR_SOUGHT;
+    for (call, given, answer) in [
+        (HostCall::RecogniseNumber, vec![NUMBER_SOUGHT], RECOGNISED),
+        (HostCall::RecogniseNumber, vec![0], NOT_RECOGNISED),
+        (
+            HostCall::RecogniseNumber,
+            vec![NUMBER_SOUGHT | 0x1_0000],
+            NOT_RECOGNISED,
+        ),
+        (
+            HostCall::RecogniseNumberPair,
+            vec![first, second],
+            RECOGNISED,
+        ),
+        (
+            HostCall::RecogniseNumberPair,
+            vec![second, first],
+            NOT_RECOGNISED,
+        ),
+        (
+            HostCall::RecogniseNumberPair,
+            vec![first, 0],
+            NOT_RECOGNISED,
+        ),
+        (
+            HostCall::RecogniseNumberPair,
+            vec![0, second],
+            NOT_RECOGNISED,
+        ),
+    ] {
+        assert_eq!(recognising(call, &given), answer, "{call:?} {given:?}");
+    }
+}
+
+#[test]
+fn a_program_is_told_the_settings_in_force_by_the_rules_bits() {
+    let told = |call, settings: &[SettingInForce]| {
+        returning(
+            answer_hosted_by(
+                &asking_with(call, &[], &[]),
+                ObjectOrigin::AsGiven,
+                settings,
+            )
+            .end,
+        )
+    };
+    let every_match = [SettingInForce::EveryMatch];
+    let both = [SettingInForce::UnsignedPrograms, SettingInForce::EveryMatch];
+    for (call, settings, answer) in [
+        (HostCall::DescribeScanSettings, [].as_slice(), 0),
+        (
+            HostCall::DescribeScanSettings,
+            &every_match,
+            TOLD_OF_EVERY_MATCH,
+        ),
+        (HostCall::DescribeScanSettings, &both, TOLD_OF_EVERY_MATCH),
+        (
+            HostCall::DescribeDatabaseSettings,
+            [].as_slice(),
+            ALWAYS_TOLD,
+        ),
+        (
+            HostCall::DescribeDatabaseSettings,
+            &every_match,
+            ALWAYS_TOLD,
+        ),
+        (
+            HostCall::DescribeDatabaseSettings,
+            &both,
+            ALWAYS_TOLD | TOLD_OF_UNSIGNED_PROGRAMS,
+        ),
+    ] {
+        assert_eq!(told(call, settings), answer, "{call:?} {settings:?}");
+    }
+}
+
+#[test]
+fn telling_a_program_the_settings_is_charged_one_unit_for_every_setting_the_rules_tell_of() {
+    let work =
+        |call| answer_hosted_by(&asking_with(call, &[], &[]), ObjectOrigin::AsGiven, &[]).work;
+    let told_of_no_setting = work(HostCall::DescribeOrigin);
+    for call in [
+        HostCall::DescribeScanSettings,
+        HostCall::DescribeDatabaseSettings,
+    ] {
+        assert_eq!(work(call), told_of_no_setting + 1, "{call:?}");
+    }
+}
+
+#[test]
+fn a_text_in_a_frame_variable_ends_the_run_from_the_length_no_text_has() {
+    let checked = |text, length: u32| {
+        Program {
+            globals: starting_with(vec![b'x'; usize::try_from(LENGTH_NO_TEXT_HAS + 1).unwrap()]),
+            constants: vec![u64::from(length), pointer_to_global(0)],
+            ..host_then_return(
+                HostCall::CheckTextOfALengthTextsHave,
+                vec![
+                    argument(text, Width::Double),
+                    argument(Program::constant(0), Width::Word),
+                ],
+                Vec::new(),
+            )
+        }
+        .run_over(b"", SEARCH_ALLOWANCE)
+    };
+    let in_the_frame = Operand::FrameAddress(0);
+    for length in [0, 1, 0x1000, LENGTH_NO_TEXT_HAS - 1] {
+        assert_eq!(returning(checked(in_the_frame, length)), 0, "{length:#x}");
+    }
+    let outside = RunEnd::Fault(ProgramFault::OutsideRegion);
+    for length in [
+        LENGTH_NO_TEXT_HAS,
+        LENGTH_NO_TEXT_HAS + 1,
+        0x7fff_ffff,
+        0x8000_0000,
+        u32::MAX,
+    ] {
+        assert_eq!(checked(in_the_frame, length), outside, "{length:#x}");
+    }
+    let in_the_globals = Program::constant(1);
+    let held = LENGTH_NO_TEXT_HAS + 1;
+    assert_eq!(returning(checked(in_the_globals, held)), 0);
+    assert_eq!(checked(in_the_globals, held + 1), outside);
+}
+
+#[test]
+fn a_program_is_told_how_its_object_came_to_be() {
+    let asking = asking_with(HostCall::DescribeOrigin, &[], &[]);
+    for (origin, answer) in [
+        (ObjectOrigin::AsGiven, 5),
+        (ObjectOrigin::FoundInsideAnother, 6),
+        (ObjectOrigin::Unpacked, 7),
+    ] {
+        assert_eq!(
+            returning(answer_hosted_by(&asking, origin, &[]).end),
+            answer,
+            "{origin:?}"
+        );
+    }
+}
+
+#[test]
+fn a_call_refused_whatever_its_text_still_faults_on_a_text_outside_the_programs_memory() {
+    let refused = |pointer, length| {
+        asking_with(
+            HostCall::CheckTextAndRefuse,
+            &[pointer, length],
+            &[Width::Double, Width::Word],
+        )
+        .run_over(b"", SEARCH_ALLOWANCE)
+    };
+    for (offset, length) in [(0, 0), (0, 1), (0, 4), (3, 0), (3, 1)] {
+        assert_eq!(
+            returning(refused(pointer_to_global(offset), length)),
+            u32::MAX,
+            "{length} bytes at {offset}"
+        );
+    }
+    let minus_one = u64::from(u32::MAX);
+    for (pointer, length) in [
+        (0, 0),
+        (0, 1),
+        (pointer_to_global(4), 0),
+        (pointer_to_global(3), 2),
+        (pointer_to_global(0), 5),
+        (pointer_to_global(0), minus_one),
+        (pointer_to_global(0), 0x7fff_ffff),
+    ] {
+        assert_eq!(
+            refused(pointer, length),
+            RunEnd::Fault(ProgramFault::OutsideRegion),
+            "{length} bytes at {pointer:#x}"
+        );
+    }
+    let of_a_frame_variable = Program {
+        constants: vec![1],
+        ..host_then_return(
+            HostCall::CheckTextAndRefuse,
+            vec![
+                argument(Operand::FrameAddress(0), Width::Double),
+                argument(Program::constant(0), Width::Word),
+            ],
+            Vec::new(),
+        )
+    };
+    assert_eq!(
+        of_a_frame_variable.run_over(b"", SEARCH_ALLOWANCE),
+        RunEnd::Fault(ProgramFault::OutsideRegion),
+        "a frame variable"
+    );
+}
+
+#[test]
+fn bytes_of_a_document_object_are_nowhere_outside_a_document_and_none_of_them_is_a_fault() {
+    let asked = |bytes| {
+        asking_with(
+            HostCall::DocumentObjectBytes,
+            &[0, bytes],
+            &[Width::Word, Width::Word],
+        )
+        .run_over(b"", SEARCH_ALLOWANCE)
+    };
+    for bytes in [1, 0x7fff_ffff, u64::from(u32::MAX)] {
+        assert_eq!(returning(asked(bytes)), 0, "{bytes}");
+    }
+    assert_eq!(asked(0), RunEnd::Fault(ProgramFault::OutsideRegion));
 }
 
 struct LargestAccessRecorded {
@@ -2276,4 +2848,578 @@ fn writing_content_is_paid_for_by_its_length_and_once_more_for_each_write() {
     let one_block = work_of_writing(COPY_BYTES_PER_UNIT);
     assert!(one_block > nothing + 1, "a write costs more than its bytes");
     assert_eq!(work_of_writing(HELD) - one_block, 99);
+}
+
+struct ChosenBytes(u64);
+
+impl ChosenBytes {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0.checked_rem(u64::try_from(bound).unwrap()).unwrap()).unwrap()
+    }
+
+    fn of(&mut self, alphabet: &[u8], length: usize) -> Vec<u8> {
+        (0..length)
+            .map(|_| alphabet[self.below(alphabet.len())])
+            .collect()
+    }
+}
+
+fn searching_buffers(haystack: &[u8], needle: &[u8]) -> (Program, Vec<u8>) {
+    let host = |call, width, destination, first, count| I::Host {
+        call,
+        width,
+        destination,
+        arguments: ArgumentRange { first, count },
+    };
+    let (word, double) = (Width::Word, Width::Double);
+    let (haystack_at, needle_at) = (Operand::Frame(0), Operand::Frame(8));
+    let (haystack_length, needle_length) = (Program::constant(0), Program::constant(1));
+    let program = Program {
+        globals: starting_with(Vec::new()),
+        frame_bytes: 0,
+        constants: vec![
+            u64::try_from(haystack.len()).unwrap(),
+            u64::try_from(needle.len()).unwrap(),
+            0,
+        ],
+        instructions: vec![
+            host(HostCall::AllocateBuffer, double, 0, 0, 1),
+            host(HostCall::AllocateBuffer, double, 8, 1, 1),
+            host(HostCall::ReadObject, word, 32, 2, 2),
+            host(HostCall::ReadObject, word, 32, 4, 2),
+            host(HostCall::FindInMemory, word, 0, 2, 4),
+            I::Return {
+                width: word,
+                value: Operand::Frame(0),
+            },
+        ],
+        arguments: vec![
+            argument(haystack_length, word),
+            argument(needle_length, word),
+            argument(haystack_at, double),
+            argument(haystack_length, word),
+            argument(needle_at, double),
+            argument(needle_length, word),
+        ],
+    };
+    (program, [haystack, needle].concat())
+}
+
+fn searching_globals(haystack: &[u8], needle: &[u8]) -> (Program, Vec<u8>) {
+    let program = Program {
+        globals: starting_with([haystack, needle].concat()),
+        frame_bytes: 0,
+        constants: vec![
+            pointer_to_global(0),
+            u64::try_from(haystack.len()).unwrap(),
+            pointer_to_global(u32::try_from(haystack.len()).unwrap()),
+            u64::try_from(needle.len()).unwrap(),
+        ],
+        ..host_then_return(
+            HostCall::FindInMemory,
+            vec![
+                argument(Program::constant(0), Width::Double),
+                argument(Program::constant(1), Width::Word),
+                argument(Program::constant(2), Width::Double),
+                argument(Program::constant(3), Width::Word),
+            ],
+            Vec::new(),
+        )
+    };
+    (program, Vec::new())
+}
+
+fn first_place_of(needle: &[u8], haystack: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+#[test]
+fn every_search_finds_the_first_place_of_its_needle_however_alike_the_bytes_are() {
+    const CHUNK: usize = 4_096;
+    let mut chosen = ChosenBytes(0x9e37_79b9_7f4a_7c15);
+    let mut found = 0;
+    for round in 0..1_500 {
+        let alphabet: &[u8] = [
+            &b"\0\x01"[..],
+            b"ab",
+            b"\0\0\0\0\0\0\0\0\0\0\xffz",
+            b"aaaaaab",
+        ][round % 4];
+        let length = [17, 300, 4_095, 4_096, 4_097, 9_000][chosen.below(6)];
+        let haystack = chosen.of(alphabet, length);
+        let longest = [2, 6, 40, 300, 1_024][chosen.below(5)].min(length);
+        let needle_length = 1 + chosen.below(longest);
+        let needle = if chosen.below(3) == 0 {
+            chosen.of(alphabet, needle_length)
+        } else {
+            let at = chosen.below(length - needle_length + 1);
+            let mut taken = haystack[at..at + needle_length].to_vec();
+            if chosen.below(2) == 0 {
+                taken[needle_length - 1] ^= 3;
+            }
+            taken
+        };
+        let within_a_chunk = haystack
+            .chunks(CHUNK)
+            .enumerate()
+            .take_while(|(_, chunk)| chunk.len() >= needle.len())
+            .find_map(|(number, chunk)| Some(number * CHUNK + first_place_of(&needle, chunk)?));
+        let answer = |place: Option<usize>| place.map_or(u32::MAX, |at| u32::try_from(at).unwrap());
+        found += usize::from(within_a_chunk.is_some());
+        assert_eq!(
+            find_from(0, &haystack, &needle),
+            answer(within_a_chunk),
+            "round {round}, the object"
+        );
+        let anywhere = answer(first_place_of(&needle, &haystack));
+        for (place, (program, object)) in [
+            ("globals", searching_globals(&haystack, &needle)),
+            ("buffers", searching_buffers(&haystack, &needle)),
+        ] {
+            assert_eq!(
+                returning(program.run_over(&object, SEARCH_ALLOWANCE)),
+                anywhere,
+                "round {round}, the {place}"
+            );
+        }
+    }
+    assert!(found > 500, "{found} needles found");
+}
+
+#[test]
+fn a_search_among_bytes_like_its_needles_is_charged_for_what_it_compares() {
+    const LENGTH: usize = 65_536;
+    const BYTES_COMPARED_PER_UNIT: u64 = 4;
+    const PREPARING_THE_SEARCH: u64 = 3;
+    let least = u64::try_from(LENGTH).unwrap() / BYTES_COMPARED_PER_UNIT;
+    let work_of = |program: &Program, object: &[u8]| {
+        let run = program
+            .run_with(
+                &object,
+                u64::MAX,
+                ScanTimeCharge {
+                    meter: &WorkMeter::unlimited(),
+                    units_for_program_work: 1,
+                },
+                &ProgramBuffersInMemory::bounded_by(None),
+            )
+            .unwrap();
+        assert_eq!(returning(run.end), u32::MAX);
+        run.work
+    };
+    let haystack = vec![b'Q'; LENGTH];
+    for length in [3, 32, 33, 600, 1_024] {
+        for (name, marked) in [
+            ("first", 0),
+            ("in the middle", length / 2),
+            ("last", length - 1),
+        ] {
+            let mut needle = vec![b'Q'; length];
+            needle[marked] = b'R';
+            let ordinary = vec![b'~'; length];
+            for (place, alike, unlike) in [
+                (
+                    "the object",
+                    (finding(0, &needle), haystack.clone()),
+                    (finding(0, &ordinary), haystack.clone()),
+                ),
+                (
+                    "globals",
+                    searching_globals(&haystack, &needle),
+                    searching_globals(&haystack, &ordinary),
+                ),
+                (
+                    "buffers",
+                    searching_buffers(&haystack, &needle),
+                    searching_buffers(&haystack, &ordinary),
+                ),
+            ] {
+                let (alike, unlike) = (work_of(&alike.0, &alike.1), work_of(&unlike.0, &unlike.1));
+                let reads_past_most_starts = length > 32 && marked > 32;
+                assert!(
+                    alike - unlike <= PREPARING_THE_SEARCH || alike - unlike >= least,
+                    "{length} bytes, the odd one {name}, in {place}: {alike} against {unlike}"
+                );
+                assert!(
+                    alike - unlike >= least || !reads_past_most_starts,
+                    "{length} bytes, the odd one {name}, in {place}: {alike}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_and_comparing_bytes_of_a_buffer_costs_more_than_bytes_of_the_globals() {
+    const LENGTH: u32 = 1_590;
+    const BYTES_REACHED_PER_UNIT: u64 = 159;
+    let once_a_buffer = 2 + u64::from(LENGTH) / BYTES_REACHED_PER_UNIT;
+    let globals = Program::constant(1);
+    let buffer = Operand::Frame(0);
+    let length = Program::constant(2);
+    let work_of = |instruction: I| {
+        let program = Program {
+            globals: starting_with(vec![7; usize::try_from(LENGTH).unwrap()]),
+            frame_bytes: 0,
+            constants: vec![u64::from(LENGTH), pointer_to_global(0), u64::from(LENGTH)],
+            instructions: vec![
+                I::Host {
+                    call: HostCall::AllocateBuffer,
+                    width: Width::Double,
+                    destination: 0,
+                    arguments: ArgumentRange { first: 0, count: 1 },
+                },
+                instruction,
+                I::ReturnNothing,
+            ],
+            arguments: vec![argument(Program::constant(0), Width::Word)],
+        };
+        let run = program
+            .run_with(
+                &b"".as_slice(),
+                u64::MAX,
+                ScanTimeCharge {
+                    meter: &WorkMeter::unlimited(),
+                    units_for_program_work: 1,
+                },
+                &ProgramBuffersInMemory::bounded_by(None),
+            )
+            .unwrap();
+        assert!(matches!(run.end, RunEnd::Finished { .. }), "{run:?}");
+        run.work
+    };
+    let filling = |destination| {
+        work_of(I::FillMemory {
+            address: destination,
+            value: length,
+            length,
+            length_width: Width::Word,
+        })
+    };
+    let copying = |destination, source| {
+        work_of(I::CopyMemory {
+            to: destination,
+            from: source,
+            length,
+            length_width: Width::Word,
+        })
+    };
+    let comparing = |left, right| {
+        work_of(I::CompareMemory {
+            width: Width::Word,
+            destination: 8,
+            left,
+            right,
+            length,
+            length_width: Width::Word,
+        })
+    };
+    assert_eq!(filling(buffer) - filling(globals), once_a_buffer);
+    let works: [&dyn Fn(Operand, Operand) -> u64; 2] = [&copying, &comparing];
+    for work in works {
+        let of_the_globals = work(globals, globals);
+        assert_eq!(work(buffer, globals) - of_the_globals, once_a_buffer);
+        assert_eq!(work(globals, buffer) - of_the_globals, once_a_buffer);
+        assert_eq!(work(buffer, buffer) - of_the_globals, 2 * once_a_buffer);
+    }
+}
+
+#[test]
+fn a_buffer_changed_by_more_than_a_piece_is_written_as_the_change_leaves_it() {
+    const LENGTH: usize = 10_000;
+    let read = ChosenBytes(0x9e37_79b9_7f4a_7c15).of(&(0..=u8::MAX).collect::<Vec<_>>(), LENGTH);
+    let in_the_buffer = |offset: usize| composed(8, u32::try_from(offset).unwrap());
+    let copied = |from: usize, to: usize, length: usize| {
+        let mut left = read.clone();
+        left.copy_within(from..from + length, to);
+        (
+            I::CopyMemory {
+                to: Program::constant(2),
+                from: Program::constant(3),
+                length: Program::constant(4),
+                length_width: Width::Word,
+            },
+            [
+                in_the_buffer(to),
+                in_the_buffer(from),
+                u64::try_from(length).unwrap(),
+            ],
+            left,
+        )
+    };
+    let filled = |at: usize, length: usize| {
+        let mut left = read.clone();
+        left[at..at + length].fill(7);
+        (
+            I::FillMemory {
+                address: Program::constant(2),
+                value: Program::constant(3),
+                length: Program::constant(4),
+                length_width: Width::Word,
+            },
+            [in_the_buffer(at), 7, u64::try_from(length).unwrap()],
+            left,
+        )
+    };
+    for (change, given, left) in [
+        copied(0, 0, LENGTH),
+        copied(0, 100, 9_000),
+        copied(100, 0, 9_000),
+        copied(0, 5_000, 5_000),
+        filled(10, 9_000),
+    ] {
+        let program = Program {
+            globals: starting_with(Vec::new()),
+            frame_bytes: 0,
+            constants: [
+                &[u64::try_from(LENGTH).unwrap(), in_the_buffer(0)][..],
+                &given,
+            ]
+            .concat(),
+            instructions: vec![
+                I::Host {
+                    call: HostCall::AllocateBuffer,
+                    width: Width::Double,
+                    destination: 0,
+                    arguments: ArgumentRange { first: 1, count: 1 },
+                },
+                I::Host {
+                    call: HostCall::ReadObject,
+                    width: Width::Word,
+                    destination: 0,
+                    arguments: ArgumentRange { first: 0, count: 2 },
+                },
+                change,
+                I::Host {
+                    call: HostCall::WriteContent,
+                    width: Width::Word,
+                    destination: 0,
+                    arguments: ArgumentRange { first: 0, count: 2 },
+                },
+                I::ReturnNothing,
+            ],
+            arguments: vec![
+                argument(Program::constant(1), Width::Double),
+                argument(Program::constant(0), Width::Word),
+            ],
+        };
+        let mut content = ContentCollected::default();
+        let run = program
+            .run_hosted_by(
+                &read.as_slice(),
+                SEARCH_ALLOWANCE,
+                ScanTimeCharge {
+                    meter: &WorkMeter::unlimited(),
+                    units_for_program_work: 1,
+                },
+                ProgramHost {
+                    executable: None,
+                    origin: ObjectOrigin::AsGiven,
+                    settings: &[],
+                    buffers: &ProgramBuffersInMemory::bounded_by(None),
+                    content: &mut content,
+                },
+            )
+            .unwrap();
+        assert!(matches!(run.end, RunEnd::Finished { .. }), "{run:?}");
+        assert!(content.written == left, "{change:?} with {given:x?}");
+    }
+}
+
+fn found_in_memory(haystack: &[u8], needle: &[u8]) -> [u32; 2] {
+    [
+        searching_globals(haystack, needle),
+        searching_buffers(haystack, needle),
+    ]
+    .map(|(program, object)| returning(program.run_over(&object, SEARCH_ALLOWANCE)))
+}
+
+#[test]
+fn a_search_of_memory_finds_a_needle_at_the_first_start_of_each_piece() {
+    let needle = b"needle";
+    for at in [4_095, 4_096, 4_097, 8_191, 8_192, 8_193, 12_288] {
+        let haystack = object_with(at, needle, at + 100);
+        assert_eq!(
+            found_in_memory(&haystack, needle),
+            [u32::try_from(at).unwrap(); 2]
+        );
+    }
+}
+
+#[test]
+fn a_search_among_bytes_like_its_needles_finds_it_wherever_it_starts_to_read_them_all() {
+    let needle = b"QQz";
+    for at in 0..600 {
+        let mut haystack = vec![b'Q'; 4_096];
+        haystack[at + 2] = b'z';
+        assert_eq!(
+            found_in_memory(&haystack, needle),
+            [u32::try_from(at).unwrap(); 2]
+        );
+    }
+}
+
+#[test]
+fn a_search_goes_on_right_after_a_start_whose_first_4096_bytes_alone_are_the_needles() {
+    const LENGTH: u64 = 12_000;
+    for needle_length in [4_097, 5_000] {
+        for at in [0, 1, 2, 2_999, 3_000, 4_100] {
+            let marked = needle_length - 1;
+            let program =
+                searching_a_buffer_for_a_buffer(LENGTH, needle_length, marked, at + marked);
+            assert_eq!(
+                u64::from(returning(program.run_over(b"", u64::MAX))),
+                at,
+                "{needle_length}"
+            );
+        }
+    }
+}
+
+fn work_of_the_search_in((program, object): &(Program, Vec<u8>)) -> u64 {
+    let work_of = |program: &Program| {
+        let run = program
+            .run_with(
+                &object.as_slice(),
+                u64::MAX,
+                ScanTimeCharge {
+                    meter: &WorkMeter::unlimited(),
+                    units_for_program_work: 1,
+                },
+                &ProgramBuffersInMemory::bounded_by(None),
+            )
+            .unwrap();
+        assert!(matches!(run.end, RunEnd::Finished { .. }), "{run:?}");
+        run.work
+    };
+    let without_it = Program {
+        globals: program.globals.clone(),
+        frame_bytes: program.frame_bytes,
+        constants: program.constants.clone(),
+        instructions: program
+            .instructions
+            .iter()
+            .filter(|instruction| {
+                !matches!(
+                    instruction,
+                    I::Host {
+                        call: HostCall::FindInMemory | HostCall::FindInObject,
+                        ..
+                    }
+                )
+            })
+            .copied()
+            .collect(),
+        arguments: program.arguments.clone(),
+    };
+    work_of(program).checked_sub(work_of(&without_it)).unwrap()
+}
+
+#[test]
+fn a_search_is_charged_for_its_start_its_misses_and_the_bytes_it_reads_through() {
+    const PAIR_PREPARED: u64 = 3;
+    const A_COMPARISON_OF_1024_BYTES: u64 = 6;
+    const A_COMPARISON_OF_400_BYTES: u64 = 2;
+    let starting_a_rare_byte_every = |apart: usize, wrong: &[u8]| {
+        let mut haystack = vec![b'a'; 4_096];
+        for start in (0..4_000).step_by(apart) {
+            haystack[start..start + wrong.len()].copy_from_slice(wrong);
+        }
+        haystack
+    };
+    let alike = vec![b'Q'; 4_096];
+    let alike_but_for_its_end = |length: usize| [&vec![b'Q'; length - 1][..], b"z"].concat();
+    for (case, haystack, needle, misses) in [
+        ("no start", vec![0; 20], b"ab".to_vec(), 0),
+        (
+            "one miss in a short haystack",
+            b"ax..................".to_vec(),
+            b"ab".to_vec(),
+            PAIR_PREPARED,
+        ),
+        (
+            "one miss of a needle that is long to compare",
+            [b"\xf7", &[b'a'; 499][..]].concat(),
+            [b"\xf7", &[b'a'; 398][..], b"b"].concat(),
+            A_COMPARISON_OF_400_BYTES,
+        ),
+        (
+            "as many misses of a byte as its bytes pay for",
+            starting_a_rare_byte_every(300, b"\xf7a"),
+            b"\xf7b".to_vec(),
+            0,
+        ),
+        (
+            "more misses of a byte than its bytes pay for",
+            starting_a_rare_byte_every(200, b"\xf7a"),
+            b"\xf7b".to_vec(),
+            PAIR_PREPARED,
+        ),
+        (
+            "five more misses of a pair than its bytes pay for",
+            starting_a_rare_byte_every(135, b"\xf7ac"),
+            b"\xf7ab".to_vec(),
+            PAIR_PREPARED + 5 * 2,
+        ),
+        (
+            "a miss at every start",
+            alike.clone(),
+            alike_but_for_its_end(3),
+            PAIR_PREPARED + 453 * 2 + (4_096_u64 - 478).div_ceil(4) + 2,
+        ),
+        (
+            "a miss at every start, long to compare",
+            alike,
+            alike_but_for_its_end(1_024),
+            PAIR_PREPARED
+                + (17 + 8 + 118) * A_COMPARISON_OF_1024_BYTES
+                + 118 * 2
+                + (4_096_u64 - 143).div_ceil(4)
+                + 512,
+        ),
+    ] {
+        let prepared = u64::from(haystack.len() < SEARCH_PIECE);
+        let searched = u64::try_from(haystack.len())
+            .unwrap()
+            .div_ceil(OBJECT_SEARCH_BYTES_PER_UNIT);
+        let copied = u64::try_from(needle.len()).unwrap().div_ceil(235);
+        for (place, program, started) in [
+            ("globals", searching_globals(&haystack, &needle), 1 + 4),
+            (
+                "the object",
+                (finding(0, &needle), haystack.clone()),
+                1 + 2 + copied,
+            ),
+            (
+                "buffers",
+                searching_buffers(&haystack, &needle),
+                1 + 4 + 4 + copied,
+            ),
+        ] {
+            assert_eq!(
+                work_of_the_search_in(&program),
+                started + prepared + searched + misses,
+                "{case}, in {place}"
+            );
+        }
+    }
+    let past_a_piece = (
+        searching_a_buffer_for_a_buffer(5_010, 5_000, 0, 0),
+        Vec::new(),
+    );
+    let compared_past_its_first_4096_bytes = (2 * (5_000_u64 - 4_096)).div_ceil(159);
+    assert_eq!(
+        work_of_the_search_in(&past_a_piece),
+        1 + 4
+            + 4
+            + 4_096_u64.div_ceil(235)
+            + 4_096_u64.div_ceil(OBJECT_SEARCH_BYTES_PER_UNIT)
+            + 4_096 / 159
+            + compared_past_its_first_4096_bytes
+    );
 }

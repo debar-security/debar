@@ -127,6 +127,7 @@ const ARJ_ARCHIVE_IN_A_PROGRAM: KindLeftUnopened = content_shown_by(
 pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnopened> {
     match kind {
         ObjectKind::Untyped
+        | ObjectKind::WithoutAName
         | ObjectKind::Text
         | ObjectKind::TextUtf8
         | ObjectKind::TextUtf16LittleEndian
@@ -287,6 +288,7 @@ pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> 
         }
         ObjectKind::CryptFf => Some(EngineFeature::OtherCryptFf),
         ObjectKind::Untyped
+        | ObjectKind::WithoutAName
         | ObjectKind::Text
         | ObjectKind::TextUtf8
         | ObjectKind::TextUtf16LittleEndian
@@ -521,8 +523,9 @@ mod tests {
     use crate::archives_ending_the_object::MARKS_NAMING_WHAT_IS_LEFT_UNOPENED;
 
     const NAMED: &str = "- **Named**: ";
-    const MATCHED_ONLY_AS_THEY_ARE: [ObjectKind; 18] = [
+    const MATCHED_ONLY_AS_THEY_ARE: [ObjectKind; 19] = [
         ObjectKind::Untyped,
+        ObjectKind::WithoutAName,
         ObjectKind::BinaryData,
         ObjectKind::Unreadable,
         ObjectKind::Elf,

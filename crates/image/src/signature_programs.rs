@@ -161,6 +161,32 @@ pub enum HostCall {
     ExecutableOffsetOfAnAddress,
     DescribeHost,
     CheckIconGroupNames,
+    CheckTextAndRefuse,
+    CheckTextOfALengthTextsHave,
+    RecogniseNumber,
+    RecogniseNumberPair,
+    DescribeScanSettings,
+    DescribeDatabaseSettings,
+    DescribeOrigin,
+    DocumentObjectBytes,
+    ChooseContentKind,
+    SwitchInput,
+    Compute(Computation),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Computation {
+    RefillBuffer,
+    ByteTwoDigitsSpell,
+    NumberATextStartsWith,
+    BinaryLogarithm,
+    ScaledPower,
+    ScaledExponential,
+    ScaledSine,
+    ScaledCosine,
+    EntropyOfBytes,
+    CompareVersions,
+    HostIsDescribedBy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -458,6 +484,99 @@ impl ProgramProofBounds {
 pub struct HandBackAnswers {
     pub scanned: u32,
     pub too_deep: u32,
+    pub passed_over: u32,
+    pub passed_over_from: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ContentScannedAs {
+    #[default]
+    WhatItIsRecognisedAs,
+    Given(ObjectKind),
+    Nothing,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContentKinds {
+    pub by_ascending_number: Vec<(u32, ContentScannedAs)>,
+    pub last_number: u32,
+}
+
+impl ContentKinds {
+    #[must_use]
+    pub fn numbered(&self, number: u32) -> Option<ContentScannedAs> {
+        if number > self.last_number {
+            return None;
+        }
+        let of_a_kind_without_a_name = ContentScannedAs::Given(ObjectKind::WithoutAName);
+        Some(
+            self.by_ascending_number
+                .binary_search_by_key(&number, |(number, _)| *number)
+                .ok()
+                .and_then(|at| self.by_ascending_number.get(at))
+                .map_or(of_a_kind_without_a_name, |(_, scanned_as)| *scanned_as),
+        )
+    }
+
+    fn numbers_ascend(&self) -> bool {
+        self.by_ascending_number
+            .is_sorted_by(|(one, _), (next, _)| one < next)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingInForce {
+    EveryMatch,
+    HeuristicPrecedence,
+    AlertsOnLimits,
+    ObjectsOpened,
+    PotentiallyUnwanted,
+    UnwantedCategoriesChosen,
+    UnwantedCategoriesLeftOut,
+    UnsignedPrograms,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingBits {
+    pub setting: SettingInForce,
+    pub bits: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SettingsAnswer {
+    pub always: u32,
+    pub in_force: Vec<SettingBits>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OriginAnswers {
+    pub as_given: u32,
+    pub found_inside_another: u32,
+    pub unpacked: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NumbersRecognised {
+    pub numbers: Vec<u32>,
+    pub recognised: u32,
+    pub otherwise: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostWord {
+    pub offset: u32,
+    pub fields: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostAnswers {
+    pub scan_settings: SettingsAnswer,
+    pub database_settings: SettingsAnswer,
+    pub origins: OriginAnswers,
+    pub number: NumbersRecognised,
+    pub number_pair: NumbersRecognised,
+    pub length_no_text_has: u32,
+    pub host_words: Vec<HostWord>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -465,6 +584,9 @@ pub struct HookRules {
     pub result_that_stops: Option<u32>,
     pub hand_back_answers: HandBackAnswers,
     pub host_description: Vec<u8>,
+    pub host_answers: HostAnswers,
+    pub content_kinds: ContentKinds,
+    pub name_classes: NameClasses,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -490,6 +612,15 @@ pub struct PrefixClass {
 pub struct NameClasses {
     pub by_prefix: Vec<PrefixClass>,
     pub otherwise: Indicator,
+}
+
+impl Default for NameClasses {
+    fn default() -> Self {
+        Self {
+            by_prefix: Vec::new(),
+            otherwise: Indicator::Strong,
+        }
+    }
 }
 
 impl NameClasses {
@@ -557,7 +688,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 18] = [
+const HOST_CALLS: [HostCall; 39] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -576,6 +707,37 @@ const HOST_CALLS: [HostCall; 18] = [
     HostCall::ExecutableOffsetOfAnAddress,
     HostCall::DescribeHost,
     HostCall::CheckIconGroupNames,
+    HostCall::CheckTextAndRefuse,
+    HostCall::CheckTextOfALengthTextsHave,
+    HostCall::RecogniseNumber,
+    HostCall::RecogniseNumberPair,
+    HostCall::DescribeScanSettings,
+    HostCall::DescribeDatabaseSettings,
+    HostCall::DescribeOrigin,
+    HostCall::DocumentObjectBytes,
+    HostCall::ChooseContentKind,
+    HostCall::SwitchInput,
+    HostCall::Compute(Computation::RefillBuffer),
+    HostCall::Compute(Computation::ByteTwoDigitsSpell),
+    HostCall::Compute(Computation::NumberATextStartsWith),
+    HostCall::Compute(Computation::BinaryLogarithm),
+    HostCall::Compute(Computation::ScaledPower),
+    HostCall::Compute(Computation::ScaledExponential),
+    HostCall::Compute(Computation::ScaledSine),
+    HostCall::Compute(Computation::ScaledCosine),
+    HostCall::Compute(Computation::EntropyOfBytes),
+    HostCall::Compute(Computation::CompareVersions),
+    HostCall::Compute(Computation::HostIsDescribedBy),
+];
+const SETTINGS_IN_FORCE: [SettingInForce; 8] = [
+    SettingInForce::EveryMatch,
+    SettingInForce::HeuristicPrecedence,
+    SettingInForce::AlertsOnLimits,
+    SettingInForce::ObjectsOpened,
+    SettingInForce::PotentiallyUnwanted,
+    SettingInForce::UnwantedCategoriesChosen,
+    SettingInForce::UnwantedCategoriesLeftOut,
+    SettingInForce::UnsignedPrograms,
 ];
 const FACTS: [Fact; 22] = [
     Fact::SubsignatureCount,
@@ -646,6 +808,7 @@ pub enum ProgramsNotBuilt {
     SectionRecordTooLarge,
     InstructionRecordIncomplete,
     EmptyNamePrefix,
+    ContentKindsOutOfOrder,
 }
 
 impl From<RecordTooLarge> for ProgramsNotBuilt {
@@ -1388,7 +1551,52 @@ fn put_rules(fields: &mut RecordFields, rules: &ProgramRules) -> Result<(), Reco
     for value in instruction.numbers_and_places() {
         fields.byte(value);
     }
-    let classes = &rules.name_classes;
+    put_name_classes(fields, &rules.name_classes)?;
+    let answers = &rules.hooks.hand_back_answers;
+    fields
+        .flag(rules.hooks.result_that_stops.is_some())
+        .u32(rules.hooks.result_that_stops.unwrap_or(0))
+        .u32(answers.scanned)
+        .u32(answers.too_deep)
+        .u32(answers.passed_over)
+        .u32(answers.passed_over_from)
+        .bytes(&rules.hooks.host_description)?;
+    let kinds = &rules.hooks.content_kinds;
+    fields
+        .u32(kinds.last_number)
+        .count_of(kinds.by_ascending_number.len())?;
+    for (number, scanned_as) in &kinds.by_ascending_number {
+        fields.u32(*number).u16(scanned_as_code(*scanned_as));
+    }
+    put_name_classes(fields, &rules.hooks.name_classes)?;
+    put_host_answers(fields, &rules.hooks.host_answers)
+}
+
+const SCANNED_AS_RECOGNISED: u16 = 0;
+const SCANNED_AS_NOTHING: u16 = u16::MAX;
+
+fn scanned_as_code(scanned_as: ContentScannedAs) -> u16 {
+    match scanned_as {
+        ContentScannedAs::WhatItIsRecognisedAs => SCANNED_AS_RECOGNISED,
+        ContentScannedAs::Given(kind) => kind.code(),
+        ContentScannedAs::Nothing => SCANNED_AS_NOTHING,
+    }
+}
+
+fn scanned_as_from_code(code: u16) -> Result<ContentScannedAs, ProgramsMalformed> {
+    match code {
+        SCANNED_AS_RECOGNISED => Ok(ContentScannedAs::WhatItIsRecognisedAs),
+        SCANNED_AS_NOTHING => Ok(ContentScannedAs::Nothing),
+        code => ObjectKind::from_code(code)
+            .map(ContentScannedAs::Given)
+            .ok_or(ProgramsMalformed),
+    }
+}
+
+fn put_name_classes(
+    fields: &mut RecordFields,
+    classes: &NameClasses,
+) -> Result<(), RecordTooLarge> {
     fields.count_of(classes.by_prefix.len())?;
     for class in &classes.by_prefix {
         fields
@@ -1396,13 +1604,42 @@ fn put_rules(fields: &mut RecordFields, rules: &ProgramRules) -> Result<(), Reco
             .byte(indicator_code(class.indicator));
     }
     fields.byte(indicator_code(classes.otherwise));
-    let answers = &rules.hooks.hand_back_answers;
+    Ok(())
+}
+
+fn put_host_answers(
+    fields: &mut RecordFields,
+    answers: &HostAnswers,
+) -> Result<(), RecordTooLarge> {
+    for settings in [&answers.scan_settings, &answers.database_settings] {
+        fields
+            .u32(settings.always)
+            .count_of(settings.in_force.len())?;
+        for in_force in &settings.in_force {
+            fields
+                .byte(position(&SETTINGS_IN_FORCE, &in_force.setting))
+                .u32(in_force.bits);
+        }
+    }
     fields
-        .flag(rules.hooks.result_that_stops.is_some())
-        .u32(rules.hooks.result_that_stops.unwrap_or(0))
-        .u32(answers.scanned)
-        .u32(answers.too_deep)
-        .bytes(&rules.hooks.host_description)?;
+        .u32(answers.origins.as_given)
+        .u32(answers.origins.found_inside_another)
+        .u32(answers.origins.unpacked);
+    for test in [&answers.number, &answers.number_pair] {
+        fields.count_of(test.numbers.len())?;
+        for number in &test.numbers {
+            fields.u32(*number);
+        }
+        fields.u32(test.recognised).u32(test.otherwise);
+    }
+    fields.u32(answers.length_no_text_has);
+    fields.count_of(answers.host_words.len())?;
+    for word in &answers.host_words {
+        fields.u32(word.offset).count_of(word.fields.len())?;
+        for field in &word.fields {
+            fields.u32(*field);
+        }
+    }
     Ok(())
 }
 
@@ -1478,8 +1715,11 @@ pub fn build(
     if !fields_fit_their_regions(rules) {
         return Err(ProgramsNotBuilt::FactFieldBeyondRegion);
     }
-    if !rules.name_classes.prefixes_are_named() {
+    if !rules.name_classes.prefixes_are_named() || !rules.hooks.name_classes.prefixes_are_named() {
         return Err(ProgramsNotBuilt::EmptyNamePrefix);
+    }
+    if !rules.hooks.content_kinds.numbers_ascend() {
+        return Err(ProgramsNotBuilt::ContentKindsOutOfOrder);
     }
     put_rules(&mut header, rules)?;
     writer.record(&header)?;
@@ -1577,19 +1817,17 @@ impl<'m> SignaturePrograms<'m> {
             })
             .map(|(index, _)| index)
             .collect();
-        let hooks_not_proven_inert = programs
+        let hooks = programs
             .iter()
             .enumerate()
-            .filter(|(_, program)| {
-                !program.proven_inert && program.kind.hook_objects() != HookObjects::None
-            })
+            .filter(|(_, program)| program.kind.hook_objects() != HookObjects::None)
             .map(|(index, _)| index)
             .collect();
         Ok(ProgramIndex {
             rules: self.rules.clone(),
             programs,
             triggerless_hooks_not_proven_inert,
-            hooks_not_proven_inert,
+            hooks,
         })
     }
 }
@@ -1598,7 +1836,7 @@ pub struct ProgramIndex<'m> {
     rules: ProgramRules,
     programs: Vec<IndexedProgram<'m>>,
     triggerless_hooks_not_proven_inert: Vec<usize>,
-    hooks_not_proven_inert: Vec<usize>,
+    hooks: Vec<usize>,
 }
 
 impl<'m> ProgramIndex<'m> {
@@ -1615,11 +1853,11 @@ impl<'m> ProgramIndex<'m> {
         self.programs.iter()
     }
 
-    pub fn hooks_not_proven_inert(
+    pub fn hooks(
         &self,
         kind: ProgramKind,
     ) -> impl Iterator<Item = (SignatureProgramId, &IndexedProgram<'m>)> {
-        self.hooks_not_proven_inert
+        self.hooks
             .iter()
             .filter_map(|index| {
                 let id = SignatureProgramId(u32::try_from(*index).ok()?);
@@ -1727,6 +1965,8 @@ fn rules_of(fields: &mut FieldReader<'_>) -> Result<ProgramRules, ProgramsMalfor
             .describes_every_operation_within_its_bytes()
         && fields_fit_their_regions(&rules)
         && rules.name_classes.prefixes_are_named()
+        && rules.hooks.name_classes.prefixes_are_named()
+        && rules.hooks.content_kinds.numbers_ascend()
     {
         Ok(rules)
     } else {
@@ -1742,8 +1982,79 @@ fn hook_rules_of(fields: &mut FieldReader<'_>) -> Result<HookRules, ProgramsMalf
         hand_back_answers: HandBackAnswers {
             scanned: fields.u32()?,
             too_deep: fields.u32()?,
+            passed_over: fields.u32()?,
+            passed_over_from: fields.u32()?,
         },
         host_description: fields.bytes()?.to_vec(),
+        content_kinds: content_kinds_of(fields)?,
+        name_classes: name_classes_of(fields)?,
+        host_answers: HostAnswers {
+            scan_settings: settings_answer_of(fields)?,
+            database_settings: settings_answer_of(fields)?,
+            origins: OriginAnswers {
+                as_given: fields.u32()?,
+                found_inside_another: fields.u32()?,
+                unpacked: fields.u32()?,
+            },
+            number: numbers_recognised_of(fields)?,
+            number_pair: numbers_recognised_of(fields)?,
+            length_no_text_has: fields.u32()?,
+            host_words: host_words_of(fields)?,
+        },
+    })
+}
+
+fn settings_answer_of(fields: &mut FieldReader<'_>) -> Result<SettingsAnswer, ProgramsMalformed> {
+    let always = fields.u32()?;
+    let mut in_force = Vec::new();
+    for _ in 0..fields.count(5)? {
+        in_force.push(SettingBits {
+            setting: decoded(&SETTINGS_IN_FORCE, fields.byte()?)?,
+            bits: fields.u32()?,
+        });
+    }
+    Ok(SettingsAnswer { always, in_force })
+}
+
+fn host_words_of(fields: &mut FieldReader<'_>) -> Result<Vec<HostWord>, ProgramsMalformed> {
+    let mut words = Vec::new();
+    for _ in 0..fields.count(8)? {
+        let offset = fields.u32()?;
+        let mut masks = Vec::new();
+        for _ in 0..fields.count(4)? {
+            masks.push(fields.u32()?);
+        }
+        words.push(HostWord {
+            offset,
+            fields: masks,
+        });
+    }
+    Ok(words)
+}
+
+fn numbers_recognised_of(
+    fields: &mut FieldReader<'_>,
+) -> Result<NumbersRecognised, ProgramsMalformed> {
+    let mut numbers = Vec::new();
+    for _ in 0..fields.count(4)? {
+        numbers.push(fields.u32()?);
+    }
+    Ok(NumbersRecognised {
+        numbers,
+        recognised: fields.u32()?,
+        otherwise: fields.u32()?,
+    })
+}
+
+fn content_kinds_of(fields: &mut FieldReader<'_>) -> Result<ContentKinds, ProgramsMalformed> {
+    let last_number = fields.u32()?;
+    let mut by_ascending_number = Vec::new();
+    for _ in 0..fields.count(6)? {
+        by_ascending_number.push((fields.u32()?, scanned_as_from_code(fields.u16()?)?));
+    }
+    Ok(ContentKinds {
+        by_ascending_number,
+        last_number,
     })
 }
 

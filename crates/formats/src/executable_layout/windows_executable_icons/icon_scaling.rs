@@ -1,4 +1,4 @@
-use crate::executable_layout::windows_executable_icons::exact_power::whole_part;
+use crate::exact_mathematics::whole_part;
 use crate::executable_layout::windows_executable_icons::icon_bitmap::DecodedIcon;
 
 const MEASURED_SIDES: [usize; 3] = [16, 24, 32];

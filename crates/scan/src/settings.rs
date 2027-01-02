@@ -4,7 +4,7 @@ use std::sync::Arc;
 use debar_formats::{
     DEFAULT_DEEPEST_RTF_OBJECT_DATA, DEFAULT_MOST_EXECUTABLE_IMPORTS, LARGEST_WRITE_PAST_A_LIMIT,
 };
-use debar_image::SecondsSinceTheEpoch;
+use debar_image::{SecondsSinceTheEpoch, SettingInForce};
 use debar_matching::{
     DEFAULT_MATCHING_STATE_BYTES, HashSettings, MatchingBounds, TOUCH_MODEL_BYTES,
     UnwantedCategories,
@@ -438,6 +438,47 @@ impl<'s> ScanSettings<'s> {
             .checked_add(program_buffers)?
             .checked_add(written_past_limits)?
             .checked_add(limits.largest_solid_blocks?)
+    }
+
+    pub(crate) fn in_force(&self) -> Vec<SettingInForce> {
+        let categories_chosen = self.potentially_unwanted
+            && matches!(self.unwanted_categories, UnwantedCategories::Containing(_));
+        let categories_left_out = self.potentially_unwanted
+            && matches!(
+                self.unwanted_categories,
+                UnwantedCategories::NotContaining(_)
+            );
+        [
+            (
+                SettingInForce::EveryMatch,
+                self.matching == Matching::EveryMatch,
+            ),
+            (
+                SettingInForce::HeuristicPrecedence,
+                self.heuristic_precedence,
+            ),
+            (SettingInForce::AlertsOnLimits, self.alert_on_limits),
+            (
+                SettingInForce::ObjectsOpened,
+                self.object_steps == ObjectSteps::Every,
+            ),
+            (
+                SettingInForce::PotentiallyUnwanted,
+                self.potentially_unwanted,
+            ),
+            (SettingInForce::UnwantedCategoriesChosen, categories_chosen),
+            (
+                SettingInForce::UnwantedCategoriesLeftOut,
+                categories_left_out,
+            ),
+            (
+                SettingInForce::UnsignedPrograms,
+                self.unsigned_programs == UnsignedPrograms::Run,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(setting, is_in_force)| is_in_force.then_some(setting))
+        .collect()
     }
 
     pub(crate) fn hashes(&self) -> HashSettings<'s> {

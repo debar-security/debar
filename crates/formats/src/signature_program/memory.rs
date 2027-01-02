@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use debar_image::{FactRegion, GlobalsView, PointerNumbering, Width};
 
+use super::work_of_a_run::WorkOfARun;
 use super::{ProgramFault, ProgramLimit, RunStop, malformed, stopped_by_the_store};
 use crate::program_buffers::{ProgramBuffer, ProgramBuffers};
 
@@ -110,6 +111,7 @@ impl Span {
 pub struct Frame {
     first_issues: IssueRun,
     later_issues: Vec<IssueRun>,
+    last_issue: u64,
     region: i32,
     span: Span,
     pub function: u32,
@@ -122,35 +124,19 @@ impl Frame {
         self.later_issues.len().saturating_add(1)
     }
 
-    fn issue_run(&self, index: usize) -> Option<IssueRun> {
-        match index.checked_sub(1) {
-            None => Some(self.first_issues),
-            Some(later) => self.later_issues.get(later).copied(),
+    fn holds(&self, issue: u64) -> bool {
+        if self.first_issues.last() >= issue {
+            return self.first_issues.holds(issue);
         }
-    }
-
-    fn first_issue(&self) -> u64 {
-        self.first_issues.first
-    }
-
-    fn last_issue(&self) -> u64 {
+        let run = self.later_issues.partition_point(|run| run.last() < issue);
         self.later_issues
-            .last()
-            .unwrap_or(&self.first_issues)
-            .last()
-    }
-
-    fn holds(&self, issue: u64, visited: &mut u32) -> bool {
-        let run = first_not_before(
-            self.issue_runs(),
-            |index| self.issue_run(index).is_some_and(|run| run.last() < issue),
-            visited,
-        );
-        self.issue_run(run).is_some_and(|run| run.holds(issue))
+            .get(run)
+            .is_some_and(|run| run.holds(issue))
     }
 
     fn renumber(&mut self, issue: u64, region: i32) -> bool {
         self.region = region;
+        self.last_issue = issue;
         let last = self
             .later_issues
             .last_mut()
@@ -163,21 +149,12 @@ impl Frame {
     }
 }
 
-fn first_not_before(count: usize, before: impl Fn(usize) -> bool, visited: &mut u32) -> usize {
-    let (mut low, mut high) = (0usize, count);
-    while low < high {
-        let middle = low.saturating_add(high.saturating_sub(low).checked_div(2).unwrap_or(0));
-        *visited = visited.saturating_add(1);
-        if before(middle) {
-            low = middle.saturating_add(1);
-        } else {
-            high = middle;
-        }
-    }
-    low
+fn halvings_to_search(count: usize) -> u32 {
+    usize::BITS.saturating_sub(count.leading_zeros())
 }
 
 const BOUNCE_BYTES: usize = 4096;
+const FRAMES_VISITED_PER_UNIT: u32 = 4;
 
 pub enum TextPiece {
     Ended { read: usize, text: usize },
@@ -205,8 +182,18 @@ impl Place {
     }
 }
 
+pub fn room_in(bytes: &mut Vec<u8>, length: usize) -> Result<&mut [u8], RunStop> {
+    if bytes.len() < length {
+        bytes.resize(length, 0);
+    }
+    bytes.get_mut(..length).ok_or_else(malformed)
+}
+
 pub struct Memory<'b> {
     store: &'b dyn ProgramBuffers,
+    work: WorkOfARun<'b>,
+    moved: Vec<u8>,
+    compared: Vec<u8>,
     buffers: Vec<HeldBuffer>,
     most_visited_per_lookup: Cell<u32>,
     numbering: PointerNumbering,
@@ -229,9 +216,16 @@ fn outside() -> RunStop {
 }
 
 impl<'b> Memory<'b> {
-    pub fn unheld(numbering: PointerNumbering, store: &'b dyn ProgramBuffers) -> Self {
+    pub fn unheld(
+        numbering: PointerNumbering,
+        store: &'b dyn ProgramBuffers,
+        work: WorkOfARun<'b>,
+    ) -> Self {
         Self {
             store,
+            work,
+            moved: Vec::new(),
+            compared: Vec::new(),
             buffers: Vec::new(),
             most_visited_per_lookup: Cell::new(0),
             numbering,
@@ -246,13 +240,17 @@ impl<'b> Memory<'b> {
         }
     }
 
-    pub fn new(
-        numbering: PointerNumbering,
+    #[inline]
+    pub fn work(&self) -> &WorkOfARun<'b> {
+        &self.work
+    }
+
+    pub fn hold_fixed_state(
+        &mut self,
         globals: GlobalsView<'_>,
         facts: &[FactRegion],
         state_budget: u64,
-        store: &'b dyn ProgramBuffers,
-    ) -> Result<Self, RunStop> {
+    ) -> Result<(), RunStop> {
         let held = facts
             .iter()
             .fold(u64::from(globals.length), |held, region| {
@@ -261,18 +259,14 @@ impl<'b> Memory<'b> {
         if held > state_budget {
             return Err(RunStop::Limit(ProgramLimit::State));
         }
-        let mut memory = Self {
-            held,
-            state_budget,
-            ..Self::unheld(numbering, store)
-        };
-        memory.globals = memory.zeroed_span(globals.length)?;
+        self.held = held;
+        self.state_budget = state_budget;
+        self.globals = self.zeroed_span(globals.length)?;
         for region in facts {
-            let span = memory.zeroed_span(region.bytes)?;
-            memory.facts.push((region.number, span));
+            let span = self.zeroed_span(region.bytes)?;
+            self.facts.push((region.number, span));
         }
-        memory.write_starting_globals(globals)?;
-        Ok(memory)
+        self.write_starting_globals(globals)
     }
 
     fn regions_end(&self) -> usize {
@@ -342,13 +336,15 @@ impl<'b> Memory<'b> {
             .and_then(|number| i32::try_from(number).ok())
     }
 
+    #[inline]
     fn issue_of(&self, region: i32) -> Option<u64> {
         let step = i64::from(self.numbering.frame_step);
         let distance = i64::from(region).checked_sub(i64::from(self.numbering.first_frame))?;
-        let issue = if step == 0 {
-            (distance == 0).then_some(0)?
-        } else {
-            (distance.checked_rem(step)? == 0).then(|| distance.checked_div(step))??
+        let issue = match step {
+            0 => (distance == 0).then_some(0)?,
+            1 => distance,
+            -1 => distance.checked_neg()?,
+            _ => (distance.checked_rem(step)? == 0).then(|| distance.checked_div(step))??,
         };
         u64::try_from(issue)
             .ok()
@@ -380,6 +376,7 @@ impl<'b> Memory<'b> {
         self.frames.push(Frame {
             first_issues: IssueRun::starting_at(issue),
             later_issues: Vec::new(),
+            last_issue: issue,
             region,
             span,
             function,
@@ -433,37 +430,39 @@ impl<'b> Memory<'b> {
         Ok(Pointer::composed(frame.region, offset))
     }
 
+    #[inline]
     fn frame_holding(&self, region: i32) -> Option<Span> {
         let issue = self.issue_of(region)?;
-        let mut visited = 0u32;
-        let frame = first_not_before(
-            self.frames.len(),
-            |index| {
-                self.frames
-                    .get(index)
-                    .is_some_and(|frame| frame.last_issue() < issue)
-            },
-            &mut visited,
-        );
-        let held = self
+        let found = self
             .frames
-            .get(frame)
-            .filter(|found| found.first_issue() <= issue && found.holds(issue, &mut visited))
-            .map(|found| found.span);
-        self.most_visited_per_lookup
-            .set(self.most_visited_per_lookup.get().max(visited));
-        held
+            .partition_point(|frame| frame.last_issue < issue);
+        let frame = self.frames.get(found)?;
+        self.owe_for_a_search(frame.later_issues.len());
+        (frame.first_issues.first <= issue && frame.holds(issue)).then_some(frame.span)
     }
 
+    #[inline]
+    fn owe_for_a_search(&self, later_issues: usize) {
+        let visited =
+            halvings_to_search(self.frames.len()).saturating_add(halvings_to_search(later_issues));
+        if visited > self.most_visited_per_lookup.get() {
+            self.most_visited_per_lookup.set(visited);
+        }
+        if visited >= FRAMES_VISITED_PER_UNIT {
+            self.work.owe(u64::from(visited / FRAMES_VISITED_PER_UNIT));
+        }
+    }
+
+    #[inline]
     fn place(&self, region: i32) -> Option<Place> {
         if region == self.numbering.globals {
             return Some(Place::Held(self.globals));
         }
-        if let Some(span) = self.frame_holding(region) {
-            return Some(Place::Held(span));
-        }
         if let Some(held) = self.buffer_numbered(region) {
             return Some(Place::Buffer(held));
+        }
+        if let Some(span) = self.frame_holding(region) {
+            return Some(Place::Held(span));
         }
         self.facts
             .iter()
@@ -486,14 +485,15 @@ impl<'b> Memory<'b> {
         Ok(Pointer::composed(number, 0))
     }
 
-    pub fn store(&self) -> &'b dyn ProgramBuffers {
-        self.store
+    pub fn is_a_buffer(&self, pointer: Pointer) -> bool {
+        self.buffer_numbered(pointer.region()).is_some()
     }
 
     pub fn first_buffer(&self) -> Option<ProgramBuffer> {
         self.buffers.first().map(|held| held.buffer)
     }
 
+    #[inline]
     fn located(&self, pointer: Pointer, length: u32) -> Result<(Place, u32), RunStop> {
         let place = self.place(pointer.region()).ok_or_else(outside)?;
         let size = u32::try_from(place.length()).map_err(|_| outside())?;
@@ -520,6 +520,38 @@ impl<'b> Memory<'b> {
                 .store
                 .read(held.buffer, offset, into)
                 .map_err(stopped_by_the_store),
+        }
+    }
+
+    #[inline]
+    pub fn load(&self, pointer: Pointer, width: Width) -> Result<u64, RunStop> {
+        let region = pointer.region();
+        let held = if region == self.numbering.globals {
+            Some(self.globals)
+        } else {
+            self.frame_holding(region)
+        };
+        if let Some(span) = held {
+            return self
+                .read_width(span, pointer.offset(), width, Alignment::Any)
+                .ok_or_else(outside);
+        }
+        let bytes = width.bytes();
+        match self.located(pointer, bytes)? {
+            (Place::Held(span), offset) => self
+                .read_width(span, offset, width, Alignment::Any)
+                .ok_or_else(outside),
+            (Place::Buffer(held), offset) => {
+                let mut value = [0u8; WIDEST_VALUE_BYTES];
+                let wanted = usize::try_from(bytes)
+                    .ok()
+                    .and_then(|bytes| value.get_mut(..bytes))
+                    .ok_or_else(outside)?;
+                self.store
+                    .read(held.buffer, offset, wanted)
+                    .map_err(stopped_by_the_store)?;
+                Ok(value_of(wanted, width))
+            }
         }
     }
 
@@ -552,7 +584,10 @@ impl<'b> Memory<'b> {
                 Ok(())
             }
             (Place::Buffer(_), _) => {
-                let filled = [byte; BOUNCE_BYTES];
+                let longest = usize::try_from(length)
+                    .unwrap_or(usize::MAX)
+                    .min(BOUNCE_BYTES);
+                let filled = vec![byte; longest];
                 for (at, piece) in Pieces::of(length).forwards() {
                     let bytes = filled.get(..piece).ok_or_else(outside)?;
                     self.write(pointer.moved_within_region(at), bytes)?;
@@ -579,20 +614,27 @@ impl<'b> Memory<'b> {
             return Ok(());
         }
         let pieces = Pieces::of(length);
-        let mut bounce = [0u8; BOUNCE_BYTES];
+        let mut moved = std::mem::take(&mut self.moved);
         let mut move_one = |(at, piece): (i32, usize)| {
-            let held = bounce.get_mut(..piece).ok_or_else(outside)?;
+            let held = room_in(&mut moved, piece)?;
             self.read(from.moved_within_region(at), held)?;
             self.write(to.moved_within_region(at), held)
         };
-        if to.region() == from.region() && target_offset > source_offset {
+        let done = if to.region() == from.region() && target_offset > source_offset {
             pieces.backwards().try_for_each(&mut move_one)
         } else {
             pieces.forwards().try_for_each(&mut move_one)
-        }
+        };
+        self.moved = moved;
+        done
     }
 
-    pub fn compare(&self, left: Pointer, right: Pointer, length: u32) -> Result<Ordering, RunStop> {
+    pub fn compare(
+        &mut self,
+        left: Pointer,
+        right: Pointer,
+        length: u32,
+    ) -> Result<Ordering, RunStop> {
         let (left_place, left_offset) = self.located(left, length)?;
         let (right_place, right_offset) = self.located(right, length)?;
         if let (Place::Held(left_span), Place::Held(right_span)) = (left_place, right_place) {
@@ -603,11 +645,27 @@ impl<'b> Memory<'b> {
             };
             return Ok(held(left_span, left_offset)?.cmp(held(right_span, right_offset)?));
         }
-        let (mut left_bytes, mut right_bytes) = ([0u8; BOUNCE_BYTES], [0u8; BOUNCE_BYTES]);
-        for (at, piece) in Pieces::of(length).forwards() {
-            let held_left = left_bytes.get_mut(..piece).ok_or_else(outside)?;
+        let mut left_bytes = std::mem::take(&mut self.moved);
+        let mut right_bytes = std::mem::take(&mut self.compared);
+        let order = self.compared_by_pieces(
+            (left, &mut left_bytes),
+            (right, &mut right_bytes),
+            &Pieces::of(length),
+        );
+        (self.moved, self.compared) = (left_bytes, right_bytes);
+        order
+    }
+
+    fn compared_by_pieces(
+        &self,
+        (left, left_bytes): (Pointer, &mut Vec<u8>),
+        (right, right_bytes): (Pointer, &mut Vec<u8>),
+        pieces: &Pieces,
+    ) -> Result<Ordering, RunStop> {
+        for (at, piece) in pieces.forwards() {
+            let held_left = room_in(left_bytes, piece)?;
             self.read(left.moved_within_region(at), held_left)?;
-            let held_right = right_bytes.get_mut(..piece).ok_or_else(outside)?;
+            let held_right = room_in(right_bytes, piece)?;
             self.read(right.moved_within_region(at), held_right)?;
             let order = (*held_left).cmp(&*held_right);
             if order != Ordering::Equal {
@@ -703,7 +761,7 @@ impl<'b> Memory<'b> {
             .checked_add(usize::try_from(offset).ok()?)?;
         let held = self
             .held_regions
-            .get(start..)?
+            .get(start..start.checked_add(WIDEST_VALUE_BYTES)?)?
             .first_chunk::<WIDEST_VALUE_BYTES>()?;
         Some(u64::from_le_bytes(*held) & value_mask(width))
     }
@@ -716,7 +774,7 @@ impl<'b> Memory<'b> {
             .checked_add(usize::try_from(offset).ok()?)?;
         let into = self
             .held_regions
-            .get_mut(start..)?
+            .get_mut(start..start.checked_add(WIDEST_VALUE_BYTES)?)?
             .first_chunk_mut::<WIDEST_VALUE_BYTES>()?;
         merge_into(into, width, value);
         Some(())
@@ -768,7 +826,7 @@ impl<'b> Memory<'b> {
         let start = span.start_of(offset, width, alignment)?;
         let held = self
             .held_regions
-            .get(start..)?
+            .get(start..start.checked_add(WIDEST_VALUE_BYTES)?)?
             .first_chunk::<WIDEST_VALUE_BYTES>()?;
         Some(u64::from_le_bytes(*held) & value_mask(width))
     }

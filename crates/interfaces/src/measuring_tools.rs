@@ -54,7 +54,8 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   --alert-exceeds-max, which\n\
   reports the first limit reached as a potentially unwanted detection, or\n\
   --unproved-extra-content, which also scans extra content no comparison has proved yet, such\n\
-  as a RAR comment the reference drops; no scan setting does.\n\
+  as a RAR comment the reference drops; no scan setting does, or --unsigned-programs, which\n\
+  also runs the signature programs of database files outside a signed container.\n\
        debar measure-scan --image IMAGE [--threads COUNT] [--every-match] PATH...\n\
   Scans every regular file under each PATH as a top-level object, COUNT files at once (default\n\
   1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
@@ -122,7 +123,7 @@ impl Unwanted {
             certificate_trust: CertificateTrust::ByTrustingRules,
             programs: SignaturePrograms::default(),
             picture_hashes: PictureHashes::default(),
-            unsigned_programs: UnsignedPrograms::default(),
+            unsigned_programs: scan_limits.unsigned_programs,
         }
     }
 }
@@ -139,6 +140,7 @@ struct ScanLimits {
     alert_on_limits: bool,
     object_steps: ObjectSteps,
     unproved_extra_content: UnprovedExtraContent,
+    unsigned_programs: UnsignedPrograms,
 }
 
 impl ScanLimits {
@@ -156,6 +158,7 @@ impl ScanLimits {
             alert_on_limits: false,
             object_steps: ObjectSteps::default(),
             unproved_extra_content: UnprovedExtraContent::default(),
+            unsigned_programs: UnsignedPrograms::default(),
         }
     }
 }
@@ -447,6 +450,10 @@ fn scan_limits_from(mut options: &[OsString]) -> Option<(ScanLimits, &[OsString]
             }
             [flag, rest @ ..] if flag == "--raw-only" => {
                 scan_limits.object_steps = ObjectSteps::RawOnly;
+                options = rest;
+            }
+            [flag, rest @ ..] if flag == "--unsigned-programs" => {
+                scan_limits.unsigned_programs = UnsignedPrograms::Run;
                 options = rest;
             }
             [flag, rest @ ..] if flag == "--unproved-extra-content" => {
