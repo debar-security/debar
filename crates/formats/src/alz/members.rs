@@ -8,7 +8,9 @@ use crate::alz::records::{BZIP2, DEFLATE, Member, STORED, belongs_to_several_vol
 use crate::alz::walk::{
     Bytes, Place, Reference, Stated, Step, next_member_of_the_reference, step_at,
 };
-use crate::beyond_the_reference::{contained_beyond_the_reference, read_beyond_the_reference};
+use crate::beyond_the_reference::{
+    contained_beyond_the_reference, read_beyond_the_reference, read_or_limit_beyond_the_reference,
+};
 use crate::context::{ModuleContext, UnprovedExtraContent};
 use crate::limits::Limit;
 use crate::module::{
@@ -158,9 +160,11 @@ impl Members<'_> {
     ) -> Result<(), ModuleError> {
         let archive = read_beyond_the_reference(&self.archive, context);
         let step = step_at(&archive, place).map_err(ModuleError::Input);
-        let Some(Some(Step { stated, next })) =
-            contained_beyond_the_reference(FoundBy::DebarAlone, step, context)?
-        else {
+        let step = match contained_beyond_the_reference(FoundBy::DebarAlone, step, context)? {
+            Some(step) => step,
+            None => self.step_of_the_reference(place)?,
+        };
+        let Some(Step { stated, next }) = step else {
             self.stage = Stage::Done;
             return Ok(());
         };
@@ -186,6 +190,18 @@ impl Members<'_> {
             }
         }
         Ok(())
+    }
+
+    fn step_of_the_reference(&self, place: Place) -> Result<Option<Step>, ModuleError> {
+        let found = next_member_of_the_reference(&self.archive, place)?;
+        Ok(found.map(|(member, next)| Step {
+            stated: Stated::Member {
+                member,
+                reference: Reference::StillReads,
+                bytes: Bytes::ReadHere,
+            },
+            next,
+        }))
     }
 
     fn content(
@@ -402,13 +418,13 @@ impl Members<'_> {
                     member.unpacked.max(already_given).min(room),
                     context,
                 );
-                match contained_beyond_the_reference(FoundBy::DebarAlone, read, context)? {
-                    None => Limit::ExtraContentFailed,
-                    Some(MemberDecoded {
+                match read_or_limit_beyond_the_reference(read, context)? {
+                    Err(limit) => limit,
+                    Ok(MemberDecoded {
                         refused: Some(limit),
                         ..
-                    }) => limit.of_extra_content(),
-                    Some(read) => {
+                    }) => context.limit_of_extra_content(limit),
+                    Ok(read) => {
                         if !read.is_proved {
                             context.reached_beyond_the_reference(Limit::DamagedStructure);
                         }

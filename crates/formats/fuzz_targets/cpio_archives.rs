@@ -5,7 +5,9 @@ use std::alloc::System;
 use std::sync::OnceLock;
 
 use cap::Cap;
-use debar_fuzz::{ObjectsWithinTheLimits, seen_alike_however_many_produced_bytes_are_held};
+use debar_fuzz::{
+    ObjectsWithinTheLimits, SettingsForFewObjects, seen_alike_however_many_produced_bytes_are_held,
+};
 use debar_image::{
     ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
@@ -200,7 +202,7 @@ fn fuzzed(input: &[u8]) {
         deepest_level: deepest_level(u32::from(flags >> 3) % 8),
         ..Limits::default()
     };
-    let settings = ScanSettings {
+    let settings = SettingsForFewObjects::of(ScanSettings {
         matching: if flags & 2 == 2 {
             Matching::EveryMatch
         } else {
@@ -210,9 +212,9 @@ fn fuzzed(input: &[u8]) {
         facts: Facts::Gathered,
         limits,
         ..ScanSettings::default()
-    };
+    });
     let image = opened_image();
-    let mut bounds = ObjectsWithinTheLimits::of(&limits);
+    let mut bounds = ObjectsWithinTheLimits::of(&settings.limits);
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(
         &image,

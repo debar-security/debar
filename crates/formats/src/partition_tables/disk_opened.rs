@@ -18,7 +18,6 @@ use crate::partition_tables::bytes_left_over::BytesLeftOver;
 use crate::partition_tables::everything_listed::{EverythingListed, TablesToRead};
 use crate::partition_tables::walk::{Listed, WalkAsTheReferenceReads};
 use crate::tables_read::TablesRead;
-use crate::want_of_work::left_out_for_want_of_work;
 
 const UNITS_FOR_A_WINDOW: u64 = 8;
 
@@ -103,9 +102,7 @@ impl<'o> DiskOpened<'o> {
             self.tables_read
                 .hands_on_as_the_reference_reads(before, &self.memory);
             if !self.handed_on.pushed(before) {
-                context.reached_beyond_the_reference(
-                    Limit::RegeneratedReadingMemory.of_extra_content(),
-                );
+                context.reached_beyond_the_reference(Limit::RegeneratedReadingMemory);
             }
         }
         while let Some(walk) = &mut self.walk {
@@ -343,12 +340,12 @@ impl<'o> PartSource<'o> for DiskOpened<'o> {
             Ok(next) => Ok(next),
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
                 self.then = Then::Finish;
-                context.reached_beyond_the_reference(limit.of_extra_content());
+                context.reached_beyond_the_reference(context.limit_of_extra_content(limit));
                 Ok(None)
             }
             Err(error) => {
                 self.then = Then::Finish;
-                left_out_for_want_of_work(error, context)?;
+                context.left_out_for_want_of_work(error)?;
                 Ok(None)
             }
         }

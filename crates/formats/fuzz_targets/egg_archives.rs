@@ -5,15 +5,16 @@ use std::alloc::System;
 use std::sync::OnceLock;
 
 use cap::Cap;
-use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
+use debar_fuzz::{
+    ObjectsWithinTheLimits, SettingsForFewObjects, seen_alike_however_many_produced_bytes_are_held,
+};
 use debar_image::{
-    ByteSet, Category, FoundBy, Image, ImageBuilder, Indicator, KindDescription, MagicTable,
-    MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
-    Placement, RecognitionRank, SignatureGroup, TypingRules,
+    ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
+    ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
-    ScanSettings, ScanTime, scan_with_modules,
+    DeepestLevel, Facts, FormatModules, Limits, Matching, ScanSettings, ScanTime, scan_with_modules,
 };
 use flate2::Crc;
 
@@ -163,42 +164,6 @@ fn wrapped(contents: &[u8], variant: u8) -> Vec<u8> {
     archive
 }
 
-struct Bounds {
-    deepest_level: u32,
-    most_files: u64,
-    finished: u64,
-    most_extra_files: u64,
-    extra_finished: u64,
-}
-
-impl ObjectObserver for Bounds {
-    fn object_finished(&mut self, object: &FinishedObject<'_>) {
-        assert!(
-            object.depth <= self.deepest_level,
-            "an object at depth {} is beyond the deepest level {}",
-            object.depth,
-            self.deepest_level
-        );
-        if object.found_by == FoundBy::DebarAlone {
-            self.extra_finished = self.extra_finished.saturating_add(1);
-            assert!(
-                self.extra_finished <= self.most_extra_files,
-                "{} extra objects finished where {} are allowed",
-                self.extra_finished,
-                self.most_extra_files
-            );
-            return;
-        }
-        self.finished = self.finished.saturating_add(1);
-        assert!(
-            self.finished <= self.most_files,
-            "{} objects finished where {} files are allowed",
-            self.finished,
-            self.most_files
-        );
-    }
-}
-
 #[expect(clippy::unwrap_used)]
 fn deepest_level(level: u32) -> DeepestLevel {
     DeepestLevel::new(level).unwrap()
@@ -235,7 +200,7 @@ fn fuzzed(input: &[u8]) {
         deepest_level: deepest_level(u32::from(flags >> 3) % 8),
         ..Limits::default()
     };
-    let settings = ScanSettings {
+    let settings = SettingsForFewObjects::of(ScanSettings {
         matching: if flags & 2 == 2 {
             Matching::EveryMatch
         } else {
@@ -245,15 +210,9 @@ fn fuzzed(input: &[u8]) {
         facts: Facts::Gathered,
         limits,
         ..ScanSettings::default()
-    };
+    });
     let image = opened_image();
-    let mut bounds = Bounds {
-        deepest_level: limits.deepest_level.level(),
-        most_files,
-        finished: 0,
-        most_extra_files: limits.extra_content.most_files,
-        extra_finished: 0,
-    };
+    let mut bounds = ObjectsWithinTheLimits::of(&settings.limits);
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(
         &image,

@@ -1,3 +1,5 @@
+use debar_matching::WorkMeter;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Limit {
     ScanTime,
@@ -57,11 +59,31 @@ pub enum Limit {
     LargestEmbeddedExecutable,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TheWorkSpent {
+    IsThatOfExtraContent,
+    IsAShareOfTheScans,
+}
+
+impl TheWorkSpent {
+    #[must_use]
+    pub fn told_by(work_of_extra_content: Option<&WorkMeter>) -> Self {
+        if work_of_extra_content.is_some_and(WorkMeter::ran_out) {
+            Self::IsThatOfExtraContent
+        } else {
+            Self::IsAShareOfTheScans
+        }
+    }
+}
+
 impl Limit {
     #[must_use]
-    pub const fn of_extra_content(self) -> Self {
+    pub const fn of_extra_content(self, spent: TheWorkSpent) -> Self {
         match self {
-            Self::ScanTime => Self::AddedScanTime,
+            Self::ScanTime => match spent {
+                TheWorkSpent::IsThatOfExtraContent => Self::AddedScanTime,
+                TheWorkSpent::IsAShareOfTheScans => Self::ScanTime,
+            },
             Self::MostFiles => Self::ExtraFiles,
             Self::MostProducedBytesHeld => Self::ExtraSize,
             Self::DeepestLevel => Self::ExtraDepth,

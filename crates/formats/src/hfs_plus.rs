@@ -38,7 +38,6 @@ use crate::module::{
     nothing_left_unopened,
 };
 use crate::object::Object;
-use crate::want_of_work::left_out_for_want_of_work;
 use crate::where_it_ends::WhereItEnds;
 
 pub struct HfsPlusVolumes;
@@ -190,12 +189,12 @@ impl<'o> PartSource<'o> for VolumeOpened<'o> {
             Ok(next) => Ok(next),
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
                 self.phase = Phase::Finished;
-                context.reached_beyond_the_reference(limit.of_extra_content());
+                context.reached_beyond_the_reference(context.limit_of_extra_content(limit));
                 Ok(None)
             }
             Err(error) => {
                 self.phase = Phase::Finished;
-                left_out_for_want_of_work(error, context)?;
+                context.left_out_for_want_of_work(error)?;
                 Ok(None)
             }
         }

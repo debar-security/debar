@@ -14,8 +14,8 @@ use debar_formats::{
     ReadingCharged, Regenerable, RoomAsked, RoomForVersionInformation, RoomToMatchAlone, RunEnd,
     RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled,
     Settlement, SignatureTrust, SolidBlocksKept, SoughtInAText, Stage, StoreError, TablesRead,
-    TakenByTheScan, TextInMail, TextsFoundToBePages, TextsInMail, TriggerFacts, TrustJudged,
-    TrustJudgement, TrustMemory, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
+    TakenByTheScan, TextInMail, TextsFoundToBePages, TextsInMail, TheWorkSpent, TriggerFacts,
+    TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
     UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by,
     disk_layouts_of, ends_told_by_the_format_of, executable_icons, fingerprint_picture,
     formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, office_document_in_xml,
@@ -304,6 +304,7 @@ fn scan_stopped_by(
     };
     let extra_work = ExtraWork::allowing(
         settings.limits.extra_content.longest_added_scan,
+        settings.limits.longest_scan.map(ScanTime::share_kept_apart),
         stop.cloned(),
     );
     let extra_kept = KeptBytes::new(
@@ -747,6 +748,7 @@ fn nothing_waits_for_the_parts_of(kind: ObjectKind, opened: OpenedStretches) -> 
 
 const FOUND_AS_ONE_MEMBER: ObjectKind = ObjectKind::Zip;
 const SHORTEST_MARK: u64 = 4;
+const UNITS_A_LOOK_IS_NEVER_REFUSED: u64 = 64;
 const MAIL_MESSAGE_KINDS: [ObjectKind; 2] = [ObjectKind::Mail, ObjectKind::Mhtml];
 const NO_COMPARISON_PROVES_AN_ARCHIVE_ENDING: [ObjectKind; 1] = [ObjectKind::AnyPartition];
 
@@ -872,9 +874,16 @@ pub(crate) fn kind_described<'m>(
         .ok_or(ScanFailure::KindNotDescribed(kind))
 }
 
-pub(crate) fn extra_content_left_out_by(failure: ScanFailure) -> Result<Limit, ScanFailure> {
+pub(crate) fn extra_content_left_out_by(
+    failure: ScanFailure,
+    work_beyond_the_reference: &WorkMeter,
+    work_of_the_scan: &WorkMeter,
+) -> Result<Limit, ScanFailure> {
     if failure.is_work_spent() {
-        Ok(Limit::AddedScanTime)
+        match TheWorkSpent::told_by(Some(work_beyond_the_reference)) {
+            TheWorkSpent::IsAShareOfTheScans if work_of_the_scan.ran_out() => Err(failure),
+            spent => Ok(Limit::ScanTime.of_extra_content(spent)),
+        }
     } else if failure.ends_only_the_object_it_came_from() {
         Ok(Limit::ExtraContentFailed)
     } else {
@@ -1016,6 +1025,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }),
             Err(failure) => Err(failure),
         };
+        self.name_the_work_refused_to_extra_content();
         let flow = flow.and_then(|flow| self.trust_resolved_before_the_verdict().map(|()| flow));
         let not_kept = self
             .kept
@@ -1386,6 +1396,21 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    fn name_the_work_refused_to_extra_content(&mut self) {
+        if !self.extra_work.refused_some_work() {
+            return;
+        }
+        let spent = LimitEvent {
+            limit: Limit::AddedScanTime,
+            layer: self.layers.top_level().id,
+            declined_trust_only: false,
+            omitted: OmittedContent::Extra,
+        };
+        if !self.results.lists_a_limit_telling_the_same_as(spent) {
+            self.omission_recorded_at(spent.limit, spent.layer, spent.omitted);
+        }
+    }
+
     fn top_level_steps(&mut self) -> Result<Flow, ScanFailure> {
         let length = self.current().bytes.length();
         if length <= LARGEST_OBJECT_LEFT_UNSCANNED {
@@ -1749,7 +1774,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(false) => {}
             Ok(true) => return Ok(Child::Queued),
             Err(failure) => {
-                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
+                self.left_out_of_the_queue(self.extra_content_left_out_by(failure)?, parent);
                 return Ok(Child::LeftOutOfTheQueue);
             }
         }
@@ -1868,7 +1893,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 bytes: Object::held(copy, work.clone()),
                 room,
             }),
-            Err(error) => extra_content_left_out_by(error.into()).map(HeldWhileItWaits::LeftOut),
+            Err(error) => self
+                .extra_content_left_out_by(error.into())
+                .map(HeldWhileItWaits::LeftOut),
         }
     }
 
@@ -2017,7 +2044,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let found = match (self.content, found) {
             (_, Ok(found)) => found,
             (Content::Required, Err(ModuleError::Input(error))) => {
-                let limit = extra_content_left_out_by(ScanFailure::Input(error))?;
+                let limit = self.extra_content_left_out_by(ScanFailure::Input(error))?;
                 let parent = self.current().id;
                 self.left_out_of_the_queue(limit, parent);
                 None
@@ -2107,7 +2134,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Ok(Some(kind)) => kind,
                 Ok(None) => continue,
                 Err(failure) => {
-                    let limit = extra_content_left_out_by(failure.into())?;
+                    let limit = self.extra_content_left_out_by(failure.into())?;
                     self.left_out_of_the_queue(limit, parent);
                     continue;
                 }
@@ -2184,7 +2211,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(Flow::Continue);
         }
         let parent = self.current().id;
-        let work = self.work_beyond_the_reference();
         let bytes = self.current().bytes.clone();
         let memory = BoundedMemory::sharing(
             &self.held_beyond_the_reference,
@@ -2195,20 +2221,26 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             modules: self.modules,
             matching: &self.settings.limits.matching,
             memory: &memory,
-            work: &work,
+            work: self.work_beyond_the_reference(),
         };
-        let windows = match recognised.behind_the_ends_of(kind, ends_of_the_first, &bytes, opened) {
+        let windows = match recognised.behind_the_ends_of(
+            kind,
+            ends_of_the_first,
+            &bytes,
+            opened,
+            self.extra_work,
+        ) {
             Ok(windows) => windows,
             Err(failure) => {
-                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
+                let limit = self.what_a_look_left_out_by(failure)?;
+                self.left_out_of_the_queue(limit, parent);
                 return Ok(Flow::Continue);
             }
         };
         let found_at = self.where_a_search_still_running_found_the_current();
         let mut left_to_the_search_around = Vec::new();
         let holds_an_installer = if self.content_left_unscanned_matters() {
-            let read_apart = bytes.read_again_and_metered_by(work.clone());
-            recognised.a_program_holds_an_unopened_installer(&read_apart, &windows, |starts_at| {
+            recognised.a_program_holds_an_unopened_installer(&bytes, &windows, |starts_at| {
                 if opened.end_of_the_one_opened_at(starts_at).is_some() {
                     return true;
                 }
@@ -2228,7 +2260,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(false) => {}
             Ok(true) => self.note_an_unopened_kind(ObjectKind::NullsoftInstaller)?,
             Err(failure) => {
-                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
+                self.left_out_of_the_queue(self.extra_content_left_out_by(failure)?, parent);
             }
         }
         self.leave_installers_to_the_search_around(&left_to_the_search_around)?;
@@ -4783,7 +4815,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         match structure_shown(structure, &read_apart) {
             Ok(shown) => Ok(shown),
             Err(failure) => {
-                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
+                self.left_out_of_the_queue(self.extra_content_left_out_by(failure)?, parent);
                 Ok(false)
             }
         }
@@ -4819,7 +4851,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         break;
                     }
                     Err(failure) => {
-                        let limit = extra_content_left_out_by(ScanFailure::Input(failure))?;
+                        let limit = self.extra_content_left_out_by(ScanFailure::Input(failure))?;
                         self.left_out_of_the_queue(limit, parent);
                         break;
                     }
@@ -5443,7 +5475,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(false) => {}
             Ok(true) => return Ok(Flow::Continue),
             Err(failure) => {
-                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, object);
+                self.left_out_of_the_queue(self.extra_content_left_out_by(failure)?, object);
                 return Ok(Flow::Continue);
             }
         }
@@ -5459,7 +5491,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.alerts_waiting_for_required_content
             .add(evidence, strong_made);
         if let Err(failure) = matched {
-            self.left_out_of_the_queue(extra_content_left_out_by(failure)?, object);
+            self.left_out_of_the_queue(self.extra_content_left_out_by(failure)?, object);
         }
         Ok(Flow::Continue)
     }
@@ -5576,13 +5608,25 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(Flow::Continue)
     }
 
-    fn starts_as(&mut self, scanned_as: ObjectKind) -> Result<bool, ScanFailure> {
-        let read_apart = self
-            .current()
-            .bytes
-            .clone()
-            .read_again_and_metered_by(self.work_beyond_the_reference());
-        self.modules.starts_as(scanned_as, &read_apart)
+    fn starts_as(&self, scanned_as: ObjectKind) -> Result<bool, ScanFailure> {
+        let modules = self.modules;
+        self.shown_at_a_look(|object| modules.starts_as(scanned_as, object))
+    }
+
+    fn shown_at_a_look(
+        &self,
+        look: impl Fn(&Object<'o>) -> Result<bool, ScanFailure>,
+    ) -> Result<bool, ScanFailure> {
+        let work = self.work_beyond_the_reference();
+        let bytes = self.current().bytes.clone();
+        let of_the_look = WorkMeter::allowing(UNITS_A_LOOK_IS_NEVER_REFUSED);
+        let shown = look(&bytes.clone().read_again_and_metered_by(of_the_look.clone()));
+        work.charge(of_the_look.spent());
+        if of_the_look.ran_out() {
+            look(&bytes.read_again_and_metered_by(work))
+        } else {
+            shown
+        }
     }
 
     fn when_a_find_is_acted_on(&self, found: &TypeFound) -> Result<ActedOn, ScanFailure> {
@@ -5596,26 +5640,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
-    fn sought_where_types_are_not_searched(&mut self) -> Result<TypesSought, ScanFailure> {
-        let read_apart = self
-            .current()
-            .bytes
-            .clone()
-            .read_again_and_metered_by(self.work_beyond_the_reference());
-        let ends = match self
-            .modules
-            .end_with_an_archive_found_beyond_the_reference(&read_apart)
-        {
-            Ok(ends) => ends,
-            Err(
-                ModuleError::Damaged { .. }
-                | ModuleError::Input(_)
-                | ModuleError::Store(StoreError::Refused(_)),
-            ) => false,
-            Err(ModuleError::Store(StoreError::Fault(fault))) => {
-                return Err(ScanFailure::Store(fault));
-            }
-        };
+    fn sought_where_types_are_not_searched(&self) -> Result<TypesSought, ScanFailure> {
+        let modules = self.modules;
+        let ends = self.shown_at_a_look(|object| {
+            modules.end_with_an_archive_found_beyond_the_reference(object)
+        })?;
         Ok(if ends {
             TypesSought::BeyondTheReferenceEndingTheObject
         } else {
@@ -6229,7 +6258,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 marker_ends_at: None,
             },
             Err(ModuleError::Input(error)) => {
-                let limit = extra_content_left_out_by(ScanFailure::Input(error))?;
+                let limit = self.extra_content_left_out_by(ScanFailure::Input(error))?;
                 self.left_out_of_the_queue(limit, parent);
                 return Ok(None);
             }
@@ -6336,6 +6365,27 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Content::Extra => self.ledger.shared_work(),
             Content::Required => self.extra_work.meter(),
         }
+    }
+
+    fn what_a_look_left_out_by(&self, failure: ScanFailure) -> Result<Limit, ScanFailure> {
+        if !failure.is_work_spent() || self.content == Content::Extra {
+            return self.extra_content_left_out_by(failure);
+        }
+        if self.ledger.shared_work().ran_out() {
+            return Err(failure);
+        }
+        if self.extra_work.looks_past_it_ran_out() {
+            return Ok(Limit::ScanTime);
+        }
+        self.extra_content_left_out_by(failure)
+    }
+
+    fn extra_content_left_out_by(&self, failure: ScanFailure) -> Result<Limit, ScanFailure> {
+        extra_content_left_out_by(
+            failure,
+            &self.work_beyond_the_reference(),
+            &self.ledger.shared_work(),
+        )
     }
 
     fn a_mark_before_hides(
@@ -6594,6 +6644,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    fn search_for_an_ending_archive(&self) -> EndingArchiveSearch {
+        let room_for_places = self
+            .current()
+            .within
+            .the_text()
+            .map(|_| self.accounts.memory().growing_room());
+        EndingArchiveSearch::charged_to(self.work_beyond_the_reference(), self.ledger.shared_work())
+            .keeping_each_place_of_uuencoded_data(room_for_places)
+    }
+
     fn ending_archive_left_unproved(
         &mut self,
         search: EndingArchiveSearch,
@@ -6665,12 +6725,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .flatten()
             .filter(|_| self.current().holds_the_mark_ending_archives.is_none());
         let watched = ReadsWatched::new(&bytes, self.observer.records_sightings(), mark);
-        let ending_archive_search = EndingArchiveSearch::keeping_each_place_of_uuencoded_data(
-            self.current()
-                .within
-                .the_text()
-                .map(|_| self.accounts.memory().growing_room()),
-        );
+        let ending_archive_search = self.search_for_an_ending_archive();
         let admits_beyond_the_reference =
             self.admitting_beyond_the_reference(selection, &bytes, &ending_archive_search);
         let mut room_for_version_information =
@@ -7352,7 +7407,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn limit_reached_silently_omitting(&mut self, limit: Limit, found_by: FoundBy) -> Flow {
         let limit = self.as_reached(limit);
         self.record_the_limit_of(limit, found_by);
-        if ends_the_scan(self.content, limit) {
+        let leaves_only_extra_content_out =
+            found_by == FoundBy::DebarAlone && !self.ledger.scan_time_spent();
+        if ends_the_scan(self.content, limit) && !leaves_only_extra_content_out {
             Flow::Abort
         } else {
             Flow::Continue
@@ -7491,10 +7548,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    const fn as_reached(&self, limit: Limit) -> Limit {
+    fn as_reached(&self, limit: Limit) -> Limit {
         match self.content {
             Content::Required => limit,
-            Content::Extra => limit.of_extra_content(),
+            Content::Extra => {
+                limit.of_extra_content(TheWorkSpent::told_by(Some(&self.extra_work.meter())))
+            }
         }
     }
 
@@ -7669,7 +7728,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn finish_layer(&mut self) {
-        if self.ledger.asked_to_stop() {
+        if self.ledger.asked_to_stop() || self.extra_work.refused_some_work() {
             self.layers.mark_each_from_the_current_up_not_to_be_cached();
         }
         let found_by = match self.content {
@@ -8518,24 +8577,50 @@ mod tests {
 
     #[test]
     fn a_failure_copying_extra_content_leaves_it_out_only_when_it_is_the_object_s_own() {
+        let work = WorkMeter::unlimited();
         assert!(matches!(
-            extra_content_left_out_by(ScanFailure::Input(InputError::WorkSpent)),
-            Ok(Limit::AddedScanTime)
-        ));
-        assert!(matches!(
-            extra_content_left_out_by(ScanFailure::Input(InputError::BeyondTheEnd {
-                offset: 8,
-                wanted: 4,
-                length: 10,
-            })),
+            extra_content_left_out_by(
+                ScanFailure::Input(InputError::BeyondTheEnd {
+                    offset: 8,
+                    wanted: 4,
+                    length: 10,
+                }),
+                &work,
+                &work,
+            ),
             Ok(Limit::ExtraContentFailed)
         ));
         assert!(matches!(
-            extra_content_left_out_by(ScanFailure::Input(InputError::Unreadable {
-                offset: 0,
-                reason: std::io::Error::other("unreadable"),
-            })),
+            extra_content_left_out_by(
+                ScanFailure::Input(InputError::Unreadable {
+                    offset: 0,
+                    reason: std::io::Error::other("unreadable"),
+                }),
+                &work,
+                &work,
+            ),
             Err(ScanFailure::Input(InputError::Unreadable { .. }))
+        ));
+    }
+
+    #[test]
+    fn spent_work_leaves_extra_content_out_only_when_it_is_the_work_of_extra_content() {
+        let spent = || ScanFailure::Input(InputError::WorkSpent);
+        let ran_out = WorkMeter::allowing(1);
+        assert!(ran_out.charge_within_the_budget(2).is_err());
+
+        let has_some_left = WorkMeter::unlimited();
+        assert!(matches!(
+            extra_content_left_out_by(spent(), &ran_out, &has_some_left),
+            Ok(Limit::AddedScanTime)
+        ));
+        assert!(matches!(
+            extra_content_left_out_by(spent(), &has_some_left, &has_some_left),
+            Ok(Limit::ScanTime)
+        ));
+        assert!(matches!(
+            extra_content_left_out_by(spent(), &has_some_left, &ran_out),
+            Err(ScanFailure::Input(InputError::WorkSpent))
         ));
     }
 }

@@ -18,9 +18,7 @@ use crate::upx_packed_executables::pack_header::{PackHeader, PackingMethod, pack
 use crate::upx_packed_executables::rebuilt_image::{
     ProgramImage, UnpackedImage, WORKING_ROOM_PAST_THE_IMAGE,
 };
-use crate::upx_packed_executables::{
-    LARGEST_IMAGE, LEAST_PACKED_BYTES, Unpacking, work_beyond_the_reference_ran_out,
-};
+use crate::upx_packed_executables::{LARGEST_IMAGE, LEAST_PACKED_BYTES, Unpacking};
 
 const HEADER_PLACE_BYTES: usize = 4;
 const STORED_HEADER_BYTES: usize = 0x108;
@@ -97,7 +95,8 @@ pub fn wide_unpacked_image(
     };
     drop(packed_bytes);
     if image.work_beyond_the_reference_ran_out() {
-        return work_beyond_the_reference_ran_out(context).map(|()| Unpacking::NotUnpacked);
+        context.left_out_for_want_of_work(ModuleError::Input(InputError::WorkSpent))?;
+        return Ok(Unpacking::NotUnpacked);
     }
     let image = image.settled()?;
     match outcome {

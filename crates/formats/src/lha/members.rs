@@ -3,7 +3,9 @@ use std::collections::VecDeque;
 use debar_image::FoundBy;
 
 use crate::accounts::{ContentOwed, DecodingEnd};
-use crate::beyond_the_reference::{contained_beyond_the_reference, read_beyond_the_reference};
+use crate::beyond_the_reference::{
+    contained_beyond_the_reference, read_beyond_the_reference, read_or_limit_beyond_the_reference,
+};
 use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, PartOutcome, UnprovedExtraContent};
 use crate::lha::after_the_walk::{SearchedArchive, after_the_walk};
@@ -366,14 +368,10 @@ impl<'o> Members<'o> {
         let archive = read_beyond_the_reference(&self.archive, context);
         let read =
             content_beyond_the_reference(&archive, member, as_the_reference_reads_it, context);
-        let file = match contained_beyond_the_reference(FoundBy::DebarAlone, read, context)? {
-            Some(Beyond::Content(file)) => file,
-            Some(Beyond::LeftOutUnder(limit)) => {
+        let file = match read_or_limit_beyond_the_reference(read, context)? {
+            Ok(Beyond::Content(file)) => file,
+            Ok(Beyond::LeftOutUnder(limit)) | Err(limit) => {
                 left_out(limit, owed, context);
-                return Ok(None);
-            }
-            None => {
-                left_out(Limit::ExtraContentFailed, owed, context);
                 return Ok(None);
             }
         };
@@ -459,7 +457,7 @@ fn content_beyond_the_reference(
             }
             Extraction::Unpacked(file) => read = read.or(Some(file)),
             Extraction::LeftOutUnder(limit) => {
-                return Ok(Beyond::LeftOutUnder(limit.of_extra_content()));
+                return Ok(Beyond::LeftOutUnder(context.limit_of_extra_content(limit)));
             }
         }
     }

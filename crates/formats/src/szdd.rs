@@ -246,10 +246,7 @@ fn as_the_format_defines<'o>(
             return Ok(Some(owed.handed_on_as(part)));
         }
         Err(ModuleError::Store(StoreError::Refused(limit))) => limit,
-        Err(ModuleError::Input(InputError::WorkSpent)) if !context.scan_stopped() => {
-            Limit::AddedScanTime
-        }
-        Err(error) => return Err(error),
+        Err(error) => context.limit_leaving_out_for_want_of_work(error)?,
     };
     beyond.left_out_under(limit).settles(owed);
     context.name_what_was_left_out_of(beyond);

@@ -8,7 +8,9 @@ use std::sync::OnceLock;
 use cap::Cap;
 use debar_fuzz::bzip2_files::bzip2_blocks_without_checksums;
 use debar_fuzz::nullsoft_installers::{Entry, Pointers, patches, script};
-use debar_fuzz::{ObjectsWithinTheLimits, seen_alike_however_many_produced_bytes_are_held};
+use debar_fuzz::{
+    ObjectsWithinTheLimits, SettingsForFewObjects, seen_alike_however_many_produced_bytes_are_held,
+};
 use debar_image::{
     ByteSet, Category, EmbeddedObject, EngineFeature, FoundAtAnOffset, HeldStarts, Hosts, Image,
     ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded,
@@ -541,12 +543,11 @@ fn fuzzed(input: &[u8]) {
         largest_decoder_history: LARGEST_DECODER_HISTORY,
         extra_content: ExtraContentLimits {
             most_bytes_held: SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps)),
-            most_files,
             ..ExtraContentLimits::default()
         },
         ..Limits::default()
     };
-    let settings = ScanSettings {
+    let settings = SettingsForFewObjects::of(ScanSettings {
         matching: if flags & 1 == 1 {
             Matching::EveryMatch
         } else {
@@ -556,11 +557,11 @@ fn fuzzed(input: &[u8]) {
         facts: Facts::Gathered,
         limits,
         ..ScanSettings::default()
-    };
+    });
     let image = opened_image();
     let mut bounds = WithinTheLimits {
         planted_and_not_seen: planted,
-        of_the_files: ObjectsWithinTheLimits::of(&limits),
+        of_the_files: ObjectsWithinTheLimits::of(&settings.limits),
         most_headers: most_files,
         headers_finished: 0,
     };

@@ -541,11 +541,10 @@ impl<'o> Walk<'o> {
                 context.reached_beyond_the_reference(limit);
                 Ok(Step::LimitReached)
             }
-            Err(ModuleError::Input(InputError::WorkSpent)) if !context.scan_stopped() => {
-                context.reached_beyond_the_reference(Limit::AddedScanTime);
+            Err(error) => {
+                context.left_out_for_want_of_work(error)?;
                 Ok(Step::LimitReached)
             }
-            Err(error) => Err(error),
         }
     }
 

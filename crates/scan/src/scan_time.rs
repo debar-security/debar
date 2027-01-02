@@ -2,7 +2,7 @@ use debar_matching::{ScanStop, WorkMeter};
 
 const WORK_PER_MILLISECOND: u64 = 31_590;
 const SCAN_TIMES_ONE_FOR_THE_ACCOUNTS: u64 = 16;
-const SCAN_TIMES_ONE_FOR_MACROS: u64 = 16;
+const SHARES_OF_A_SCAN_TIME: u64 = 16;
 pub const SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK: u64 = 2;
 pub const DEFAULT_LONGEST_SCAN: ScanTime = ScanTime::from_milliseconds(300_000);
 pub const DEFAULT_LONGEST_PROGRAM_TIME: ScanTime = ScanTime::from_milliseconds(160_000);
@@ -10,33 +10,38 @@ pub const DEFAULT_LONGEST_CERTIFICATE_TRUST: ScanTime = ScanTime::from_milliseco
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScanTime {
-    milliseconds: u64,
+    work: u64,
 }
 
 impl ScanTime {
     #[must_use]
     pub const fn from_milliseconds(milliseconds: u64) -> Self {
-        Self { milliseconds }
+        Self::of_work(milliseconds.saturating_mul(WORK_PER_MILLISECOND))
+    }
+
+    #[must_use]
+    pub const fn of_work(work: u64) -> Self {
+        Self { work }
     }
 
     #[must_use]
     pub const fn milliseconds(self) -> u64 {
-        self.milliseconds
+        self.work / WORK_PER_MILLISECOND
     }
 
     #[must_use]
     pub(crate) const fn share_for_the_accounts(self) -> Self {
-        Self::from_milliseconds(self.milliseconds / SCAN_TIMES_ONE_FOR_THE_ACCOUNTS)
+        Self::of_work(self.work / SCAN_TIMES_ONE_FOR_THE_ACCOUNTS)
     }
 
     #[must_use]
-    pub(crate) const fn share_for_macros(self) -> Self {
-        Self::from_milliseconds(self.milliseconds / SCAN_TIMES_ONE_FOR_MACROS)
+    pub(crate) const fn share_kept_apart(self) -> Self {
+        Self::of_work(self.work / SHARES_OF_A_SCAN_TIME)
     }
 
     #[must_use]
     pub const fn work_allowed(self) -> u64 {
-        self.milliseconds.saturating_mul(WORK_PER_MILLISECOND)
+        self.work
     }
 }
 

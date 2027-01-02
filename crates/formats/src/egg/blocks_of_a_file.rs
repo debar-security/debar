@@ -190,7 +190,9 @@ impl Assembling<'_, '_> {
         while let Some(StatedBlock { block, bytes, next }) = next_block(self.archive, place)? {
             place = next;
             if let Some(limit) = output.refused() {
-                return Ok(Some(AsStated::nothing_under(limit.of_extra_content())));
+                return Ok(Some(AsStated::nothing_under(
+                    context.limit_of_extra_content(limit),
+                )));
             }
             let outcome = match self.left_out_unwritten(&block, bytes, checked, context)? {
                 Some(limit) => BlockOutcome::LeftOutUnder(limit),
@@ -218,7 +220,9 @@ impl Assembling<'_, '_> {
             lies.read_on_from(decoded.read);
         }
         if let Some(limit) = output.refused() {
-            return Ok(Some(AsStated::nothing_under(limit.of_extra_content())));
+            return Ok(Some(AsStated::nothing_under(
+                context.limit_of_extra_content(limit),
+            )));
         }
         if output.length() == 0 {
             output.dropped();

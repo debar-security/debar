@@ -1721,6 +1721,10 @@ mod tests {
     use crate::rar::headers::Format;
 
     fn context(held: &ProducedBytesHeld) -> ModuleContext<'_> {
+        context_charged_to(held, WorkMeter::unlimited())
+    }
+
+    fn context_charged_to(held: &ProducedBytesHeld, work: WorkMeter) -> ModuleContext<'_> {
         ModuleContext::new(
             ContextOfTheObject {
                 room: Room {
@@ -1746,7 +1750,7 @@ mod tests {
                 text_normalised_in_pieces_of: None,
             },
             None,
-            WorkMeter::unlimited(),
+            work,
             held,
             &crate::DecoderHistoryHeld::default(),
             &crate::BoundedMemory::default(),
@@ -1844,7 +1848,9 @@ mod tests {
     #[test]
     fn each_item_is_contained_by_its_own_provenance() {
         let held = ProducedBytesHeld::default();
-        let mut context = context(&held);
+        let extra = ExtraWork(WorkMeter::allowing(1));
+        assert!(extra.0.charge_within_the_budget(2).is_err());
+        let mut context = context(&held).metering_work_beyond_the_reference_by(&extra);
 
         let comment_only_debar_finds =
             contained_beyond_the_reference(FoundBy::DebarAlone, read_past_the_end(), &mut context);
@@ -1866,6 +1872,57 @@ mod tests {
             context.into_refusals(),
             [
                 Reached::BeyondTheReference(Limit::ExtraContentFailed),
+                Reached::BeyondTheReference(Limit::AddedScanTime)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_limit_named_for_extra_content_is_the_one_whose_work_ran_out() {
+        let held = ProducedBytesHeld::default();
+        let extra = ExtraWork(WorkMeter::allowing(1));
+        let spent = || Err::<(), _>(ModuleError::Input(InputError::WorkSpent));
+
+        let mut with_required_work_left =
+            context(&held).metering_work_beyond_the_reference_by(&extra);
+        let left_out = contained_beyond_the_reference(
+            FoundBy::DebarAlone,
+            spent(),
+            &mut with_required_work_left,
+        );
+        assert!(matches!(left_out, Ok(None)));
+        assert_eq!(
+            with_required_work_left.into_refusals(),
+            [Reached::BeyondTheReference(Limit::ScanTime)]
+        );
+
+        let none_left = WorkMeter::allowing(1);
+        none_left.refuse_further_work();
+        let mut with_none_left =
+            context_charged_to(&held, none_left).metering_work_beyond_the_reference_by(&extra);
+        let ended =
+            contained_beyond_the_reference(FoundBy::DebarAlone, spent(), &mut with_none_left);
+        assert!(matches!(
+            ended,
+            Err(ModuleError::Input(InputError::WorkSpent))
+        ));
+        assert_eq!(with_none_left.into_refusals(), Vec::<Reached>::new());
+    }
+
+    #[test]
+    fn extra_content_no_store_took_for_want_of_its_work_is_named_by_that_work() {
+        let held = ProducedBytesHeld::default();
+        let extra = ExtraWork(WorkMeter::allowing(1));
+        let mut context = context(&held).metering_work_beyond_the_reference_by(&extra);
+
+        context.reached_beyond_the_reference(Limit::ScanTime);
+        assert!(extra.0.charge_within_the_budget(2).is_err());
+        context.reached_beyond_the_reference(Limit::ScanTime);
+
+        assert_eq!(
+            context.into_refusals(),
+            [
+                Reached::BeyondTheReference(Limit::ScanTime),
                 Reached::BeyondTheReference(Limit::AddedScanTime)
             ]
         );

@@ -57,4 +57,12 @@ impl ObjectObserver for ObjectsWithinTheLimits {
             FoundBy::DebarAlone => self.extra.one_more_finished("extra"),
         }
     }
+
+    fn extra_content_waiting(&mut self, waiting: usize) {
+        assert!(
+            u64::try_from(waiting).is_ok_and(|waiting| waiting <= self.extra.most),
+            "{waiting} objects of extra content wait where {} may",
+            self.extra.most
+        );
+    }
 }

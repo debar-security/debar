@@ -4,7 +4,9 @@ use std::ops::Range;
 use debar_image::FoundBy;
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom};
-use crate::beyond_the_reference::{contained_beyond_the_reference, read_beyond_the_reference};
+use crate::beyond_the_reference::{
+    contained_beyond_the_reference, read_beyond_the_reference, read_or_limit_beyond_the_reference,
+};
 use crate::context::{ModuleContext, PartOutcome, UnprovedExtraContent};
 use crate::egg::as_the_format_states_it::{self as stated, Bytes, Holder};
 use crate::egg::as_the_reference_reads_it::{self as listed, Step};
@@ -507,23 +509,22 @@ impl<'o> Files<'o> {
             .map(|read| Read::Assembled(Box::new(read))),
         });
         let mut proved_to_hold_no_bytes = None;
-        let (bytes, left_out) =
-            match contained_beyond_the_reference(FoundBy::DebarAlone, read, context)? {
-                Some(Read::Stored(data)) => (Some(window(data)), None),
-                Some(Read::Assembled(read)) => {
-                    proved_to_hold_no_bytes = read.proved_to_hold_no_bytes;
-                    let bytes = read.assembled.map(|assembled| {
-                        let ended = if assembled.each_block_is_proved {
-                            DecodingEnd::WhereTheFormatEndsIt
-                        } else {
-                            DecodingEnd::BeforeIt
-                        };
-                        decoded(assembled, ended)
-                    });
-                    (bytes, read.left_out)
-                }
-                None => (None, Some(Limit::ExtraContentFailed)),
-            };
+        let (bytes, left_out) = match read_or_limit_beyond_the_reference(read, context)? {
+            Ok(Read::Stored(data)) => (Some(window(data)), None),
+            Ok(Read::Assembled(read)) => {
+                proved_to_hold_no_bytes = read.proved_to_hold_no_bytes;
+                let bytes = read.assembled.map(|assembled| {
+                    let ended = if assembled.each_block_is_proved {
+                        DecodingEnd::WhereTheFormatEndsIt
+                    } else {
+                        DecodingEnd::BeforeIt
+                    };
+                    decoded(assembled, ended)
+                });
+                (bytes, read.left_out)
+            }
+            Err(limit) => (None, Some(limit)),
+        };
         if let Some(limit) = left_out.or((!length_holds).then_some(Limit::DamagedStructure)) {
             context.reached_beyond_the_reference(limit);
         }
@@ -576,16 +577,18 @@ impl<'o> Files<'o> {
                 .charge_within_the_budget(UNITS_FOR_A_RUN_OF_FILES)?;
             Ok(read)
         });
-        let Some(AsStated {
+        let AsStated {
             assembled,
             left_out,
             ..
-        }) = contained_beyond_the_reference(FoundBy::DebarAlone, read, context)?
-        else {
-            context
-                .left_out_where_found(FoundBy::DebarAlone, Limit::ExtraContentFailed)
-                .settles(owed);
-            return Ok(());
+        } = match read_or_limit_beyond_the_reference(read, context)? {
+            Ok(read) => read,
+            Err(limit) => {
+                context
+                    .left_out_where_found(FoundBy::DebarAlone, limit)
+                    .settles(owed);
+                return Ok(());
+            }
         };
         let limit = if stated.encrypted {
             Limit::EncryptedExtraContent

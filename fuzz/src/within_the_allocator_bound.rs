@@ -11,10 +11,10 @@ mod tests {
         scan_with_modules,
     };
 
-    use crate::seen_alike_however_many_produced_bytes_are_held;
     use crate::test_container::{
         ContainerWriter, MAGIC, TEST_CONTAINER_MODULE, add_body, test_container_image_builder,
     };
+    use crate::{SettingsForFewObjects, seen_alike_however_many_produced_bytes_are_held};
 
     #[global_allocator]
     static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -88,7 +88,7 @@ mod tests {
         let mut container = MAGIC.to_vec();
         container.extend_from_slice(&[0; 4]);
         container.extend_from_slice(rest);
-        let settings = ScanSettings {
+        let settings = SettingsForFewObjects::of(ScanSettings {
             matching: Matching::FirstMatch,
             facts: Facts::Gathered,
             limits: Limits {
@@ -101,7 +101,7 @@ mod tests {
                 ..Limits::default()
             },
             ..ScanSettings::default()
-        };
+        });
 
         let _bound = MemoryBound::taken()?;
         seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {
@@ -116,7 +116,10 @@ mod tests {
         Ok(())
     }
 
-    fn scanned_within_the_memory_bound(container: &[u8], settings: &ScanSettings) -> Outcome {
+    fn scanned_within_the_memory_bound(
+        container: &[u8],
+        settings: &SettingsForFewObjects<'_>,
+    ) -> Outcome {
         let mut builder = test_container_image_builder()?;
         add_body(&mut builder, "Test.Body", b"BODY")?;
         let image = builder.finish()?;
@@ -134,8 +137,10 @@ mod tests {
         Ok(())
     }
 
-    fn eight_mebibyte_files_at_depth(depth: u8) -> Result<ScanSettings<'static>, &'static str> {
-        Ok(ScanSettings {
+    fn eight_mebibyte_files_at_depth(
+        depth: u8,
+    ) -> Result<SettingsForFewObjects<'static>, &'static str> {
+        Ok(SettingsForFewObjects::of(ScanSettings {
             matching: Matching::FirstMatch,
             facts: Facts::Gathered,
             limits: Limits {
@@ -147,7 +152,7 @@ mod tests {
                 ..Limits::default()
             },
             ..ScanSettings::default()
-        })
+        }))
     }
 
     #[test]

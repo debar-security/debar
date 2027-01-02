@@ -10,7 +10,9 @@ use crate::arj::decoding::Ended;
 use crate::arj::digest::crc_of;
 use crate::arj::extraction::{Extraction, Method, extracted};
 use crate::arj::headers::{Member, Read, Stated, read_as_the_reference_reads_it};
-use crate::beyond_the_reference::{contained_beyond_the_reference, read_beyond_the_reference};
+use crate::beyond_the_reference::{
+    contained_beyond_the_reference, read_beyond_the_reference, read_or_limit_beyond_the_reference,
+};
 use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, PartOutcome, UnprovedExtraContent};
 use crate::kept_window::KeptWindow;
@@ -387,13 +389,13 @@ impl<'o> Members<'o> {
         }
         let archive = read_beyond_the_reference(&self.archive, context);
         let read = part_beyond_the_reference(&archive, &member, context);
-        let left_out = match contained_beyond_the_reference(FoundBy::DebarAlone, read, context)? {
-            Some(Beyond::Proved(bytes)) => {
+        let left_out = match read_or_limit_beyond_the_reference(read, context)? {
+            Ok(Beyond::Proved(bytes)) => {
                 self.pending
                     .push_back(owed.handed_on_as(child(FoundBy::DebarAlone, bytes)));
                 return Ok(());
             }
-            Some(Beyond::Unproved(bytes)) => {
+            Ok(Beyond::Unproved(bytes)) => {
                 let named =
                     context.left_out_where_found(FoundBy::DebarAlone, Limit::DamagedStructure);
                 if bytes.length() > 0
@@ -406,8 +408,7 @@ impl<'o> Members<'o> {
                 }
                 return Ok(());
             }
-            Some(Beyond::LeftOutUnder(limit)) => limit,
-            None => Limit::ExtraContentFailed,
+            Ok(Beyond::LeftOutUnder(limit)) | Err(limit) => limit,
         };
         context
             .left_out_where_found(FoundBy::DebarAlone, left_out)
@@ -443,7 +444,7 @@ fn part_beyond_the_reference<'o>(
     let extracted = match extracted(archive, member, method, FoundBy::DebarAlone, context)? {
         Extraction::Done(extracted) => extracted,
         Extraction::LeftOutUnder(limit) => {
-            return Ok(Beyond::LeftOutUnder(limit.of_extra_content()));
+            return Ok(Beyond::LeftOutUnder(context.limit_of_extra_content(limit)));
         }
     };
     let mut lies = WhereItLies::noted_in(context.accounts());

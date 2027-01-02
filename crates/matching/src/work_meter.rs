@@ -615,6 +615,11 @@ impl WorkMeter {
             && self.ran_out_at_a_check()
     }
 
+    #[must_use]
+    pub fn refused_some_work(&self) -> bool {
+        self.tally.spent_parts.get() & WORK_REFUSED != 0
+    }
+
     #[cold]
     #[inline(never)]
     fn ran_out_at_a_check(&self) -> bool {

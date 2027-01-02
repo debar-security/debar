@@ -500,14 +500,11 @@ fn or_named_where_found<T>(
         (_, Err(ModuleError::Store(StoreError::Refused(limit)))) => {
             Ok(Err(context.left_out_where_found(found_by, limit)))
         }
-        (FoundBy::DebarAlone, Err(ModuleError::Input(InputError::WorkSpent)))
-            if !context.scan_stopped() =>
-        {
-            Ok(Err(
-                context.left_out_where_found(found_by, Limit::AddedScanTime)
-            ))
+        (FoundBy::DebarAlone, Err(failure)) => {
+            let limit = context.limit_leaving_out_for_want_of_work(failure)?;
+            Ok(Err(context.left_out_where_found(found_by, limit)))
         }
-        (_, Err(failure)) => Err(failure),
+        (FoundBy::TheReference, Err(failure)) => Err(failure),
     }
 }
 
