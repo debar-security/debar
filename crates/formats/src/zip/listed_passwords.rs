@@ -5,7 +5,7 @@ mod plain_form;
 mod readings;
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use debar_image::{ArchivePasswords, ZipCipher};
@@ -21,6 +21,7 @@ use crate::zip::listed_passwords::members_opened::MembersOpened;
 use crate::zip::members::Members;
 use crate::zip::members_left_out::ENCRYPTED_MEMBER;
 
+const BYTES_BESIDE_THE_ENDS_OF_A_TRIAL: usize = 64;
 const MOST_BYTES_OF_TRIALS_KEPT: usize = 1024 * 1024;
 
 #[derive(Clone, Copy)]
@@ -58,12 +59,7 @@ impl EncryptedArchives {
 pub struct PasswordsTried<'s> {
     passwords: ArchivePasswords<'s>,
     archives: EncryptedArchives,
-    trials: RefCell<VecDeque<Trial>>,
-}
-
-struct Trial {
-    header: EncryptionHeader,
-    ends: Rc<[HeaderEnd]>,
+    ends_with_each: RefCell<BTreeMap<EncryptionHeader, Rc<[HeaderEnd]>>>,
 }
 
 impl<'s> PasswordsTried<'s> {
@@ -72,7 +68,7 @@ impl<'s> PasswordsTried<'s> {
         Self {
             passwords,
             archives: EncryptedArchives::default(),
-            trials: RefCell::default(),
+            ends_with_each: RefCell::default(),
         }
     }
 
@@ -90,22 +86,16 @@ impl<'s> PasswordsTried<'s> {
         header: EncryptionHeader,
         work: &WorkMeter,
     ) -> Result<Rc<[HeaderEnd]>, InputError> {
-        let mut trials = self.trials.borrow_mut();
-        if let Some(tried) = trials.iter().find(|trial| trial.header == header) {
-            return Ok(Rc::clone(&tried.ends));
+        let mut tried = self.ends_with_each.borrow_mut();
+        if let Some(ends) = tried.get(&header) {
+            return Ok(Rc::clone(ends));
         }
         let ends = ends_with_each(header, &self.passwords, work)?;
-        let most = MOST_BYTES_OF_TRIALS_KEPT
-            .checked_div(size_of_val(&*ends).max(1))
-            .unwrap_or(1)
-            .max(1);
-        while trials.len() >= most {
-            trials.pop_front();
+        let bytes_of_one = size_of_val(&*ends).saturating_add(BYTES_BESIDE_THE_ENDS_OF_A_TRIAL);
+        if tried.len().saturating_add(1).saturating_mul(bytes_of_one) > MOST_BYTES_OF_TRIALS_KEPT {
+            tried.clear();
         }
-        trials.push_back(Trial {
-            header,
-            ends: Rc::clone(&ends),
-        });
+        tried.insert(header, Rc::clone(&ends));
         Ok(ends)
     }
 }

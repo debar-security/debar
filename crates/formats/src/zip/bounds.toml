@@ -82,3 +82,8 @@ security = "7-Zip passes over a first member whose name is longer than 16,384 by
 path = "crates/formats/src/zip/listed_sizes.rs"
 name = "LONGEST_ZIP64_FIELD_LENGTH"
 format = "a ZIP64 extra field holds at most three values of eight bytes and a disk number of four, 28 bytes"
+
+[[bound]]
+path = "crates/formats/src/zip/listed_passwords.rs"
+name = "MOST_BYTES_OF_TRIALS_KEPT"
+security = "what each listed password makes of an encryption header is kept in memory so that each is tried once on the same encrypted bytes, and a setting would let a scan hold more memory than is counted for it; what is no longer kept is tried again, and that work is charged"

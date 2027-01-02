@@ -101,9 +101,37 @@ fn assert_opened(scan: &NativeScan, of: &str) {
     assert_eq!(scan.named, Vec::<String>::new(), "{of}");
 }
 
+fn assert_opened_and_named(scan: &NativeScan, of: &str) {
+    assert_eq!(scan.signatures_found(), [FOUND], "{of}: {scan:?}");
+    assert!(scan.named.contains(&NAMED.to_owned()), "{of}: {scan:?}");
+}
+
 fn assert_left(scan: &NativeScan, of: &str) {
     assert_eq!(scan.verdict, "incomplete", "{of}: {scan:?}");
     assert!(scan.named.contains(&NAMED.to_owned()), "{of}: {scan:?}");
+}
+
+fn assert_what_entry_signatures_read_stays(folder: &Folder, of: &str) {
+
+    let databases = folder.holding(
+        "entries",
+        &[
+            ("own.pwdb", &in_clear(&[PASSWORD])),
+            (
+                "own.cdb",
+                b"Test.Entry:CL_TYPE_ZIP:*:^held\\.txt$:*:*:1:1:*:\n",
+            ),
+        ],
+    );
+    let image = compile(&databases, &folder.directory, "entries-image")
+        .unwrap()
+        .image;
+    let scan = folder.scanned(&image, &locked_archive(&[locked()]));
+    assert_eq!(
+        scan.signatures_found(),
+        ["Test.Entry.UNOFFICIAL"],
+        "{of}: entry facts"
+    );
 }
 
 #[test]
@@ -153,9 +181,14 @@ fn an_encrypted_zip_member_a_listed_password_opens_is_scanned_as_its_contents() 
 
     let alone = locked_archive(&[locked().whose(|member| member.sizes_follow = true)]);
     let behind_other_bytes = [&[0x90; 600][..], &alone].concat();
-    assert_opened(
+    assert_opened_and_named(
         &folder.scanned(&image, &behind_other_bytes),
         &format!("{REQUIREMENT}: its sizes told by the directory alone"),
+    );
+    let holding = zip_archive(&[Member::stored("in.zip", &alone)]);
+    assert_opened_and_named(
+        &folder.scanned(&image, &holding),
+        &format!("{REQUIREMENT}: in an archive inside another"),
     );
     for empty in [
         Locked::stored("empty.txt", b"", PASSWORD),
@@ -175,26 +208,87 @@ fn an_encrypted_zip_member_a_listed_password_opens_is_scanned_as_its_contents() 
         &folder.scanned(&image, &archive),
         &format!("{REQUIREMENT}: hexadecimal"),
     );
+    assert_what_entry_signatures_read_stays(&folder, REQUIREMENT);
+}
 
-    let databases = folder.holding(
-        "entries",
-        &[
-            ("own.pwdb", &in_clear(&[PASSWORD])),
-            (
-                "own.cdb",
-                b"Test.Entry:CL_TYPE_ZIP:*:^held\\.txt$:*:*:1:1:*:\n",
-            ),
-        ],
+#[test]
+fn a_password_list_takes_nothing_from_what_is_reported_without_it() {
+    const REQUIREMENT: &str = "A Password List Takes Nothing From What Is Reported Without It";
+    const BESIDE: &str = "Test.Beside.UNOFFICIAL";
+    const ENCRYPTED_BYTES: &str = "Test.Encrypted.UNOFFICIAL";
+    let folder = Folder::of("passwords-added");
+    let member = stored();
+    let archive = locked_archive(std::slice::from_ref(&member));
+    let data_at = 30 + member.name.len();
+    let signatures = format!(
+        "{SIGNATURES}Test.Beside:0:*:{}\nTest.Encrypted:0:*:{}\n",
+        lowercase_hex(b"STANDSBESIDE"),
+        lowercase_hex(&archive[data_at..data_at + 40]),
     );
-    let image = compile(&databases, &folder.directory, "entries-image")
-        .unwrap()
-        .image;
-    let scan = folder.scanned(&image, &locked_archive(&[locked()]));
-    assert_eq!(
-        scan.signatures_found(),
-        ["Test.Entry.UNOFFICIAL"],
-        "{REQUIREMENT}: entry facts"
-    );
+    let compiled = |case: &str, passwords: Option<&[u8]>| {
+        let mut files = vec![("own.ndb", signatures.as_bytes())];
+        files.extend(passwords.map(|passwords| ("own.pwdb", passwords)));
+        let databases = folder.holding(case, &files);
+        compile(&databases, &folder.directory, &format!("{case}-image"))
+            .unwrap()
+            .image
+    };
+    let without = compiled("without", None);
+    let with = compiled("with", Some(&in_clear(&[PASSWORD])));
+
+    let beside = Member::deflated("beside.txt", b"what STANDSBESIDE it");
+    let many: Vec<Member> = (0..1_500)
+        .map(|number| Member::deflated(&format!("{number}.zip"), &archive))
+        .chain([beside.clone()])
+        .collect();
+    let many = zip_archive(&many);
+    let outer = zip_archive(&[Member::deflated("in.zip", &archive), beside.clone()]);
+    let objects_in = |image: &Path, file: &[u8]| {
+        let input = folder.directory.join("compared");
+        write_file(&input, file).unwrap();
+        comparison_report_objects(image, &["--every-match"], &input, &folder.directory).unwrap()
+    };
+    for (case, file, reported) in [
+        ("alone", &archive, vec![ENCRYPTED_BYTES]),
+        ("beside another", &outer, vec![BESIDE, ENCRYPTED_BYTES]),
+        ("many of them", &many, vec![BESIDE, ENCRYPTED_BYTES]),
+    ] {
+        for setting in [
+            "--limits.scan-work=300s",
+            "--memory.produced-bytes=64KiB",
+            "--spill.space=1MiB",
+        ] {
+            let of = format!("{REQUIREMENT}: {case}, {setting}");
+            let scanned = |image: &Path| {
+                native_scan(&folder.directory, image, file, &[setting]).unwrap()
+            };
+            let (before, after) = (scanned(&without), scanned(&with));
+            assert_eq!(before.signatures_found(), reported, "{of}: {before:?}");
+            assert!(before.named.contains(&NAMED.to_owned()), "{of}: {before:?}");
+            assert_eq!(
+                after.detections.get(..before.detections.len()),
+                Some(before.detections.as_slice()),
+                "{of}"
+            );
+            assert!(after.detections.contains(&FOUND.to_owned()), "{of}");
+        }
+        let (before, after) = (objects_in(&without, file), objects_in(&with, file));
+        assert_eq!(
+            after.get(..before.len()),
+            Some(before.as_slice()),
+            "{REQUIREMENT}: {case}, compared"
+        );
+        assert!(after.len() > before.len(), "{REQUIREMENT}: {case}, compared");
+    }
+
+    let in_clear_alone = zip_archive(&[beside]);
+    for setting in ["--limits.scan-work=300s", "--memory.produced-bytes=64KiB"] {
+        let [before, after] = [&without, &with].map(|image| {
+            native_scan(&folder.directory, image, &in_clear_alone, &[setting]).unwrap()
+        });
+        assert_eq!(before, after, "{REQUIREMENT}: no encrypted member");
+        assert_eq!(before.signatures_found(), [BESIDE], "{REQUIREMENT}");
+    }
 }
 
 #[test]
@@ -250,12 +344,6 @@ fn told_of_alike_wherever_they_are_told_of() -> Vec<Case> {
             "no mark behind its data",
             telling(streamed(), |tells, told| {
                 tells.behind_its_data = Some(BehindItsData::WithoutItsMark(told));
-            }),
-        ),
-        (
-            "sizes of eight bytes behind its data",
-            telling(streamed(), |tells, told| {
-                tells.behind_its_data = Some(BehindItsData::InEightBytes(told));
             }),
         ),
         (
@@ -325,6 +413,12 @@ fn told_another_check_somewhere() -> Vec<Case> {
 fn told_otherwise_somewhere() -> Vec<Case> {
     vec![
         (
+            "sizes of eight bytes behind its data",
+            telling(streamed(), |tells, told| {
+                tells.behind_its_data = Some(BehindItsData::InEightBytes(told));
+            }),
+        ),
+        (
             "nothing behind its data",
             telling(streamed(), |tells, _| {
                 tells.behind_its_data = Some(BehindItsData::Nothing);
@@ -390,20 +484,44 @@ fn told_otherwise_somewhere() -> Vec<Case> {
     ]
 }
 
+fn marked_in_its_name() -> Locked {
+    locked().whose(|member| member.name = "PK\x05\x06.txt".to_owned())
+}
+
 #[test]
-fn a_member_stays_named_where_any_statement_of_it_is_not_borne_out() {
-    const REQUIREMENT: &str = "A Member Stays Named Where Any Statement Of It Is Not Borne Out";
-    let folder = Folder::of("passwords-statements");
+fn the_name_falls_away_only_for_an_archive_in_the_plain_form_whose_every_encrypted_member_was_opened()
+ {
+    const REQUIREMENT: &str = "The Name Falls Away Only For An Archive In The Plain Form Whose Every Encrypted Member Was Opened";
+    let folder = Folder::of("passwords-plain");
     let image = folder.image("listed", &in_clear(&[PASSWORD]));
     for (case, member) in told_of_alike_wherever_they_are_told_of() {
-        let archive = locked_archive(&[member]);
-        let behind_other_bytes = [&[0x90; 600][..], &archive].concat();
-        for file in [archive, behind_other_bytes] {
-            assert_opened(
+        let archive = locked_archive(&[member, stored()]);
+        assert_opened(
+            &folder.scanned(&image, &archive),
+            &format!("{REQUIREMENT}: {case}"),
+        );
+        for (added, file) in [
+            ("a byte ahead", [&b"\x90"[..], &archive].concat()),
+            ("a byte behind", [&archive, &b"\x90"[..]].concat()),
+        ] {
+            assert_opened_and_named(
                 &folder.scanned(&image, &file),
-                &format!("{REQUIREMENT}: {case}"),
+                &format!("{REQUIREMENT}: {case}, {added}"),
             );
         }
+    }
+
+    let sound = locked_archive(&[locked()]);
+    let not_opened = Locked::stored("other.txt", b"other words", b"not listed");
+    for (case, file) in [
+        ("a second archive", [&sound[..], &sound].concat()),
+        ("a mark in a name", locked_archive(&[marked_in_its_name()])),
+        ("one not opened", locked_archive(&[locked(), not_opened])),
+    ] {
+        assert_opened_and_named(
+            &folder.scanned(&image, &file),
+            &format!("{REQUIREMENT}: {case}"),
+        );
     }
 
     for (case, member) in told_another_check_somewhere()
@@ -417,49 +535,16 @@ fn a_member_stays_named_where_any_statement_of_it_is_not_borne_out() {
             ("within a stored member", within),
             ("behind other bytes", [&[0x90; 600][..], &archive].concat()),
         ] {
-            let scan = folder.scanned(&image, &file);
-            let of = format!("{REQUIREMENT}: {case}, {where_it_lies}: {scan:?}");
-            assert_eq!(scan.signatures_found(), [FOUND], "{of}");
-            assert!(scan.named.contains(&NAMED.to_owned()), "{of}");
+            assert_opened_and_named(
+                &folder.scanned(&image, &file),
+                &format!("{REQUIREMENT}: {case}, {where_it_lies}"),
+            );
         }
-    }
-}
-
-#[test]
-fn every_record_of_the_directory_that_tells_of_a_member_is_compared() {
-    const REQUIREMENT: &str =
-        "Every Record Of The Directory That Tells Of A Member Is Compared, Wherever It Stands";
-    let folder = Folder::of("passwords-records");
-    let image = folder.image("listed", &in_clear(&[PASSWORD]));
-    let told_otherwise: [(&str, Change); 4] = [
-        ("another CRC-32", |tells, told| {
-            tells.in_the_directory = Some(other_check(told));
-        }),
-        ("another length", |tells, told| {
-            tells.in_the_directory = Some(other_length(told));
-        }),
-        ("another method", |tells, _| {
-            tells.method_in_the_directory = Some(12);
-        }),
-        ("another encryption", |tells, _| {
-            tells.flags_turned_in_the_directory = 0x0040;
-        }),
-    ];
-    for member in [locked(), stored()] {
         for (where_it_stands, file) in wherever_its_record_stands(&member).unwrap() {
-            let scan = folder.scanned(&image, &file);
-            let of = format!("{REQUIREMENT}: {where_it_stands}: {scan:?}");
-            assert_eq!(scan.signatures_found(), [FOUND], "{of}");
-            assert!(!scan.named.contains(&NAMED.to_owned()), "{of}");
-        }
-        for (told, change) in told_otherwise {
-            let member = telling(member.clone(), change);
-            for (where_it_stands, file) in wherever_its_record_stands(&member).unwrap() {
-                let scan = folder.scanned(&image, &file);
-                let of = format!("{REQUIREMENT}: {told}, {where_it_stands}: {scan:?}");
-                assert_eq!(scan.signatures_found(), [FOUND], "{of}");
-                assert!(scan.named.contains(&NAMED.to_owned()), "{of}");
-            }
+            assert_opened_and_named(
+                &folder.scanned(&image, &file),
+                &format!("{REQUIREMENT}: {case}, its record {where_it_stands}"),
+            );
         }
     }
 }
@@ -531,8 +616,7 @@ fn trying_passwords_is_scan_work_and_what_was_not_tried_is_named() {
     let setting = "--limits.scan-work=30s";
     let scan = native_scan(&folder.directory, &image, &archive, &[setting]).unwrap();
     let of = format!("{REQUIREMENT}: many records: {scan:?}");
-    assert_eq!(scan.signatures_found(), [FOUND], "{of}");
-    assert!(scan.named.contains(&NAMED.to_owned()), "{of}");
+    assert_opened_and_named(&scan, &of);
     for limit in ["scan-work", "extra-content-work"] {
         assert!(!scan.named.contains(&limit.to_owned()), "{of}");
     }
@@ -652,13 +736,25 @@ fn a_switch_line_against_encrypted_archives_leaves_their_members_unopened_and_na
     let image = compile(&databases, &folder.directory, "off-image")
         .unwrap()
         .image;
-    let scan = folder.scanned(&image, &locked_archive(&[locked()]));
+    let archive = locked_archive(&[locked()]);
+    let scan = folder.scanned(&image, &archive);
     assert_left(&scan, REQUIREMENT);
     assert_eq!(
         scan.signatures_found(),
         Vec::<String>::new(),
         "{REQUIREMENT}"
     );
+    let databases = folder.holding(
+        "without",
+        &[
+            ("own.ndb", SIGNATURES.as_bytes()),
+            ("own.cfg", ENCRYPTED_ARCHIVES_OFF.as_bytes()),
+        ],
+    );
+    let without = compile(&databases, &folder.directory, "without-image")
+        .unwrap()
+        .image;
+    assert_eq!(scan, folder.scanned(&without, &archive), "{REQUIREMENT}");
 }
 
 #[test]

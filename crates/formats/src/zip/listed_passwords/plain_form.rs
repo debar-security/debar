@@ -43,15 +43,15 @@ pub fn holds_only(
     memory: &BoundedMemory,
 ) -> Result<bool, InputError> {
     let Some(end) = the_end_record_the_reference_reads(archive)? else {
-        return Ok(false);
+        { eprintln!("DBG 1"); return Ok(false); }
     };
     let directory_at = u64::from(end.directory_said_to_start_at);
     if !stands_alone_at_the_end(&end, archive.length()) {
-        return Ok(false);
+        { eprintln!("DBG 2"); return Ok(false); }
     }
     let mut listed = ChargedList::within(memory);
     if !each_is_listed_once(archive, &end, &mut listed)? {
-        return Ok(false);
+        { eprintln!("DBG 3"); return Ok(false); }
     }
     listed.sort_unstable();
     let mut form = PlainForm {
@@ -63,7 +63,7 @@ pub fn holds_only(
     let mut at = 0;
     for member in listed.as_slice() {
         if member.header_at != at {
-            return Ok(false);
+            { eprintln!("DBG 4"); return Ok(false); }
         }
         match form.end_of_a_member_both_tell_of_alike(*member)? {
             Some(end) => at = end,
@@ -98,10 +98,10 @@ fn each_is_listed_once(
     let mut record_at = u64::from(end.directory_said_to_start_at);
     for _ in 0..end.lists {
         let Some(record) = records.held(record_at, CENTRAL_RECORD_LENGTH)? else {
-            return Ok(false);
+            { eprintln!("DBG 5"); return Ok(false); }
         };
         if !record.starts_with(CENTRAL_RECORD_MAGIC) {
-            return Ok(false);
+            { eprintln!("DBG 6"); return Ok(false); }
         }
         let record = Fields::of(record);
         let header_at = record.u32_at(42);
@@ -118,7 +118,7 @@ fn each_is_listed_once(
                 record_at,
             })
         {
-            return Ok(false);
+            { eprintln!("DBG 7"); return Ok(false); }
         }
         record_at = record_at.saturating_add(length);
     }
@@ -185,10 +185,10 @@ impl PlainForm<'_, '_> {
             .held(member.record_at, CENTRAL_RECORD_LENGTH)?
             .map(|record| ToldInTheDirectory::of(&Fields::of(record)))
         else {
-            return Ok(None);
+            { eprintln!("DBG 8"); return Ok(None); }
         };
         let Some(header) = self.headers.held(member.header_at, LOCAL_HEADER_LENGTH)? else {
-            return Ok(None);
+            { eprintln!("DBG 9"); return Ok(None); }
         };
         let is_a_header = header.starts_with(&LOCAL_HEADER_MAGIC);
         let header = Fields::of(header);
@@ -197,7 +197,7 @@ impl PlainForm<'_, '_> {
             && ![record.packed, record.real].contains(&SIZE_IN_A_ZIP64_FIELD);
         let extra_length = u64::from(header.u16_at(28));
         if !is_told_alike {
-            return Ok(None);
+            { eprintln!("DBG 10"); return Ok(None); }
         }
         let name_length = u64::from(record.name_length);
         let names_at = [
@@ -209,22 +209,23 @@ impl PlainForm<'_, '_> {
         if self.headers.held(in_the_header, name_length)?
             != self.records.held(in_the_record, name_length)?
         {
-            return Ok(None);
+            { eprintln!("DBG 11"); return Ok(None); }
         }
         let data_at = in_the_header
             .saturating_add(name_length)
             .saturating_add(extra_length);
         let packed = u64::from(record.packed);
         if record.flags & ENCRYPTED != 0 && !self.was_opened(&record, data_at) {
-            return Ok(None);
+            { eprintln!("DBG 12"); return Ok(None); }
         }
         let data_ends_at = data_at.saturating_add(packed);
         let Some(behind) = self.what_follows_the_data(&record, data_ends_at)? else {
-            return Ok(None);
+            { eprintln!("DBG 13"); return Ok(None); }
         };
         let record_ends_at = in_the_record
             .saturating_add(name_length)
             .saturating_add(record.beside_the_name);
+        eprintln!("DBG opened {:?} {:?}", self.opened, member);
         let holds_no_other_mark = self
             .holds_no_mark(member.header_at.saturating_add(LENGTH_OF_A_MARK), data_at)?
             && self.holds_no_mark(behind.start, behind.end)?
@@ -232,6 +233,7 @@ impl PlainForm<'_, '_> {
                 member.record_at.saturating_add(LENGTH_OF_A_MARK),
                 record_ends_at,
             )?;
+        eprintln!("DBG {holds_no_other_mark}");
         Ok(holds_no_other_mark.then_some(behind.end))
     }
 
@@ -302,7 +304,7 @@ fn holds_no_mark(
     let length = up_to.saturating_sub(from);
     charge_searched(archive, length)?;
     let Some(bytes) = read.held(from, length)? else {
-        return Ok(false);
+        { eprintln!("DBG 14"); return Ok(false); }
     };
     Ok(!memchr::memmem::find_iter(bytes, b"PK").any(|at| {
         bytes
