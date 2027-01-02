@@ -1,34 +1,34 @@
+use std::rc::Rc;
+
 use debar_image::FoundBy;
-use debar_platform::input::ObjectBytes;
 
 use crate::context::{ModuleContext, PartOutcome};
+use crate::document_at_a_hook_point::{DocumentPointReached, ObjectExtracted};
 use crate::facts::{DocumentAction, EncryptedContent, Fact, LeftByASwitch, ScriptLanguage};
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
-use crate::pdf::cross_reference::CrossReferences;
-use crate::pdf::document::{DocumentBytes, RoomForPages};
-use crate::pdf::encryption::ends_with_an_encrypt_key;
+use crate::pdf::ciphers::KeyInUse;
+use crate::pdf::document::DocumentBytes;
+use crate::pdf::document_flags::{DocumentFlag, DocumentFlags};
+use crate::pdf::document_seen_by_programs::DocumentSeenByPrograms;
 use crate::pdf::extraction::{
-    Extracted, Extraction, PageText, PageTextBytes, Wanted, page_text_bytes,
+    Extracted, Extraction, PageText, PageTextBytes, PageTextWanted, Wanted, page_text_bytes,
 };
-use crate::pdf::names::DocumentSigns;
-use crate::pdf::object_dictionary::read_objects;
 use crate::pdf::object_streams::ObjectStreams;
-use crate::pdf::objects::{Home, LeftAtTheCount, Mark, ObjectTable, find_objects};
+use crate::pdf::objects::{Home, LeftAtTheCount, Mark, ObjectTable};
+use crate::pdf::opening::{ObjectsFound, Opening, WordOnEncryption};
 use crate::pdf::past_the_count::{Before, PastTheCount, ReadingPastTheCount};
 use crate::pdf::reading_by_the_format::{
     ReadByTheReference, ReadingByTheFormat, Until, is_read_by_the_format_too,
 };
-use crate::pdf::searchable::Searchable;
-use crate::pdf::security_handler::{OpenedEncryption, StatedEncryption};
-
-const HEADER: &[u8] = b"%PDF-";
-const HEADER_SEARCHED_WITHIN: u64 = 1032;
-const SHORTEST_VERSION_MARK: u64 = 8;
+use crate::pdf::security_handler::EncryptionTried;
+use crate::pdf::walk_without_programs::{WalkWithPrograms, WalkWithoutPrograms, WalkingAgain};
 
 pub enum DocumentParts<'o> {
     Unopened(Object<'o>),
+    BeforeItsObjects(Box<Opening<'o>>),
+    ItsObjectsAreFound(Box<OpenDocument<'o>>),
     Open(Box<OpenDocument<'o>>),
     Finished(Vec<ModuleOutput<'o>>),
 }
@@ -40,22 +40,37 @@ pub struct OpenDocument<'o> {
     left_at_the_count: Option<LeftAtTheCount>,
     past_the_count: Option<Box<PastTheCount<'o>>>,
     streams: ObjectStreams<'o>,
-    signs: DocumentSigns,
+    flags: DocumentFlags,
     encrypted: bool,
-    opened_encryption: Option<OpenedEncryption>,
+    encryption: EncryptionTried,
+    word_on_encryption: WordOnEncryption,
+    seen_by_programs: Option<Rc<DocumentSeenByPrograms>>,
+    walk_with_programs: Option<WalkWithPrograms>,
     next: usize,
-    waiting: Waiting<'o>,
+    stage: Stage<'o>,
     refused_walk_state_named: bool,
     read_by_the_reference: Option<ReadByTheReference>,
     by_the_format: ReadingByTheFormat<'o>,
-    read_by_the_format_until: Option<Until>,
     lzw_streams_left_encoded: bool,
+    after_its_end: AfterPrograms,
 }
 
-enum Waiting<'o> {
+enum Stage<'o> {
+    ProgramsRanBeforeExtraction,
+    Extraction(HandedOnLast<'o>),
+    ProgramsRanAtItsEnd(Until),
+    WalkedWithoutPrograms(Until, Box<WalkWithoutPrograms<'o>>),
+    BeyondTheReference(Until),
+}
+
+enum HandedOnLast<'o> {
     Nothing,
-    ForTheObject(PageText<'o>),
-    ForThePageText,
+    AnObject {
+        page_text: PageText<'o>,
+        read_by_programs: Option<ObjectExtracted>,
+    },
+    ThePointOfAnObject(PageText<'o>),
+    APageText,
 }
 
 impl<'o> PartSource<'o> for DocumentParts<'o> {
@@ -66,32 +81,44 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
         loop {
             match std::mem::replace(self, Self::Finished(Vec::new())) {
                 Self::Unopened(object) => {
-                    let encryption_wanted = context.records_wanted() || context.facts_wanted();
-                    if let Some(mut open) = open(&object, encryption_wanted, context)? {
-                        open.lzw_streams_left_encoded = open
-                            .table
-                            .lzw_streams_follow(context.content_switches().lzw_streams);
-                        if open.may_be_opened_otherwise() {
-                            context.reached_silently(Limit::DamagedStructure);
-                        }
-                        let still_encrypted = open.still_encrypted();
-                        *self = Self::Open(Box::new(open));
-                        if still_encrypted {
-                            return Ok(Some(is_still_encrypted()));
-                        }
+                    let Some(mut opening) = Opening::of(&object, context)? else {
+                        return Ok(None);
+                    };
+                    if context.gives_its_hook_points() {
+                        let point = opening.point_before_its_objects()?;
+                        *self = Self::BeforeItsObjects(Box::new(opening));
+                        return Ok(Some(point));
+                    }
+                    if let Some(output) = self.finds_the_objects_of(opening, context)? {
+                        return Ok(Some(output));
                     }
                 }
-                Self::Open(mut open) => {
-                    let output = open.next_output(context)?;
-                    match output {
-                        Next::Output(output) => {
-                            *self = Self::Open(open);
-                            return Ok(Some(output));
-                        }
-                        Next::Stopped => return Ok(None),
-                        Next::Ended => *self = Self::Finished(open.ending(context)),
+                Self::BeforeItsObjects(opening) => {
+                    if after_programs(context) == AfterPrograms::ReadsNoMore {
+                        return Ok(None);
+                    }
+                    if let Some(output) = self.finds_the_objects_of(*opening, context)? {
+                        return Ok(Some(output));
                     }
                 }
+                Self::ItsObjectsAreFound(mut open) => {
+                    let point = open.point(DocumentPointReached::ItsObjectsAreFound);
+                    if point.is_some() {
+                        open.stage = Stage::ProgramsRanBeforeExtraction;
+                    }
+                    *self = Self::Open(open);
+                    if point.is_some() {
+                        return Ok(point);
+                    }
+                }
+                Self::Open(mut open) => match open.next_output(context)? {
+                    Next::Output(output) => {
+                        *self = Self::Open(open);
+                        return Ok(Some(output));
+                    }
+                    Next::Stopped => return Ok(None),
+                    Next::Ended => *self = Self::Finished(open.ending(context)),
+                },
                 Self::Finished(mut left) => {
                     let output = left.pop();
                     *self = Self::Finished(left);
@@ -102,120 +129,310 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
     }
 }
 
+impl<'o> DocumentParts<'o> {
+    fn finds_the_objects_of(
+        &mut self,
+        opening: Opening<'o>,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        let mut open = OpenDocument::of(opening.finds_its_objects()?, context);
+        open.lzw_streams_left_encoded = open
+            .table
+            .lzw_streams_follow(context.content_switches().lzw_streams);
+        if open.may_be_opened_otherwise() {
+            context.reached_silently(Limit::DamagedStructure);
+        }
+        let told_encrypted = open.told_encrypted(context);
+        *self = Self::ItsObjectsAreFound(Box::new(open));
+        Ok(told_encrypted)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterPrograms {
+    GoesOn,
+    ReadsNoMore,
+}
+
+fn after_programs(context: &ModuleContext) -> AfterPrograms {
+    if context.last_part() == Some(PartOutcome::StoppedByAProgram) {
+        AfterPrograms::ReadsNoMore
+    } else {
+        AfterPrograms::GoesOn
+    }
+}
+
 enum Next<'o> {
     Output(ModuleOutput<'o>),
     Stopped,
     Ended,
 }
 
-fn open<'o>(
-    object: &Object<'o>,
-    encryption_wanted: bool,
-    context: &mut ModuleContext,
-) -> Result<Option<OpenDocument<'o>>, ModuleError> {
-    let searched = object.length().min(HEADER_SEARCHED_WITHIN);
-    let mut first = vec![0u8; usize::try_from(searched).unwrap_or(0)];
-    object.read_at(0, &mut first)?;
-    let Some(header) = first.as_slice().find(HEADER, 0, searched) else {
-        return Ok(None);
-    };
-    if searched.saturating_sub(header) < SHORTEST_VERSION_MARK {
-        return Ok(None);
-    }
-    let Some(from_the_header) = object.onward_from(header) else {
-        return Ok(None);
-    };
-    let Some(room_for_pages) = RoomForPages::of(&from_the_header, context) else {
-        return Ok(None);
-    };
-    let walk_memory = &context.regenerated_reading().clone();
-    let mut document = DocumentBytes::new(from_the_header);
-    document.keep_its_pages_in(room_for_pages);
-    document.keep_an_inflater_within(walk_memory);
-    if encryption_wanted {
-        document.watch_for_an_encrypt_key();
-    }
-    let mut table = ObjectTable::within(walk_memory);
-    let mut signs = DocumentSigns::default();
-    let left_at_the_count = find_objects(&document, 0, &mut table);
-    let mut stated_encryption = StatedEncryption::at_the_end_of(&document);
-    read_objects(&document, &mut table, &mut signs, &mut |hint_table| {
-        stated_encryption.replace_by_the_trailer_before(hint_table, &document);
-    });
-    let encrypted = encryption_wanted && {
-        let in_the_trailer_window = ends_with_an_encrypt_key(&document);
-        in_the_trailer_window || document.encrypt_key_seen()
-    };
-    document.stop_watching_for_an_encrypt_key();
-    let mut opened_encryption = stated_encryption.decryption(&document, &table, &object.work())?;
-    if let Some(opened) = &mut opened_encryption {
-        opened.is_confirmed = opened.is_confirmed
-            && header == 0
-            && CrossReferences::of(&document).name_only_the_encryption_at(opened.handler_start)?;
-    }
-    document.take_failure()?;
-    Ok(Some(OpenDocument {
-        document,
-        header,
-        table,
-        left_at_the_count,
-        past_the_count: None,
-        streams: ObjectStreams::within(walk_memory),
-        signs,
-        encrypted,
-        opened_encryption,
-        next: 0,
-        waiting: Waiting::Nothing,
-        refused_walk_state_named: false,
-        read_by_the_reference: None,
-        by_the_format: ReadingByTheFormat::default(),
-        read_by_the_format_until: None,
-        lzw_streams_left_encoded: false,
-    }))
-}
-
 impl<'o> OpenDocument<'o> {
+    fn of(found: ObjectsFound<'o>, context: &ModuleContext) -> Self {
+        Self {
+            walk_with_programs: found
+                .seen_by_programs
+                .is_some()
+                .then(|| WalkWithPrograms::within(context.regenerated_reading())),
+            document: found.document,
+            header: found.header,
+            table: found.table,
+            left_at_the_count: found.left_at_the_count,
+            past_the_count: None,
+            streams: found.streams,
+            flags: found.flags,
+            encrypted: found.encrypted,
+            encryption: found.encryption,
+            word_on_encryption: found.word_on_encryption,
+            seen_by_programs: found.seen_by_programs,
+            next: 0,
+            stage: Stage::Extraction(HandedOnLast::Nothing),
+            refused_walk_state_named: false,
+            read_by_the_reference: None,
+            by_the_format: ReadingByTheFormat::default(),
+            lzw_streams_left_encoded: false,
+            after_its_end: AfterPrograms::GoesOn,
+        }
+    }
+
+    fn point(&mut self, reached: DocumentPointReached) -> Option<ModuleOutput<'o>> {
+        let seen = Rc::clone(self.seen_by_programs.as_ref()?);
+        seen.exchange_tables(&mut self.table);
+        seen.show_flags(self.flags);
+        Some(ModuleOutput::DocumentHookPoint {
+            reached,
+            document: seen,
+        })
+    }
+
+    fn point_at_its_end(&mut self) -> Option<ModuleOutput<'o>> {
+        (self.flags != DocumentFlags::NONE)
+            .then(|| self.point(DocumentPointReached::ItsExtractionEnded))
+            .flatten()
+    }
+
+    fn take_back_from_programs(&mut self) {
+        if let Some(seen) = &self.seen_by_programs {
+            seen.exchange_tables(&mut self.table);
+            self.flags = seen.flags_left();
+        }
+    }
+
+    fn told_encrypted(&self, context: &mut ModuleContext) -> Option<ModuleOutput<'o>> {
+        let is_told = match self.word_on_encryption {
+            WordOnEncryption::AsRead => self.still_encrypted(),
+            WordOnEncryption::LeftByAProgram => {
+                self.flags.has(DocumentFlag::Encrypted)
+                    && !self.flags.has(DocumentFlag::Decryptable)
+            }
+        };
+        if self.still_encrypted() && !is_told {
+            context.reached_silently(Limit::DamagedStructure);
+        }
+        is_told.then(is_still_encrypted)
+    }
+
     const fn still_encrypted(&self) -> bool {
-        self.encrypted && self.opened_encryption.is_none()
+        self.encrypted && !matches!(self.encryption, EncryptionTried::Opened(_))
     }
 
     const fn may_be_opened_otherwise(&self) -> bool {
-        matches!(&self.opened_encryption, Some(opened) if !opened.is_confirmed)
+        matches!(&self.encryption, EncryptionTried::Opened(opened) if !opened.is_confirmed)
     }
 
     fn next_output(&mut self, context: &mut ModuleContext) -> Result<Next<'o>, ModuleError> {
-        self.name_refused_walk_state(FoundBy::TheReference, context);
-        if self.read_by_the_format_until.is_none() {
-            let until = match self.next_output_by_the_reference(context)? {
-                Next::Output(output) => return Ok(Next::Output(output)),
-                Next::Stopped => Until::TheObjectAt(self.start_of_the_object_last_taken()),
-                Next::Ended if self.table.refused_for_memory() => {
-                    Until::TheObjectAt(self.start_after_the_last_object_found())
+        loop {
+            let nothing_waits = Stage::Extraction(HandedOnLast::Nothing);
+            let output = match std::mem::replace(&mut self.stage, nothing_waits) {
+                Stage::ProgramsRanBeforeExtraction => {
+                    self.take_back_from_programs();
+                    if after_programs(context) == AfterPrograms::ReadsNoMore {
+                        return Ok(Next::Stopped);
+                    }
+                    None
                 }
-                Next::Ended => Until::TheEnd,
+                Stage::Extraction(handed_on_last) => {
+                    self.name_refused_walk_state(FoundBy::TheReference, context);
+                    self.next_output_of_extraction(handed_on_last, context)?
+                }
+                Stage::ProgramsRanAtItsEnd(until) => {
+                    self.take_back_from_programs();
+                    self.after_its_end = after_programs(context);
+                    self.goes_on_once_extracted(until, context)?
+                }
+                Stage::WalkedWithoutPrograms(until, walk) => {
+                    self.next_output_without_programs(until, walk, context)?
+                }
+                Stage::BeyondTheReference(until) => {
+                    self.name_refused_walk_state(FoundBy::TheReference, context);
+                    let part = self.next_part_beyond_the_reference(until, context)?;
+                    self.stage = Stage::BeyondTheReference(until);
+                    if part.is_none() {
+                        return Ok(match until {
+                            Until::TheObjectAt(_) if !self.table.refused_for_memory() => {
+                                Next::Stopped
+                            }
+                            Until::TheObjectAt(_) | Until::TheEnd => Next::Ended,
+                        });
+                    }
+                    part.map(ModuleOutput::Part)
+                }
             };
-            self.read_by_the_format_until = Some(until);
-            if until == Until::TheEnd && self.is_read_beyond_the_reference(context) {
-                self.goes_past_the_count(context)?;
-                if self.still_encrypted() {
-                    return Ok(Next::Output(is_still_encrypted()));
+            if let Some(output) = output {
+                return Ok(Next::Output(output));
+            }
+        }
+    }
+
+    fn next_output_of_extraction(
+        &mut self,
+        handed_on_last: HandedOnLast<'o>,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        let until = match self.next_output_by_the_reference(handed_on_last, context)? {
+            Next::Output(output) => return Ok(Some(output)),
+            Next::Stopped => Until::TheObjectAt(self.start_of_the_object_last_taken()),
+            Next::Ended => {
+                let until = self.ended_by_the_reference();
+                let point = self.point_at_its_end();
+                if point.is_some() {
+                    self.stage = Stage::ProgramsRanAtItsEnd(until);
+                    return Ok(point);
                 }
+                until
+            }
+        };
+        self.goes_on_once_extracted(until, context)
+    }
+
+    fn goes_on_once_extracted(
+        &mut self,
+        until: Until,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        if let Some(mut walk) = self.walk_a_program_may_have_changed(context) {
+            self.without_programs(&mut walk, |walk, extraction| {
+                walk.starts(extraction, context)
+            })?;
+            self.stage = Stage::WalkedWithoutPrograms(until, Box::new(walk));
+            return Ok(None);
+        }
+        self.goes_beyond_the_reference(until, context)
+    }
+
+    fn walk_a_program_may_have_changed(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Option<WalkWithoutPrograms<'o>> {
+        let walked = self.walk_with_programs.take()?;
+        let a_mark_was_changed = self
+            .seen_by_programs
+            .as_ref()
+            .is_some_and(|seen| seen.a_mark_that_decides_extraction_was_changed());
+        if !a_mark_was_changed && !walked.used_another_key() || context.scan_stopped() {
+            return None;
+        }
+        let readings = self.by_the_format.takes_what_was_remembered();
+        WalkWithoutPrograms::after(walked, readings, &self.document, context)
+    }
+
+    fn without_programs<T>(
+        &mut self,
+        walk: &mut WalkWithoutPrograms<'o>,
+        read: impl FnOnce(&mut WalkingAgain<'o>, &mut Extraction<'_, 'o>) -> T,
+    ) -> T {
+        let WalkWithoutPrograms {
+            document,
+            flags,
+            walk,
+        } = walk;
+        let extraction = self.extraction();
+        read(
+            walk,
+            &mut Extraction {
+                document,
+                flags,
+                key: extraction
+                    .decryption
+                    .map_or(KeyInUse::NotUsed, KeyInUse::Known),
+                ..extraction
+            },
+        )
+    }
+
+    fn next_output_without_programs(
+        &mut self,
+        until: Until,
+        mut walk: Box<WalkWithoutPrograms<'o>>,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        let part = self.without_programs(&mut walk, |walk, extraction| {
+            walk.next_part(extraction, context)
+        })?;
+        self.name_refused_walk_state(FoundBy::TheReference, context);
+        if let Some(part) = part {
+            self.stage = Stage::WalkedWithoutPrograms(until, walk);
+            return Ok(Some(ModuleOutput::Part(part)));
+        }
+        self.lzw_streams_left_encoded |= walk.walk.left_an_lzw_stream_encoded();
+        for flag in [
+            DocumentFlag::LaunchesAProgram,
+            DocumentFlag::OpensWithAnAction,
+        ] {
+            if walk.flags.has(flag) {
+                self.flags.set(flag);
             }
         }
-        let until = self.read_by_the_format_until.unwrap_or(Until::TheEnd);
+        self.goes_beyond_the_reference(until, context)
+    }
+
+    fn goes_beyond_the_reference(
+        &mut self,
+        until: Until,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        self.stage = Stage::BeyondTheReference(until);
+        self.finds_more_than_the_count(until, context)
+    }
+
+    fn next_part_beyond_the_reference(
+        &mut self,
+        until: Until,
+        context: &mut ModuleContext,
+    ) -> Result<Option<Part<'o>>, ModuleError> {
         if let Some(part) = self.next_part_past_the_count(context)? {
-            return Ok(Next::Output(ModuleOutput::Part(part)));
+            return Ok(Some(part));
         }
-        if self.is_read_beyond_the_reference(context) {
-            let part = self.extraction().next_part_by_the_format(until, context)?;
-            if let Some(part) = part {
-                return Ok(Next::Output(ModuleOutput::Part(part)));
-            }
+        if !self.is_read_beyond_the_reference(context) {
+            return Ok(None);
         }
-        Ok(match until {
-            Until::TheObjectAt(_) if !self.table.refused_for_memory() => Next::Stopped,
-            Until::TheObjectAt(_) | Until::TheEnd => Next::Ended,
+        self.extraction().next_part_by_the_format(until, context)
+    }
+
+    fn finds_more_than_the_count(
+        &mut self,
+        until: Until,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        if until != Until::TheEnd || !self.is_read_beyond_the_reference(context) {
+            return Ok(None);
+        }
+        self.goes_past_the_count(context)?;
+        Ok(if self.still_encrypted() {
+            self.told_encrypted(context)
+        } else {
+            None
         })
+    }
+
+    fn ended_by_the_reference(&mut self) -> Until {
+        self.flags.let_go_of_damage_an_encryption_explains();
+        if self.table.refused_for_memory() {
+            Until::TheObjectAt(self.start_after_the_last_object_found())
+        } else {
+            Until::TheEnd
+        }
     }
 
     fn is_read_beyond_the_reference(&self, context: &ModuleContext) -> bool {
@@ -253,12 +470,21 @@ impl<'o> OpenDocument<'o> {
         read: impl FnOnce(&mut ReadingPastTheCount<'o>, &mut Extraction<'_, 'o>) -> T,
     ) -> Option<T> {
         let mut past_the_count = self.past_the_count.take()?;
-        let PastTheCount { document, reading } = &mut *past_the_count;
+        let PastTheCount {
+            document,
+            flags,
+            reading,
+        } = &mut *past_the_count;
+        let extraction = self.extraction();
         let read = read(
             reading,
             &mut Extraction {
                 document,
-                ..self.extraction()
+                flags,
+                key: extraction
+                    .decryption
+                    .map_or(KeyInUse::NotUsed, KeyInUse::Known),
+                ..extraction
             },
         );
         self.lzw_streams_left_encoded |= reading.left_an_lzw_stream_encoded();
@@ -302,24 +528,36 @@ impl<'o> OpenDocument<'o> {
 
     fn next_output_by_the_reference(
         &mut self,
+        handed_on_last: HandedOnLast<'o>,
         context: &mut ModuleContext,
     ) -> Result<Next<'o>, ModuleError> {
-        match std::mem::replace(&mut self.waiting, Waiting::Nothing) {
-            Waiting::Nothing => {}
-            Waiting::ForTheObject(page_text) => {
+        match handed_on_last {
+            HandedOnLast::Nothing => {}
+            HandedOnLast::AnObject {
+                page_text,
+                read_by_programs,
+            } => {
                 if refused(context) {
                     return Ok(Next::Stopped);
                 }
-                match page_text_bytes(page_text, context)? {
-                    PageTextBytes::Kept(bytes) => {
-                        self.waiting = Waiting::ForThePageText;
-                        return Ok(Next::Output(child(bytes)));
-                    }
-                    PageTextBytes::Refused => return Ok(Next::Stopped),
-                    PageTextBytes::NotWanted => {}
+                if let Some(extracted) = read_by_programs
+                    && let Some(point) =
+                        self.point(DocumentPointReached::AnObjectIsExtracted(extracted))
+                {
+                    self.stage = Stage::Extraction(HandedOnLast::ThePointOfAnObject(page_text));
+                    return Ok(Next::Output(point));
+                }
+                if let Some(after) = self.page_text_read(page_text, context)? {
+                    return Ok(after);
                 }
             }
-            Waiting::ForThePageText => {
+            HandedOnLast::ThePointOfAnObject(page_text) => {
+                self.take_back_from_programs();
+                if let Some(after) = self.page_text_read(page_text, context)? {
+                    return Ok(after);
+                }
+            }
+            HandedOnLast::APageText => {
                 if refused(context) {
                     return Ok(Next::Stopped);
                 }
@@ -332,7 +570,7 @@ impl<'o> OpenDocument<'o> {
             let index = self.next;
             self.next = self.next.saturating_add(1);
             self.read_by_the_reference = None;
-            let extracted = self.extraction().extract(index, Wanted::EveryPart, context);
+            let extracted = self.extract_with_programs(index, context);
             if let Some(read) = self.read_by_the_reference.take()
                 && self.is_read_beyond_the_reference(context)
             {
@@ -342,8 +580,13 @@ impl<'o> OpenDocument<'o> {
             self.document.take_failure()?;
             match extracted? {
                 Extracted::Part { bytes, page_text } => {
-                    self.waiting = Waiting::ForTheObject(page_text);
-                    return Ok(Next::Output(child(bytes)));
+                    let read_by_programs = (self.seen_by_programs.is_some() && bytes.length() > 0)
+                        .then(|| bytes.clone());
+                    self.stage = Stage::Extraction(HandedOnLast::AnObject {
+                        page_text,
+                        read_by_programs,
+                    });
+                    return Ok(Next::Output(child(bytes.into())));
                 }
                 Extracted::Refused => return Ok(Next::Stopped),
                 Extracted::Nothing => {}
@@ -351,18 +594,82 @@ impl<'o> OpenDocument<'o> {
         }
     }
 
+    fn extract_with_programs(
+        &mut self,
+        index: usize,
+        context: &mut ModuleContext,
+    ) -> Result<Extracted<'o>, ModuleError> {
+        let the_key_is_as_read = self.flags.has(DocumentFlag::Decryptable)
+            == matches!(self.encryption, EncryptionTried::Opened(_));
+        let objects_before = self.table.len();
+        let stream_before = self.streams.latest();
+        let Some(decided) = self.extraction().decided_for(index) else {
+            return Ok(Extracted::Nothing);
+        };
+        let mut walked = self.walk_with_programs.take();
+        let mut extraction = self.extraction();
+        if let Some(walked) = &mut walked {
+            extraction.page_text_wanted = PageTextWanted::WhereMarkedOnceProgramsRan;
+            walked.hands_on(&decided, the_key_is_as_read);
+        }
+        let extracted = extraction.extract(decided, Wanted::EveryPart, context);
+        if let Some(walked) = &mut walked
+            && let Some(stream) = self.streams.latest()
+            && stream_before != Some(stream)
+        {
+            walked.found_members(index, stream, objects_before, self.table.len());
+        }
+        self.walk_with_programs = walked;
+        extracted
+    }
+
+    fn page_text_read(
+        &mut self,
+        page_text: PageText<'o>,
+        context: &mut ModuleContext,
+    ) -> Result<Option<Next<'o>>, ModuleError> {
+        if let Some(walked) = &mut self.walk_with_programs {
+            let is_wanted = self
+                .next
+                .checked_sub(1)
+                .and_then(|last| self.table.get(last))
+                .is_some_and(|object| object.marks.has(Mark::Contents));
+            walked.decides_on_its_page_text(is_wanted);
+            if !is_wanted {
+                return Ok(None);
+            }
+        }
+        Ok(match page_text_bytes(page_text, context)? {
+            PageTextBytes::Kept(text) => {
+                self.stage = Stage::Extraction(HandedOnLast::APageText);
+                Some(Next::Output(child(PartBytes::Kept(text))))
+            }
+            PageTextBytes::Refused => Some(Next::Stopped),
+            PageTextBytes::NotWanted => None,
+        })
+    }
+
     fn extraction(&mut self) -> Extraction<'_, 'o> {
         let still_encrypted = self.still_encrypted();
+        let (decryption, tried) = match &self.encryption {
+            EncryptionTried::Opened(opened) => (Some(&opened.decryption), Some(&opened.decryption)),
+            EncryptionTried::KeptByItsKey(decryption) => (None, Some(decryption)),
+            EncryptionTried::WithoutAKey => (None, None),
+        };
+        let key = if self.flags.has(DocumentFlag::Decryptable) {
+            tried.map_or(KeyInUse::Missing, KeyInUse::Known)
+        } else {
+            KeyInUse::NotUsed
+        };
         Extraction {
             document: &self.document,
             header: self.header,
             table: &mut self.table,
             streams: &mut self.streams,
-            signs: &mut self.signs,
-            decryption: self
-                .opened_encryption
-                .as_ref()
-                .map(|opened| &opened.decryption),
+            flags: &mut self.flags,
+            decryption,
+            key,
+            page_text_wanted: PageTextWanted::WhereMarkedBeforeExtraction,
             still_encrypted,
             read_by_the_reference: &mut self.read_by_the_reference,
             by_the_format: &mut self.by_the_format,
@@ -379,6 +686,10 @@ impl<'o> OpenDocument<'o> {
     }
 
     fn ending(&self, context: &ModuleContext) -> Vec<ModuleOutput<'o>> {
+        let mut flags = self.flags;
+        if let Some(past_the_count) = &self.past_the_count {
+            flags.set_every_one_of(past_the_count.flags);
+        }
         let mut facts = Vec::new();
         if context.facts_wanted() {
             let marked = |mark: Mark| {
@@ -394,17 +705,18 @@ impl<'o> OpenDocument<'o> {
             if marked(Mark::EmbeddedFile) {
                 facts.push(Fact::DocumentAction(DocumentAction::AttachesFile));
             }
-            if self.signs.launches_a_program {
+            if flags.has(DocumentFlag::LaunchesAProgram) {
                 facts.push(Fact::DocumentAction(DocumentAction::LaunchesProgram));
             }
-            if self.signs.opens_with_an_action {
+            if flags.has(DocumentFlag::OpensWithAnAction) {
                 facts.push(Fact::DocumentAction(DocumentAction::ActsOnOpening));
             }
             if marked(Mark::JavaScript) {
                 facts.push(Fact::Script(ScriptLanguage::JavaScript));
             }
         }
-        if self.signs.common_name_escaped {
+        if self.after_its_end == AfterPrograms::GoesOn && flags.has(DocumentFlag::CommonNameEscaped)
+        {
             facts.push(Fact::ObfuscatedNames);
         }
         let mut outputs: Vec<ModuleOutput<'o>> =
@@ -438,6 +750,13 @@ fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
 }
 
 #[cfg(test)]
+mod changes_of_programs;
+#[cfg(test)]
+mod flags_told_of_a_document;
+#[cfg(test)]
+mod words_a_program_reads;
+
+#[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
     use std::io::Write as _;
@@ -450,7 +769,7 @@ mod tests {
 
     use super::DocumentParts;
     use crate::byte_store::StoreInMemory;
-    use crate::context::{ContextOfTheObject, ModuleContext};
+    use crate::context::{ContextOfTheObject, ModuleContext, PartOutcome};
     use crate::held_bytes::ProducedBytesHeld;
     use crate::limits::Room;
     use crate::module::{ModuleOutput, PartBytes, PartSource};
@@ -466,6 +785,25 @@ mod tests {
 
     fn context_within(
         held: &ProducedBytesHeld,
+        scan_bytes_left: Option<u64>,
+        room_to_produce: u64,
+        work: WorkMeter,
+    ) -> ModuleContext<'_> {
+        context_told(held, None, scan_bytes_left, room_to_produce, work)
+    }
+
+    pub(super) fn context_after(
+        held: &ProducedBytesHeld,
+        last_part: Option<PartOutcome>,
+        room_to_produce: u64,
+        work: WorkMeter,
+    ) -> ModuleContext<'_> {
+        context_told(held, last_part, None, room_to_produce, work)
+    }
+
+    fn context_told(
+        held: &ProducedBytesHeld,
+        last_part: Option<PartOutcome>,
         scan_bytes_left: Option<u64>,
         room_to_produce: u64,
         work: WorkMeter,
@@ -490,11 +828,11 @@ mod tests {
                 largest_decoder_history: 0,
                 found_inside_another: false,
                 facts_wanted: false,
-                records_wanted: false,
+                records_wanted: true,
                 current_kind: ObjectKind::Pdf,
                 text_normalised_in_pieces_of: None,
             },
-            None,
+            last_part,
             work,
             held,
             &crate::DecoderHistoryHeld::default(),

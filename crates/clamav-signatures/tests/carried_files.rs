@@ -778,7 +778,7 @@ fn a_program_proven_inert_carries_its_code_only_when_it_runs_beside_others_at_a_
     let return_nothing = format!("BT{}E", fixed(RETURN_VOID, 2));
     for (kind, carried) in [
         (A_LOGICAL_SIGNATURE, false),
-        (EVERY_PDF, false),
+        (EVERY_PDF, true),
         (EVERY_ELF_FILE, true),
     ] {
         let inert = program_of_one_block(kind, (51, 0), TRIGGER, 1, &return_nothing);

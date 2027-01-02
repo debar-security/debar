@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use debar_formats::{BoundedMemory, ChargedRoom, GrowingRoom, Limit, ProducedBytesHeld};
@@ -96,6 +97,7 @@ pub(crate) struct ResultsHeld {
     limits: LimitsReached,
     facts: Vec<ObjectFact>,
     not_scanned: Vec<ContentNotScanned>,
+    places_not_scanned_by_what: Vec<usize>,
     some_content_was_not_scanned: bool,
     some_found_no_room: bool,
 }
@@ -129,6 +131,7 @@ impl ResultsHeld {
             limits: LimitsReached::default(),
             facts: Vec::new(),
             not_scanned: Vec::new(),
+            places_not_scanned_by_what: Vec::new(),
             some_content_was_not_scanned: false,
             some_found_no_room: false,
         }
@@ -403,16 +406,27 @@ impl ResultsHeld {
         what: &WhatWasNotScanned,
         cause: NotScannedCause,
     ) -> bool {
-        self.not_scanned
-            .iter()
-            .any(|listed| listed.what == *what && listed.cause == cause)
+        self.place_not_scanned(what, cause).is_ok()
+    }
+
+    fn place_not_scanned(
+        &self,
+        what: &WhatWasNotScanned,
+        cause: NotScannedCause,
+    ) -> Result<usize, usize> {
+        self.places_not_scanned_by_what.binary_search_by(|place| {
+            match self.not_scanned.get(*place) {
+                Some(listed) => (&listed.what, listed.cause).cmp(&(what, cause)),
+                None => Ordering::Greater,
+            }
+        })
     }
 
     pub(crate) fn list_content_not_scanned(&mut self, left: ContentNotScanned) {
         self.some_content_was_not_scanned = true;
-        if self.tell_of_content_not_scanned(&left.what, left.cause) {
+        let Err(place_by_what) = self.place_not_scanned(&left.what, left.cause) else {
             return;
-        }
+        };
         let has_room = match &left.what {
             WhatWasNotScanned::SignatureProgram(program) => self
                 .room
@@ -420,6 +434,8 @@ impl ResultsHeld {
             WhatWasNotScanned::Content(_) | WhatWasNotScanned::Fact(_) => true,
         };
         if has_room {
+            self.places_not_scanned_by_what
+                .insert(place_by_what, self.not_scanned.len());
             self.not_scanned.push(left);
         } else {
             self.some_found_no_room = true;

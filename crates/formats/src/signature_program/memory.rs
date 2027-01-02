@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use debar_image::{FactRegion, GlobalsView, PointerNumbering, Width};
 
+use super::globals_between_runs::{GlobalsBetweenRuns, GlobalsWritten};
 use super::{ProgramFault, ProgramLimit, RunStop, malformed, stopped_by_the_store};
 use crate::program_buffers::{ProgramBuffer, ProgramBuffers};
 
@@ -221,6 +222,7 @@ pub struct Memory<'b> {
     numbering: PointerNumbering,
     held_regions: Vec<u8>,
     globals: Span,
+    globals_written: Option<GlobalsWritten>,
     facts: Vec<(i32, Span)>,
     pub frames: Vec<Frame>,
     current: Span,
@@ -248,6 +250,7 @@ impl<'b> Memory<'b> {
             numbering,
             held_regions: Vec::new(),
             globals: Span::default(),
+            globals_written: None,
             facts: Vec::new(),
             frames: Vec::new(),
             current: Span::NO_FRAME,
@@ -284,6 +287,53 @@ impl<'b> Memory<'b> {
         }
         memory.write_starting_globals(globals)?;
         Ok(memory)
+    }
+
+    pub fn globals_last(&mut self, between_runs: &GlobalsBetweenRuns) -> Result<(), RunStop> {
+        between_runs.read(|changed| {
+            let length = u32::try_from(changed.bytes.len()).map_err(|_| malformed())?;
+            let range = self
+                .globals
+                .within(changed.from, length)
+                .ok_or_else(malformed)?;
+            self.held_regions
+                .get_mut(range)
+                .ok_or_else(malformed)?
+                .copy_from_slice(&changed.bytes);
+            self.globals_written = Some(GlobalsWritten::after(changed));
+            Ok(())
+        })
+    }
+
+    pub fn globals_to_hold(&self) -> Option<(u32, &[u8])> {
+        let written = self
+            .globals_written
+            .as_ref()
+            .filter(|globals| globals.is_written)?;
+        let length = written.held.end.saturating_sub(written.held.start);
+        let range = self.globals.within(written.held.start, length)?;
+        Some((written.held.start, self.held_regions.get(range)?))
+    }
+
+    #[inline]
+    fn writes_to(&mut self, span: Span, offset: u32, length: u32) -> Result<(), RunStop> {
+        if self.globals_written.is_some() && span == self.globals && length > 0 {
+            return self.writes_globals(offset..offset.saturating_add(length));
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn writes_globals(&mut self, range: Range<u32>) -> Result<(), RunStop> {
+        let growth = self
+            .globals_written
+            .as_ref()
+            .map_or(0, |globals| globals.growth_for(&range));
+        self.charge(growth)?;
+        if let Some(globals) = &mut self.globals_written {
+            globals.covers(range);
+        }
+        Ok(())
     }
 
     fn regions_end(&self) -> usize {
@@ -543,6 +593,7 @@ impl<'b> Memory<'b> {
         match self.located(pointer, length)? {
             (Place::Held(span), offset) => {
                 let range = span.within(offset, length).ok_or_else(outside)?;
+                self.writes_to(span, offset, length)?;
                 self.held_regions
                     .get_mut(range)
                     .ok_or_else(outside)?
@@ -560,6 +611,7 @@ impl<'b> Memory<'b> {
         match self.located(pointer, length)? {
             (Place::Held(span), offset) => {
                 let range = span.within(offset, length).ok_or_else(outside)?;
+                self.writes_to(span, offset, length)?;
                 self.held_regions
                     .get_mut(range)
                     .ok_or_else(outside)?
@@ -593,6 +645,7 @@ impl<'b> Memory<'b> {
             if source.end.max(target.end) > self.held_regions.len() {
                 return Err(outside());
             }
+            self.writes_to(target_span, target_offset, length)?;
             self.held_regions.copy_within(source, target.start);
             return Ok(());
         }
@@ -683,6 +736,7 @@ impl<'b> Memory<'b> {
         match self.located(pointer, length)? {
             (Place::Held(span), offset) => {
                 let range = span.within(offset, length).ok_or_else(outside)?;
+                self.writes_to(span, offset, length)?;
                 Ok(Some(self.held_regions.get_mut(range).ok_or_else(outside)?))
             }
             (Place::Buffer(_), _) => Ok(None),

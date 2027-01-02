@@ -2,7 +2,9 @@ mod ciphers;
 mod closed_literals;
 mod cross_reference;
 mod document;
+mod document_flags;
 mod document_parts;
+mod document_seen_by_programs;
 #[cfg(test)]
 mod drawn_texts;
 mod encryption;
@@ -21,7 +23,9 @@ mod object_members;
 mod object_streams;
 mod objects;
 mod objects_by_the_format;
+mod opening;
 mod page_text;
+mod parts_of_debar_alone;
 mod past_the_count;
 mod reading_by_the_format;
 mod script_walk;
@@ -33,7 +37,9 @@ mod string_values;
 mod syntax;
 mod token_walk;
 mod tokens;
+mod trailer;
 mod two_way_search;
+mod walk_without_programs;
 
 use debar_image::ObjectKind;
 

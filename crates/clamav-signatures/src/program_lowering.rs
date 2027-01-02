@@ -1,11 +1,12 @@
 use std::fmt;
 
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    GlobalSpan, HandBackAnswers, HookRules, HostAnswers, HostCall, MOST_OPERAND_OFFSET,
-    NumbersRecognised, Operand, OriginAnswers, PointerNumbering, ProgramBody, ProgramFunction,
-    ProgramGlobals, ProgramInstruction as Lowered, ProgramKind, ProgramRules, SectionRecord,
-    SettingBits, SettingInForce, SettingsAnswer, Shift, Width,
+    Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, DocumentCall,
+    DocumentPhaseAnswers, Fact, FactField, FactRegion, GlobalSpan, HandBackAnswers, HookRules,
+    HostAnswers, HostCall, MOST_OPERAND_OFFSET, NumbersRecognised, Operand, OriginAnswers,
+    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction as Lowered,
+    ProgramKind, ProgramRules, SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift,
+    Width,
 };
 
 use crate::disassembled_instructions::disassembled_instruction_record;
@@ -58,7 +59,8 @@ const LARGEST_BUFFER: u32 = 134_217_725;
 const LENGTH_NO_TEXT_HAS: u32 = 0x0180_0000;
 const EXECUTABLE_FACTS_BYTES: u32 = 648;
 const SECTION_RECORD_BYTES: u32 = 36;
-const HOOK_POINTS_REACHED: [ProgramKind; 4] = [
+const HOOK_POINTS_REACHED: [ProgramKind; 5] = [
+    ProgramKind::Pdf,
     ProgramKind::EveryExecutable,
     ProgramKind::ExecutableUnpacker,
     ProgramKind::ElfUnpacker,
@@ -105,6 +107,12 @@ const RELIABILITY: OriginAnswers = OriginAnswers {
     as_given: 0,
     found_inside_another: 1,
     unpacked: 2,
+};
+const DOCUMENT_PHASES: DocumentPhaseAnswers = DocumentPhaseAnswers {
+    before_its_objects_are_found: 4,
+    its_objects_are_found: 1,
+    an_object_is_extracted: 2,
+    its_extraction_ended: 3,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -226,6 +234,7 @@ pub fn program_rules() -> ProgramRules {
                 scan_settings: settings_answer(0, SCAN_OPTIONS),
                 database_settings: settings_answer(DATABASE_OPTIONS_ALWAYS_GIVEN, DATABASE_OPTIONS),
                 origins: RELIABILITY,
+                document_phases: DOCUMENT_PHASES,
                 number: NumbersRecognised {
                     numbers: vec![0xf00d],
                     recognised: 0xd00f,
@@ -511,7 +520,58 @@ const PDF_CALLS_OUTSIDE_A_PDF_HOOK: [(&str, CallMapping); 12] = [
     ),
     (
         "pdf_getobj",
-        CallMapping::Host(HostCall::DocumentObjectBytes),
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ObjectBytes)),
+    ),
+];
+
+const PDF_CALLS_AT_A_PDF_HOOK: [(&str, CallMapping); 12] = [
+    (
+        "pdf_get_obj_num",
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ObjectCount)),
+    ),
+    (
+        "pdf_get_flags",
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::Flags)),
+    ),
+    (
+        "pdf_set_flags",
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::SetFlags)),
+    ),
+    (
+        "pdf_lookupobj",
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::FindObject)),
+    ),
+    (
+        "pdf_getobjsize",
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ObjectSize)),
+    ),
+    (
+        "pdf_getobj",
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ObjectBytes)),
+    ),
+    (
+        "pdf_getobjid",
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ObjectId)),
+    ),
+    (
+        "pdf_getobjflags",
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ObjectFlags)),
+    ),
+    (
+        "pdf_setobjflags",
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::SetObjectFlags)),
+    ),
+    (
+        "pdf_get_offset",
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ObjectStart)),
+    ),
+    (
+        "pdf_get_phase",
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::Phase)),
+    ),
+    (
+        "pdf_get_dumpedobjid",
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ExtractedObject)),
     ),
 ];
 
@@ -533,9 +593,17 @@ fn mapping_in(
 
 fn mapping_of(name: &str, called_by: ProgramKind) -> Option<&'static CallMapping> {
     mapping_in(&HOST_CALLS, name).or_else(|| {
-        (called_by != ProgramKind::Pdf)
-            .then(|| mapping_in(&PDF_CALLS_OUTSIDE_A_PDF_HOOK, name))
-            .flatten()
+        let of_a_document = match called_by {
+            ProgramKind::Pdf => &PDF_CALLS_AT_A_PDF_HOOK,
+            ProgramKind::Logical
+            | ProgramKind::ExecutableUnpacker
+            | ProgramKind::EveryExecutable
+            | ProgramKind::BeforeClassification
+            | ProgramKind::ElfUnpacker
+            | ProgramKind::MachOUnpacker
+            | ProgramKind::Startup => &PDF_CALLS_OUTSIDE_A_PDF_HOOK,
+        };
+        mapping_in(of_a_document, name)
     })
 }
 
@@ -1641,9 +1709,9 @@ mod tests {
     use crate::program_interface::INTERFACE_FUNCTIONS;
     use crate::program_text::ParsedProgram;
     use debar_image::{
-        ContentScannedAs, HostCall, Indicator, NumbersRecognised, ObjectKind, Operand,
-        OriginAnswers, ProgramBody, ProgramInstruction as Lowered, ProgramKind, SettingInForce,
-        SettingsAnswer, Width,
+        ContentScannedAs, DocumentCall, HostCall, Indicator, NumbersRecognised, ObjectKind,
+        Operand, OriginAnswers, ProgramBody, ProgramInstruction as Lowered, ProgramKind,
+        SettingInForce, SettingsAnswer, Width,
     };
 
     const I8: u16 = 8;
@@ -2163,7 +2231,10 @@ mod tests {
             ("disable_jit_if", HostCall::CheckTextAndRefuse),
             ("json_get_object", HostCall::CheckTextAndRefuse),
             ("json_get_string", HostCall::CheckTextAndRefuse),
-            ("pdf_getobj", HostCall::DocumentObjectBytes),
+            (
+                "pdf_getobj",
+                HostCall::OnTheDocument(DocumentCall::ObjectBytes),
+            ),
         ] {
             let lowered = first_instruction(name);
             let expected = if name == "pdf_getobj" {
@@ -2179,14 +2250,81 @@ mod tests {
     }
 
     #[test]
-    fn a_pdf_program_asking_about_its_document_is_not_yet_runnable() {
-        for (name, _) in &PDF_CALLS_OUTSIDE_A_PDF_HOOK {
-            let Lowering::NotYetRunnable(needs) = lower(&calling(name, ProgramKind::Pdf), true)
-            else {
-                panic!("{name} was lowered in a PDF program");
+    fn a_program_attached_to_pdfs_asks_its_document_what_other_programs_are_told_nothing_of() {
+        let asked = [
+            (
+                "pdf_get_obj_num",
+                HostCall::OnTheDocument(DocumentCall::ObjectCount),
+            ),
+            (
+                "pdf_get_flags",
+                HostCall::OnTheDocument(DocumentCall::Flags),
+            ),
+            (
+                "pdf_set_flags",
+                HostCall::OnTheDocument(DocumentCall::SetFlags),
+            ),
+            (
+                "pdf_lookupobj",
+                HostCall::OnTheDocument(DocumentCall::FindObject),
+            ),
+            (
+                "pdf_getobjsize",
+                HostCall::OnTheDocument(DocumentCall::ObjectSize),
+            ),
+            (
+                "pdf_getobj",
+                HostCall::OnTheDocument(DocumentCall::ObjectBytes),
+            ),
+            (
+                "pdf_getobjid",
+                HostCall::OnTheDocument(DocumentCall::ObjectId),
+            ),
+            (
+                "pdf_getobjflags",
+                HostCall::OnTheDocument(DocumentCall::ObjectFlags),
+            ),
+            (
+                "pdf_setobjflags",
+                HostCall::OnTheDocument(DocumentCall::SetObjectFlags),
+            ),
+            (
+                "pdf_get_offset",
+                HostCall::OnTheDocument(DocumentCall::ObjectStart),
+            ),
+            (
+                "pdf_get_phase",
+                HostCall::OnTheDocument(DocumentCall::Phase),
+            ),
+            (
+                "pdf_get_dumpedobjid",
+                HostCall::OnTheDocument(DocumentCall::ExtractedObject),
+            ),
+        ];
+        for (name, asks) in asked {
+            let expected = if name == "pdf_getobj" {
+                Width::Double
+            } else {
+                Width::Word
             };
-            assert!(needs.contains(&ProgramNeed::HostCall(name)), "{name}");
+            let lowered = runnable(&calling(name, ProgramKind::Pdf)).functions[0].instructions[0];
+            assert!(
+                matches!(lowered, Lowered::Host { call, width, .. } if call == asks && width == expected),
+                "{name}: {lowered:?}"
+            );
         }
+        for (name, _) in &PDF_CALLS_OUTSIDE_A_PDF_HOOK {
+            assert!(asked.iter().any(|(known, _)| known == name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_program_is_told_the_point_it_runs_at_by_the_formats_number() {
+        let phases = program_rules().hooks.host_answers.document_phases;
+        assert_eq!(phases.its_objects_are_found, 1);
+        assert_eq!(phases.an_object_is_extracted, 2);
+        assert_eq!(phases.its_extraction_ended, 3);
+        assert_eq!(phases.before_its_objects_are_found, 4);
     }
 
     #[test]

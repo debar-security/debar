@@ -180,7 +180,7 @@ pub const fn guidance(id: SettingId) -> Guidance {
         },
         SettingId::ProgramState => Guidance {
             when_to_change: "Raise it when results name `program-state` and you need the signature programs that reached it to run. It cannot be set per request.",
-            how_to_size: "One scan's peak memory grows by up to this amount while a run holds it, and by nothing once the run ends; runs never overlap within a scan. Setting up a run's state counts as program work, so `limits.program-work` and `limits.all-programs-work` also bound it.",
+            how_to_size: "One scan's peak memory grows by up to this amount while runs hold it; what a program keeps between the points of a PDF is let go with that PDF, and the rest with each run. Setting up a run's state counts as program work, so `limits.program-work` and `limits.all-programs-work` also bound it.",
         },
         SettingId::ProgramBuffers => Guidance {
             when_to_change: "Raise it when results name `program-buffers`, or when you raise `limits.file-size` far above its default, since the default is sized for the official databases' programs on objects up to the default file size. It cannot be set per request.",

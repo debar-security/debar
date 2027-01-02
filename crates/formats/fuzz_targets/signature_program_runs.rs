@@ -1,27 +1,34 @@
 #![forbid(unsafe_code)]
 #![no_main]
 
+#[path = "../tests/modules/document_in_memory.rs"]
+mod document_in_memory;
 #[path = "../tests/modules/x86_instruction_form.rs"]
 mod x86_instruction_form;
 
 use debar_formats::{
-    ContentCollected, ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ObjectOrigin,
-    ProgramBounds, ProgramBuffersInMemory, ProgramHost, ScanTimeCharge, TriggerFacts,
+    ContentCollected, DocumentHookPoint, DocumentPhase, ExecutableFacts, ExecutableHeaders,
+    ExecutableSectionFacts, GlobalsBetweenRuns, ObjectOrigin, ProgramBounds,
+    ProgramBuffersInMemory, ProgramHost, RunsOn, ScanTimeCharge, TriggerFacts, WhereAProgramRuns,
     run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs,
-    DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan, HookRules, HostAnswers, HostCall,
-    Indicator, NameClasses, NumbersRecognised, ObjectKind, Operand, OriginAnswers,
-    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
-    ProgramKind, ProgramRules, SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift,
-    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
+    DivisionOverflow, DocumentCall, DocumentPhaseAnswers, Fact, FactField, FactRegion, GlobalSpan,
+    HookRules, HostAnswers, HostCall, Indicator, NameClasses, NumbersRecognised, ObjectKind,
+    Operand, OriginAnswers, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
+    ProgramInstruction, ProgramKind, ProgramRules, SectionRecord, SettingBits, SettingInForce,
+    SettingsAnswer, Shift, SignatureProgram, SignatureProgramId, SignaturePrograms, Width,
+    build_program_section,
 };
 use debar_matching::WorkMeter;
+use document_in_memory::DocumentInMemory;
 use x86_instruction_form::form;
 
 const FRAME_BYTES: u32 = 96;
 const CONSTANTS_AT: u32 = 64;
+const RUNS_OF_A_PROGRAM: usize = 3;
+const MOST_GLOBALS_BYTES: u64 = 512;
 const MOST_WORK: u64 = 20_000;
 const STATE_BYTES: u64 = 1 << 16;
 const BUFFER_BYTES: u64 = 1 << 20;
@@ -53,7 +60,7 @@ const COMPARISONS: [Comparison; 4] = [
     Comparison::SignedGreaterOrEqual,
 ];
 const SHIFTS: [Shift; 3] = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic];
-const HOST_CALLS: [HostCall; 28] = [
+const HOST_CALLS: [HostCall; 39] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -79,9 +86,20 @@ const HOST_CALLS: [HostCall; 28] = [
     HostCall::DescribeScanSettings,
     HostCall::DescribeDatabaseSettings,
     HostCall::DescribeOrigin,
-    HostCall::DocumentObjectBytes,
+    HostCall::OnTheDocument(DocumentCall::ObjectBytes),
     HostCall::ChooseContentKind,
     HostCall::SwitchInput,
+    HostCall::OnTheDocument(DocumentCall::ObjectCount),
+    HostCall::OnTheDocument(DocumentCall::Flags),
+    HostCall::OnTheDocument(DocumentCall::SetFlags),
+    HostCall::OnTheDocument(DocumentCall::FindObject),
+    HostCall::OnTheDocument(DocumentCall::ObjectSize),
+    HostCall::OnTheDocument(DocumentCall::ObjectId),
+    HostCall::OnTheDocument(DocumentCall::ObjectFlags),
+    HostCall::OnTheDocument(DocumentCall::SetObjectFlags),
+    HostCall::OnTheDocument(DocumentCall::ObjectStart),
+    HostCall::OnTheDocument(DocumentCall::Phase),
+    HostCall::OnTheDocument(DocumentCall::ExtractedObject),
 ];
 
 struct Bytes<'b>(&'b [u8]);
@@ -271,6 +289,12 @@ fn host_answers() -> HostAnswers {
             found_inside_another: 1,
             unpacked: 2,
         },
+        document_phases: DocumentPhaseAnswers {
+            before_its_objects_are_found: 1,
+            its_objects_are_found: 2,
+            an_object_is_extracted: 3,
+            its_extraction_ended: 4,
+        },
         number: NumbersRecognised {
             numbers: vec![0],
             recognised: 1,
@@ -363,6 +387,51 @@ fn rules() -> ProgramRules {
     }
 }
 
+fn document_at_a_point(bytes: &mut Bytes<'_>) -> Option<(DocumentPhase, DocumentInMemory)> {
+    let phase = bytes.pick(&[
+        None,
+        Some(DocumentPhase::BeforeItsObjectsAreFound),
+        Some(DocumentPhase::ItsObjectsAreFound),
+        Some(DocumentPhase::AnObjectIsExtracted),
+        Some(DocumentPhase::ItsExtractionEnded),
+    ])??;
+    let number = |bytes: &mut Bytes<'_>| {
+        let small = u32::from(bytes.byte());
+        if small < 128 {
+            small
+        } else {
+            u32::try_from(bytes.word() & u64::from(u32::MAX)).unwrap_or(u32::MAX)
+        }
+    };
+    let objects: Vec<_> = (0..bytes.byte() % 6)
+        .map(|_| (number(bytes), number(bytes), number(bytes)))
+        .collect();
+    let mut document = DocumentInMemory::holding(objects);
+    document.header_at = number(bytes);
+    document.length_from_its_header = number(bytes);
+    document.flags.set(number(bytes));
+    Some((phase, document))
+}
+
+fn an_executable_of_two_sections() -> ExecutableFacts {
+    ExecutableFacts {
+        entry_point: 0x40,
+        section_count: 2,
+        header_bytes: 0x200,
+        header_offset: 0,
+        headers: Some(ExecutableHeaders::default()),
+        sections: vec![
+            ExecutableSectionFacts {
+                virtual_address: 0x1000,
+                start: 0x200,
+                length: 0x100,
+                ..ExecutableSectionFacts::default()
+            };
+            2
+        ],
+    }
+}
+
 fn fuzzed(data: &[u8]) {
     let mut bytes = Bytes(data);
     let globals = ProgramGlobals {
@@ -386,6 +455,7 @@ fn fuzzed(data: &[u8]) {
             functions: vec![first, second],
         }),
     };
+    let document = document_at_a_point(&mut bytes);
     let Ok(section) = build_program_section(&rules(), &[program]) else {
         return;
     };
@@ -404,51 +474,53 @@ fn fuzzed(data: &[u8]) {
     let object = bytes.0;
     let counts = [1u32; 4];
     let offsets = [Some(0u32), None, Some(7), None];
-    let executable = ExecutableFacts {
-        entry_point: 0x40,
-        section_count: 2,
-        header_bytes: 0x200,
-        header_offset: 0,
-        headers: Some(ExecutableHeaders::default()),
-        sections: vec![
-            ExecutableSectionFacts {
-                virtual_address: 0x1000,
-                start: 0x200,
-                length: 0x100,
-                ..ExecutableSectionFacts::default()
-            };
-            2
-        ],
-    };
-    let buffers = ProgramBuffersInMemory::bounded_by(Some(BUFFER_BYTES));
-    let meter = WorkMeter::unlimited();
-    let mut content = ContentCollected::default();
-    if let Ok(run) = run_program_charged(
-        index.rules(),
-        code,
-        &object,
-        TriggerFacts {
-            counts: &counts,
-            first_offsets: &offsets,
-        },
-        ProgramBounds {
-            work: MOST_WORK,
-            state_bytes: STATE_BYTES,
-        },
-        ScanTimeCharge {
-            meter: &meter,
-            units_for_program_work: 1,
-        },
-        ProgramHost {
-            executable: Some(&executable),
-            origin: ObjectOrigin::Unpacked,
-            settings: &[SettingInForce::EveryMatch, SettingInForce::UnsignedPrograms],
-            buffers: &buffers,
-            content: &mut content,
-        },
-    ) {
-        assert!(run.work <= MOST_WORK);
-        assert!(run.most_state_held <= STATE_BYTES);
+    let executable = an_executable_of_two_sections();
+    let between_runs = GlobalsBetweenRuns::default();
+    for _ in 0..RUNS_OF_A_PROGRAM {
+        let buffers = ProgramBuffersInMemory::bounded_by(Some(BUFFER_BYTES));
+        let meter = WorkMeter::unlimited();
+        let mut content = ContentCollected::default();
+        if let Ok(run) = run_program_charged(
+            index.rules(),
+            code,
+            &object,
+            TriggerFacts {
+                counts: &counts,
+                first_offsets: &offsets,
+            },
+            ProgramBounds {
+                work: MOST_WORK,
+                state_bytes: STATE_BYTES,
+            },
+            ScanTimeCharge {
+                meter: &meter,
+                units_for_program_work: 1,
+            },
+            ProgramHost {
+                place: &WhereAProgramRuns {
+                    runs_on: document.as_ref().map_or(
+                        RunsOn::AnExecutable(&executable),
+                        |(phase, document)| {
+                            RunsOn::ADocument(
+                                DocumentHookPoint {
+                                    phase: *phase,
+                                    document,
+                                },
+                                &between_runs,
+                            )
+                        },
+                    ),
+                    origin: ObjectOrigin::Unpacked,
+                    settings: &[SettingInForce::EveryMatch, SettingInForce::UnsignedPrograms],
+                },
+                buffers: &buffers,
+                content: &mut content,
+            },
+        ) {
+            assert!(run.work <= MOST_WORK.saturating_add(MOST_GLOBALS_BYTES));
+            assert!(run.most_state_held <= STATE_BYTES);
+        }
+        assert!(between_runs.held_bytes() <= STATE_BYTES);
     }
 }
 

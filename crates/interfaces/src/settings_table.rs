@@ -418,7 +418,7 @@ const REGULAR_EXPRESSION_STACK_SIZING: &str = "each entry a search holds takes a
 
 const PROGRAM_WORK_SIZING: &str = "processor: the default allows one run some seconds of processor on a current server core, and nine eighths of `limits.all-programs-work` bound all of a scan's runs together: two runs at the default fit in its own; the heaviest programs found in published packages, of 18 to 20 MiB, take 692 to 798 million units; memory and disk: none";
 
-const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most this amount while a run holds it, and by nothing once the run ends; processor: setting up a run's state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, so `limits.program-work` and `limits.all-programs-work` bound it; disk: none";
+const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most this amount while runs hold it: what a program keeps between the points of a PDF is let go with that PDF, and the rest with each run; processor: setting up a run's state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, as are globals kept between points, each time they are copied in or out, so `limits.program-work` and `limits.all-programs-work` bound it; disk: none";
 
 const PROGRAM_BUFFERS_SIZING: &str = "memory: buffer pages are held within `memory.produced-bytes`, beside a working set of 16 pages (64 KiB) while a run uses buffers it cannot hold, and a page table of about 32 bytes for each page allocated, at most 1 MiB at the default; disk: the pages that do not fit are sealed into the scan's spill, so this amount, in whole 128 KiB chunks, is a term of the kept bound and of `spill.space` `auto`; processor: making a buffer is charged as program work, one unit for every 293 bytes zeroed, and every page opened from the spill is charged to `limits.all-programs-work` at its measured cost";
 
@@ -1082,9 +1082,9 @@ pub fn settings_table() -> [Setting; 89] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_PROGRAM_STATE),
             },
-            does: "The most fixed state a run of a signature program holds: its globals, the facts it is given and the frames of the calls it has made. A run that would hold more reports nothing, and `program-state` is named among the limits reached, so a file with nothing detected was not wholly scanned. Runs on one scan never overlap, so this is also the most that all of a scan's runs hold at once.",
+            does: "The most fixed state the runs of signature programs hold at once in one scan: their globals, the facts they are given, the frames of the calls they have made, and the globals a program keeps from point to point of a PDF. A run that would hold more reports nothing, and `program-state` is named among the limits reached, so a file with nothing detected was not wholly scanned.",
             bound: Bound::Ceiling {
-                bounds: "the memory of one signature program's run",
+                bounds: "the memory the state of signature programs holds in one scan",
                 sizing: PROGRAM_STATE_SIZING,
             },
             per_request: PerRequest::NotAllowed,

@@ -34,7 +34,7 @@ name = "MOST_FILTERS"
 observed = "knowledge/format-modules-documents.md"
 
 [[bound]]
-path = "crates/formats/src/pdf/document_parts.rs"
+path = "crates/formats/src/pdf/opening.rs"
 name = "HEADER_SEARCHED_WITHIN"
 observed = "knowledge/format-modules-documents.md"
 
@@ -42,3 +42,8 @@ observed = "knowledge/format-modules-documents.md"
 path = "crates/formats/src/pdf/syntax/dictionary_entries.rs"
 name = "DEEPEST_VALUE"
 format = "a PDF's encryption dictionary holds a dictionary of crypt filters, each a dictionary whose recipients are an array: three values deep"
+
+[[bound]]
+path = "crates/formats/src/pdf/names.rs"
+name = "MOST_NAMES_OF_FEW_FILTERS"
+observed = "knowledge/signature-programs.md"

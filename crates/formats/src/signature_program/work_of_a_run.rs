@@ -7,6 +7,7 @@ const PROGRAM_WORK_BETWEEN_CHARGES: u64 = 8_192;
 #[derive(Debug, Clone, Copy)]
 pub enum ByteWork {
     Fill,
+    BufferPageFilled,
     Copy,
     Compare,
     BufferReached,
@@ -21,6 +22,7 @@ impl ByteWork {
     pub const fn bytes_per_unit(self) -> u64 {
         match self {
             Self::Fill => 293,
+            Self::BufferPageFilled => 18,
             Self::Copy => 235,
             Self::Compare | Self::BufferReached => 159,
             Self::ObjectRead => 123,
@@ -49,6 +51,7 @@ pub struct WorkOfARun<'r> {
     most: u64,
     charge: ScanTimeCharge<'r>,
     units_charged: u64,
+    after_its_end: u64,
 }
 
 impl<'r> WorkOfARun<'r> {
@@ -60,6 +63,7 @@ impl<'r> WorkOfARun<'r> {
             most,
             charge,
             units_charged: 0,
+            after_its_end: 0,
         }
     }
 
@@ -95,6 +99,11 @@ impl<'r> WorkOfARun<'r> {
     pub fn done(&self) -> u64 {
         self.most
             .saturating_sub(self.left.saturating_add(self.beyond_the_segment))
+            .saturating_add(self.after_its_end)
+    }
+
+    pub const fn owes_after_its_end(&mut self, kind: ByteWork, bytes: u64) {
+        self.after_its_end = self.after_its_end.saturating_add(kind.units_for(bytes));
     }
 
     pub fn charge_what_is_left(&mut self) -> Result<(), InputError> {

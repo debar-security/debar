@@ -9,10 +9,11 @@ use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::kept_window::KeptWindow;
 use crate::object::Object;
 use crate::pdf::document::DocumentBytes;
-use crate::pdf::names::DocumentSigns;
+use crate::pdf::document_flags::{DocumentFlag, DocumentFlags};
 use crate::pdf::object_dictionary::read_object;
 use crate::pdf::objects::{Home, ObjectTable, object_id};
 use crate::pdf::searchable::Searchable;
+use crate::pdf::security_handler::an_encryption_is_stated_before;
 use crate::pdf::stream_length::LengthValueWalk;
 mod decoded_again;
 
@@ -162,12 +163,22 @@ impl<'o> ObjectStreams<'o> {
         &mut self,
         text: &T,
         layout: ObjectStreamLayout,
-        found: &mut FoundObjects<'_>,
+        found: &mut FoundObjects<'_, '_>,
     ) {
         let Ok(stream) = u32::try_from(self.streams.len()) else {
             self.refused_for_memory = true;
             return;
         };
+        self.find_objects_of(stream, text, layout, found);
+    }
+
+    fn find_objects_of<T: Searchable + ?Sized>(
+        &mut self,
+        stream: u32,
+        text: &T,
+        layout: ObjectStreamLayout,
+        found: &mut FoundObjects<'_, '_>,
+    ) {
         let left = objects_found_in(text, layout, stream, PlaceInAStream::default(), found);
         if let Some(from) = left {
             let left = StreamLeftAtTheCount {
@@ -225,7 +236,7 @@ impl<'o> ObjectStreams<'o> {
         &self,
         left: StreamLeftAtTheCount,
         document: &Object<'o>,
-        found: &mut FoundObjects<'_>,
+        found: &mut FoundObjects<'_, '_>,
     ) -> Result<(), InputError> {
         let StreamLeftAtTheCount {
             stream,
@@ -233,27 +244,61 @@ impl<'o> ObjectStreams<'o> {
             from,
             holder: _,
         } = left;
-        let (text, decoded) = match numbered(&self.streams, stream) {
-            None => return Ok(()),
-            Some(StreamText::InTheDocument { offset, length }) => {
-                let Some(window) = document.window(*offset, *length) else {
-                    return Ok(());
-                };
-                (window, None)
+        let Some(text) = self.text_read_again(stream, document, &found.work) else {
+            return Ok(());
+        };
+        let _left_only_where_memory_is_refused =
+            objects_found_in(&text.bytes, layout, stream, from, found);
+        text.let_go()
+    }
+
+    pub fn find_the_members_again(
+        &mut self,
+        stream: u32,
+        layout: ObjectStreamLayout,
+        document: &Object<'o>,
+        found: &mut FoundObjects<'_, '_>,
+    ) -> Result<(), InputError> {
+        let Some(text) = self.text_read_again(stream, document, &found.work) else {
+            return Ok(());
+        };
+        self.find_objects_of(stream, &text.bytes, layout, found);
+        text.let_go()
+    }
+
+    pub fn are_walked_again(&mut self) {
+        self.left_at_the_count.clear();
+        self.next_left_at_the_count = 0;
+        self.one_left_at_the_count_had_no_room = false;
+    }
+
+    pub fn latest(&self) -> Option<u32> {
+        u32::try_from(self.streams.len().checked_sub(1)?).ok()
+    }
+
+    fn text_read_again(
+        &self,
+        stream: u32,
+        document: &Object<'o>,
+        work: &WorkMeter,
+    ) -> Option<TextReadAgain<'o>> {
+        let (text, decoded) = match numbered(&self.streams, stream)? {
+            StreamText::InTheDocument { offset, length } => {
+                (document.window(*offset, *length)?, None)
             }
-            Some(StreamText::Kept(kept)) => (Object::kept(kept.unit(), found.work.clone()), None),
-            Some(StreamText::DecodedAgain(decoded)) => {
+            StreamText::Kept(kept) => (Object::kept(kept.unit(), work.clone()), None),
+            StreamText::DecodedAgain(decoded) => {
                 let read_again: Rc<dyn ObjectBytes + 'o> = Rc::<DecodedAgain<'o>>::clone(decoded);
-                (Object::kept(read_again, found.work.clone()), Some(decoded))
+                (
+                    Object::kept(read_again, work.clone()),
+                    Some(Rc::clone(decoded)),
+                )
             }
         };
-        let text = DocumentBytes::new(text);
-        let _left_only_where_memory_is_refused =
-            objects_found_in(&text, layout, stream, from, found);
-        if let Some(decoded) = decoded {
-            decoded.release_reading();
-        }
-        text.take_failure()
+        Some(TextReadAgain {
+            bytes: DocumentBytes::new(text),
+            decoded,
+        })
     }
 
     pub fn add_in_the_document(
@@ -262,7 +307,7 @@ impl<'o> ObjectStreams<'o> {
         offset: u64,
         length: u64,
         layout: ObjectStreamLayout,
-        found: &mut FoundObjects<'_>,
+        found: &mut FoundObjects<'_, '_>,
     ) -> Result<(), InputError> {
         let Some(window) = document.window(offset, length) else {
             return Ok(());
@@ -281,7 +326,7 @@ impl<'o> ObjectStreams<'o> {
         &mut self,
         kept: KeptObjectStream,
         layout: ObjectStreamLayout,
-        found: &mut FoundObjects<'_>,
+        found: &mut FoundObjects<'_, '_>,
     ) -> Result<(), InputError> {
         if !self.room_for_one_more(0) {
             return Ok(());
@@ -297,7 +342,7 @@ impl<'o> ObjectStreams<'o> {
         &mut self,
         decoded: DecodedAgain<'o>,
         layout: ObjectStreamLayout,
-        found: &mut FoundObjects<'_>,
+        found: &mut FoundObjects<'_, '_>,
     ) -> Result<(), InputError> {
         if !self.room_for_one_more(decoded.held_by_its_entry()) {
             return Ok(());
@@ -356,6 +401,20 @@ impl<'o> ObjectStreams<'o> {
     }
 }
 
+struct TextReadAgain<'o> {
+    bytes: DocumentBytes<'o>,
+    decoded: Option<Rc<DecodedAgain<'o>>>,
+}
+
+impl TextReadAgain<'_> {
+    fn let_go(self) -> Result<(), InputError> {
+        if let Some(decoded) = self.decoded {
+            decoded.release_reading();
+        }
+        self.bytes.take_failure()
+    }
+}
+
 fn numbered<'s, 'o>(
     streams: &'s ChargedList<StreamText<'o>>,
     stream: u32,
@@ -363,10 +422,11 @@ fn numbered<'s, 'o>(
     streams.as_slice().get(usize::try_from(stream).ok()?)
 }
 
-pub struct FoundObjects<'f> {
+pub struct FoundObjects<'f, 'o> {
     pub holder: usize,
     pub table: &'f mut ObjectTable,
-    pub signs: &'f mut DocumentSigns,
+    pub flags: &'f mut DocumentFlags,
+    pub document: &'f DocumentBytes<'o>,
     pub work: WorkMeter,
 }
 
@@ -375,7 +435,7 @@ fn objects_found_in<T: Searchable + ?Sized>(
     layout: ObjectStreamLayout,
     stream: u32,
     from: PlaceInAStream,
-    found: &mut FoundObjects<'_>,
+    found: &mut FoundObjects<'_, '_>,
 ) -> Option<PlaceInAStream> {
     let length = Searchable::length(text);
     if layout.first == 0 || length == 0 || layout.count == 0 || layout.first >= length {
@@ -385,7 +445,11 @@ fn objects_found_in<T: Searchable + ?Sized>(
     let mut length_value_walk = LengthValueWalk::new(text);
     for _ in from.counted..layout.count {
         if found.table.is_full() {
-            return found.table.is_at_the_count().then_some(place);
+            if !found.table.is_at_the_count() {
+                return None;
+            }
+            found.flags.set(DocumentFlag::ObjectsPastTheCount);
+            return Some(place);
         }
         let Some(object) = next_in_stream(text, layout, &mut place).filter(|_| !text.refused())
         else {
@@ -399,7 +463,13 @@ fn objects_found_in<T: Searchable + ?Sized>(
         ) else {
             break;
         };
-        let _ = read_object(text, found.table, index, found.signs);
+        if let Some(hint_table) = read_object(text, found.table, index, found.flags)
+            && !found.flags.has(DocumentFlag::Encrypted)
+            && hint_table.lies_within(found.document.length())
+            && an_encryption_is_stated_before(hint_table, found.document)
+        {
+            found.flags.set(DocumentFlag::Encrypted);
+        }
         if text.refused() {
             break;
         }
@@ -480,7 +550,8 @@ mod tests {
     use crate::auxiliary_content::AuxiliaryContentKept;
     use crate::held_bytes::BoundedMemory;
     use crate::object::Object;
-    use crate::pdf::names::DocumentSigns;
+    use crate::pdf::document::DocumentBytes;
+    use crate::pdf::document_flags::DocumentFlags;
     use crate::pdf::objects::{Home, ObjectTable};
     use crate::pdf::searchable::Searchable;
 
@@ -512,7 +583,8 @@ mod tests {
                 &mut FoundObjects {
                     holder: 0,
                     table: &mut table,
-                    signs: &mut DocumentSigns::default(),
+                    flags: &mut DocumentFlags::default(),
+                    document: &a_document_of_nothing(),
                     work: WorkMeter::unlimited(),
                 },
             );
@@ -553,6 +625,10 @@ mod tests {
             .collect()
     }
 
+    fn a_document_of_nothing() -> DocumentBytes<'static> {
+        DocumentBytes::new(Object::held(Vec::new(), WorkMeter::unlimited()))
+    }
+
     fn kept(bytes: Vec<u8>) -> Rc<dyn ObjectBytes> {
         Rc::new(Object::held(bytes, WorkMeter::unlimited()))
     }
@@ -570,7 +646,8 @@ mod tests {
             &mut FoundObjects {
                 holder: 0,
                 table,
-                signs: &mut DocumentSigns::default(),
+                flags: &mut DocumentFlags::default(),
+                document: &a_document_of_nothing(),
                 work: work.clone(),
             },
         );
@@ -595,7 +672,8 @@ mod tests {
                 &mut FoundObjects {
                     holder: 0,
                     table,
-                    signs: &mut DocumentSigns::default(),
+                    flags: &mut DocumentFlags::default(),
+                    document: &a_document_of_nothing(),
                     work: work.clone(),
                 },
             )
@@ -856,7 +934,8 @@ mod tests {
             &mut FoundObjects {
                 holder: 0,
                 table: &mut table,
-                signs: &mut DocumentSigns::default(),
+                flags: &mut DocumentFlags::default(),
+                document: &a_document_of_nothing(),
                 work: WorkMeter::unlimited(),
             },
         );
@@ -877,7 +956,8 @@ mod tests {
                 &mut FoundObjects {
                     holder: 0,
                     table: &mut ObjectTable::default(),
-                    signs: &mut DocumentSigns::default(),
+                    flags: &mut DocumentFlags::default(),
+                    document: &a_document_of_nothing(),
                     work: WorkMeter::unlimited(),
                 },
             );

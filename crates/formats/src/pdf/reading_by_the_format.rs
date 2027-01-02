@@ -165,6 +165,10 @@ impl ReadingByTheFormat<'_> {
         self.remembered.as_ref()?.of(index)
     }
 
+    pub fn takes_what_was_remembered(&mut self) -> Option<RememberedReadings> {
+        self.remembered.take()
+    }
+
     pub fn remember_later(
         &mut self,
         index: usize,

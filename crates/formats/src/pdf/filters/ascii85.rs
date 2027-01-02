@@ -1,5 +1,6 @@
 use debar_platform::input::InputError;
 
+use crate::pdf::document_flags::{DocumentFlag, DocumentFlags};
 use crate::pdf::filters::{Decoder, EndOfTheData, PastTheMark, StageOutcome, step_full};
 
 const FIRST_DIGIT: u8 = b'!';
@@ -151,6 +152,14 @@ impl Decoder for Ascii85 {
 
     fn finished(&self) -> Option<StageOutcome> {
         self.finished
+    }
+
+    fn damage_met(&self) -> DocumentFlags {
+        let mut met = DocumentFlags::default();
+        if self.finished == Some(StageOutcome::Failed) {
+            met.set(DocumentFlag::AsciiDataDamaged);
+        }
+        met
     }
 
     fn ends(&self) -> EndOfTheData {

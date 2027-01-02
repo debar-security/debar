@@ -16,7 +16,7 @@ use crate::evidence::Evidence;
 use crate::noted_by_offset::NotedByOffset;
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::opened_stretches::OpenedInPlace;
-use crate::program_runs::BlocksRead;
+use crate::program_runs::{BlocksRead, GlobalsOfPrograms};
 use crate::readings_of_other_parts::ReadingId;
 use crate::report::{LayerId, Verdict};
 use crate::sightings::{Sight, Sighting};
@@ -270,6 +270,14 @@ pub(crate) struct Layer<'o> {
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
     pub(crate) blocks_programs_read: Option<Rc<BlocksRead>>,
+    pub(crate) globals_of_programs: GlobalsOfPrograms,
+    pub(crate) work_at_its_document_points: WorkAtDocumentPoints,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkAtDocumentPoints {
+    MayBeDone,
+    NoProgramWaitingCanDoAny,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -402,6 +410,8 @@ impl<'o> Layer<'o> {
             place: None,
             program_executable: ProgramExecutable::NotRead,
             blocks_programs_read: None,
+            globals_of_programs: GlobalsOfPrograms::default(),
+            work_at_its_document_points: WorkAtDocumentPoints::MayBeDone,
         }
     }
 
@@ -491,6 +501,10 @@ pub(crate) struct Layers<'o> {
 }
 
 impl<'o> Layers<'o> {
+    pub(crate) fn each(&self) -> impl Iterator<Item = &Layer<'o>> {
+        std::iter::once(&self.top_level).chain(&self.nested)
+    }
+
     pub(crate) fn with_top_level(bytes: &'o dyn ObjectBytes, work: WorkMeter) -> Self {
         work.charge_setup(Arrival::TopLevel.taken_up());
         Self {
@@ -689,6 +703,7 @@ impl<'o> Layers<'o> {
             && !owner.programs_waiting_at_its_hook_points.contains(&program)
         {
             owner.programs_waiting_at_its_hook_points.push(program);
+            owner.work_at_its_document_points = WorkAtDocumentPoints::MayBeDone;
         }
     }
 

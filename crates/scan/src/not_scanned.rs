@@ -6,7 +6,7 @@ use debar_image::{EngineFeature, ObjectKind};
 
 use crate::report::LayerId;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NotScannedCause {
     NotBuilt,
     Encrypted,
@@ -20,14 +20,14 @@ pub enum NotScannedCause {
     SwitchedOffByTheDatabases(EngineFeature),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SwitchedOff {
     PictureHashes,
     SignaturePrograms,
     UnsignedPrograms,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WhatWasNotScanned {
     Content(&'static str),
     SignatureProgram(String),

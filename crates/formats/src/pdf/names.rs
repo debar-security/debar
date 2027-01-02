@@ -1,4 +1,5 @@
-use crate::pdf::objects::{Filter, Mark, PdfObject};
+use crate::pdf::document_flags::{DocumentFlag, DocumentFlags};
+use crate::pdf::objects::{Filter, Mark, Marks, PdfObject};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameState {
@@ -146,6 +147,31 @@ const NAME_ACTIONS: [NameAction; 47] = [
     ),
 ];
 
+const LEAVES_NO_FILTER_UNKNOWN: [Mark; 10] = [
+    Mark::Signed,
+    Mark::AsciiHex,
+    Mark::Ascii85,
+    Mark::Flate,
+    Mark::Lzw,
+    Mark::RunLength,
+    Mark::Fax,
+    Mark::Dct,
+    Mark::Jpx,
+    Mark::Crypt,
+];
+
+const MOST_NAMES_OF_FEW_FILTERS: usize = 2;
+const NAMES_OF_EACH_FILTER: [(Mark, usize); 8] = [
+    (Mark::AsciiHex, 2),
+    (Mark::Ascii85, 2),
+    (Mark::Flate, 2),
+    (Mark::Lzw, 2),
+    (Mark::RunLength, 2),
+    (Mark::Fax, 2),
+    (Mark::Dct, 3),
+    (Mark::Jpx, 1),
+];
+
 const _: () = assert!(names_strictly_ascending_shortest_first(&NAME_ACTIONS));
 
 const fn names_strictly_ascending_shortest_first(mut actions: &[NameAction]) -> bool {
@@ -178,13 +204,6 @@ const fn strictly_before(mut first: &[u8], mut second: &[u8]) -> bool {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DocumentSigns {
-    pub common_name_escaped: bool,
-    pub opens_with_an_action: bool,
-    pub launches_a_program: bool,
-}
-
 fn shortest_first(name: &[u8]) -> (usize, &[u8]) {
     (name.len(), name)
 }
@@ -194,7 +213,7 @@ pub fn name_read(
     escaped: bool,
     state: &mut NameState,
     object: &mut PdfObject,
-    signs: &mut DocumentSigns,
+    flags: &mut DocumentFlags,
 ) {
     let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
     if name == b"URI" && *state == NameState::S {
@@ -209,6 +228,9 @@ pub fn name_read(
     let Ok(found) = NAME_ACTIONS
         .binary_search_by(|action| shortest_first(action.name).cmp(&shortest_first(looked_up)))
     else {
+        if *state == NameState::Filter && !object.marks.any_of(&LEAVES_NO_FILTER_UNKNOWN) {
+            object.marks.set(Mark::UnknownFilter);
+        }
         return;
     };
     let Some(action) = NAME_ACTIONS.get(found) else {
@@ -223,16 +245,40 @@ pub fn name_read(
         object.filter_key_read();
     }
     if action.common && escaped {
-        signs.common_name_escaped = true;
+        flags.set(DocumentFlag::CommonNameEscaped);
     }
     if action.after == After::Any || action.after == After::State(*state) {
         *state = action.leads_to;
         if let Some(mark) = action.marks {
+            if *state == NameState::Filter && object.marks.has(mark) {
+                flags.set(DocumentFlag::FilterRepeated);
+            }
             object.marks.set(mark);
         }
     } else if *state == NameState::S {
         *state = NameState::None;
     }
+}
+
+pub fn every_name_read(marks: &mut Marks, flags: &mut DocumentFlags) {
+    if names_many_filters(*marks) {
+        flags.set(DocumentFlag::FiltersMany);
+    }
+    if marks.any_of(&LEAVES_NO_FILTER_UNKNOWN) {
+        marks.clear(Mark::UnknownFilter);
+    }
+    if marks.has(Mark::UnknownFilter) {
+        flags.set(DocumentFlag::FilterUnknown);
+    }
+}
+
+fn names_many_filters(marks: Marks) -> bool {
+    let names: usize = NAMES_OF_EACH_FILTER
+        .iter()
+        .filter(|(mark, _)| marks.has(*mark))
+        .map(|(_, names)| names)
+        .sum();
+    names > MOST_NAMES_OF_FEW_FILTERS
 }
 
 pub const fn mark_for_reference(state: NameState) -> Option<Mark> {
@@ -246,5 +292,25 @@ pub const fn mark_for_reference(state: NameState) -> Option<Mark> {
         | NameState::Filter
         | NameState::Linearized
         | NameState::LaunchAction => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{After, NAME_ACTIONS, NAMES_OF_EACH_FILTER, NameState};
+
+    #[test]
+    fn as_many_names_of_each_filter_are_counted_as_the_table_of_names_gives_it() {
+        for (mark, names) in NAMES_OF_EACH_FILTER {
+            let of_the_table = NAME_ACTIONS
+                .iter()
+                .filter(|action| {
+                    action.marks == Some(mark)
+                        && action.after == After::State(NameState::Filter)
+                        && action.leads_to == NameState::Filter
+                })
+                .count();
+            assert_eq!(names, of_the_table, "{mark:?}");
+        }
     }
 }

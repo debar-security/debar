@@ -7,9 +7,12 @@ use std::sync::OnceLock;
 use cap::Cap;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
-    ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
-    ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, SignatureGroup, TypingRules,
+    Argument, ArgumentRange, Arithmetic, ByteSet, Category, DocumentCall, DocumentPhaseAnswers,
+    HookRules, HostAnswers, HostCall, Image, ImageBuilder, Indicator, KindDescription, MagicTable,
+    MaskedByte, NameClasses, ObjectKind, Operand, OwnBytes, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
+    ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, RecognitionRank, SectionRecord,
+    SignatureGroup, SignatureProgram, TypingRules, Width, X86InstructionRecord,
 };
 use debar_scan::{
     DEFAULT_MOST_PRODUCED_BYTES_HELD, DeepestLevel, Facts, FinishedObject, FormatModules, Limits,
@@ -34,6 +37,129 @@ const SECURITY_HANDLERS: [&str; 3] = [
     "<< /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV2 /Length 16 >> >> /Filter /Standard /Length 128 /O <566fa873ee33c797cd3b904fdadf814afa34df9a38f6ed41b984e2c6da2aa6f5> /P -4 /R 4 /StmF /StdCF /StrF /StdCF /U <0c91f823bfd52a9cb6037c5cfdff5b450021446990b9e4114071a4d9104984c1> /V 4 >>",
     "<< /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV3 /Length 32 >> >> /Filter /Standard /Length 256 /O <4ff0ea2ff35b4f1171c9d1488bb44a19f0feab63ee0c2d0bce8620d01f2bd2be99333a56743de94cf6311364f5bca0cb> /OE <4ee68ad66d0112c4b22167685697a8fd4ed5689ba95c272af89716074e399c52> /P -4 /R 6 /StmF /StdCF /StrF /StdCF /U <aef169f7fffb89d8b6c8f16a95b7157dea1520d697dc8ab0a27efd7213976ee6535595213f4b35223e93ff230f49a7a7> /UE <3b4b1a8f6ad70c4f79ee7884842646e19d3b1631114678446d0bfa181e973aa9> /V 5 >>",
 ];
+
+const GLOBALS: i32 = 7;
+const BYTES_A_PROGRAM_READS: u32 = 24;
+const WORDS_PAST_THE_HEADER: [u32; 3] = [12, 16, 20];
+const RESULT_THAT_STOPS: u32 = 0x40;
+const CONSTANTS_AT: u32 = 48;
+
+fn program_rules() -> ProgramRules {
+    let name_classes = NameClasses {
+        by_prefix: Vec::new(),
+        otherwise: Indicator::Strong,
+    };
+    ProgramRules {
+        hooks: HookRules {
+            result_that_stops: Some(RESULT_THAT_STOPS),
+            host_answers: HostAnswers {
+                document_phases: DocumentPhaseAnswers {
+                    before_its_objects_are_found: 4,
+                    its_objects_are_found: 1,
+                    an_object_is_extracted: 2,
+                    its_extraction_ended: 3,
+                },
+                ..HostAnswers::default()
+            },
+            name_classes: name_classes.clone(),
+            ..HookRules::default()
+        },
+        pointers: PointerNumbering {
+            globals: GLOBALS,
+            first_buffer: 8,
+            first_frame: -1,
+            frame_step: -1,
+            renumbered_on_return: true,
+        },
+        facts: Vec::new(),
+        section_record: SectionRecord::default(),
+        instruction_record: X86InstructionRecord::default(),
+        largest_buffer: 1 << 30,
+        most_active_frames: 16,
+        largest_frame: 65_535,
+        name_classes,
+    }
+}
+
+const fn constant(index: u32) -> Operand {
+    Operand::Frame(CONSTANTS_AT.wrapping_add(index.wrapping_mul(8)))
+}
+
+fn setting_the_flags_its_object_spells() -> SignatureProgram {
+    let at = |offset: u32| u64::from(GLOBALS.cast_unsigned()) << 32 | u64::from(offset);
+    let [of_the_document, of_the_choice, of_the_object] = WORDS_PAST_THE_HEADER;
+    let word = Width::Word;
+    let host = |call, first, count| ProgramInstruction::Host {
+        call,
+        width: word,
+        destination: 40,
+        arguments: ArgumentRange { first, count },
+    };
+    let load = |destination, address| ProgramInstruction::Load {
+        width: word,
+        destination,
+        address,
+    };
+    let keep = |destination, value, bits| ProgramInstruction::Arithmetic {
+        operation: Arithmetic::And,
+        width: word,
+        destination,
+        left: Operand::Frame(value),
+        right: bits,
+    };
+    let given = |value, width| Argument {
+        value,
+        width,
+        to: 0,
+    };
+    SignatureProgram {
+        identifier: "flags.cbc".to_owned(),
+        kind: ProgramKind::Pdf,
+        from_signed_container: true,
+        triggered: false,
+        proven_inert: false,
+        body: Some(ProgramBody {
+            globals: ProgramGlobals {
+                length: BYTES_A_PROGRAM_READS,
+                spans: Vec::new(),
+            },
+            functions: vec![ProgramFunction {
+                frame_bytes: CONSTANTS_AT.saturating_add(56),
+                constants_at: CONSTANTS_AT,
+                constants: vec![
+                    at(0),
+                    u64::from(BYTES_A_PROGRAM_READS),
+                    at(of_the_document),
+                    at(of_the_choice),
+                    at(of_the_object),
+                    7,
+                    0x7f,
+                ],
+                instructions: vec![
+                    host(HostCall::ReadObject, 0, 2),
+                    load(0, constant(2)),
+                    load(8, constant(3)),
+                    load(16, constant(4)),
+                    host(HostCall::OnTheDocument(DocumentCall::SetFlags), 2, 1),
+                    keep(24, 8, constant(5)),
+                    host(HostCall::OnTheDocument(DocumentCall::SetObjectFlags), 3, 2),
+                    keep(32, 8, constant(6)),
+                    ProgramInstruction::Return {
+                        width: word,
+                        value: Operand::Frame(32),
+                    },
+                ],
+                arguments: vec![
+                    given(constant(0), Width::Double),
+                    given(constant(1), word),
+                    given(Operand::Frame(0), word),
+                    given(Operand::Frame(24), word),
+                    given(Operand::Frame(16), word),
+                ],
+            }],
+        }),
+    }
+}
 
 fn exact(text: &[u8]) -> Pattern {
     Pattern {
@@ -66,9 +192,14 @@ fn describe(builder: &mut ImageBuilder, kind: ObjectKind, groups: Vec<SignatureG
 }
 
 #[expect(clippy::unwrap_used)]
-fn compiled_image() -> &'static [u8] {
-    static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
-    IMAGE.get_or_init(|| {
+fn compiled_image(programs: Programs) -> &'static [u8] {
+    static WITHOUT_PROGRAMS: OnceLock<Vec<u8>> = OnceLock::new();
+    static CHANGING_FLAGS: OnceLock<Vec<u8>> = OnceLock::new();
+    let image = match programs {
+        Programs::None => &WITHOUT_PROGRAMS,
+        Programs::ChangeFlags => &CHANGING_FLAGS,
+    };
+    image.get_or_init(|| {
         let mut builder = ImageBuilder::new();
         builder.set_typing(TypingRules {
             prefix_length: 1024,
@@ -103,8 +234,20 @@ fn compiled_image() -> &'static [u8] {
                 })
                 .unwrap();
         }
+        if programs == Programs::ChangeFlags {
+            builder.set_program_rules(program_rules());
+            builder
+                .add_signature_program(setting_the_flags_its_object_spells())
+                .unwrap();
+        }
         builder.finish().unwrap()
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Programs {
+    None,
+    ChangeFlags,
 }
 
 struct Bounds {
@@ -128,8 +271,8 @@ fn deepest_level(level: u32) -> DeepestLevel {
 }
 
 #[expect(clippy::unwrap_used)]
-fn opened_image() -> Image<'static> {
-    Image::open(compiled_image()).unwrap()
+fn opened_image(programs: Programs) -> Image<'static> {
+    Image::open(compiled_image(programs)).unwrap()
 }
 
 #[expect(clippy::unwrap_used)]
@@ -172,23 +315,28 @@ fn fuzzed(input: &[u8]) {
                 .as_bytes(),
         );
     }
-    let image = opened_image();
+    for programs in [Programs::None, Programs::ChangeFlags] {
+        scanned_within_bounds(&opened_image(programs), &document, &settings);
+    }
+}
+
+fn scanned_within_bounds(image: &Image<'_>, document: &[u8], settings: &ScanSettings<'_>) {
     let mut bounds = Bounds {
-        deepest_level: limits.deepest_level.level(),
+        deepest_level: settings.limits.deepest_level.level(),
     };
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(
-        &image,
-        &document.as_slice(),
-        &settings,
+        image,
+        &document,
+        settings,
         FormatModules::built_in(),
         &mut bounds,
     );
     drop(report);
-    seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {
+    seen_alike_however_many_produced_bytes_are_held(settings, |settings, observer| {
         scan_with_modules(
-            &image,
-            &document.as_slice(),
+            image,
+            &document,
             settings,
             FormatModules::built_in(),
             observer,

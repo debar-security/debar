@@ -1,20 +1,28 @@
 #![forbid(unsafe_code)]
 
+#[path = "../tests/modules/document_in_memory.rs"]
+mod document_in_memory;
 #[path = "../tests/modules/x86_instruction_form.rs"]
 mod x86_instruction_form;
 
 use std::process::ExitCode;
 
-use debar_formats::{ProgramBounds, SUBSIGNATURE_FACTS, TriggerFacts, run_program};
+use debar_formats::{
+    ContentCollected, DocumentHookPoint, DocumentPhase, GlobalsBetweenRuns, ProgramBounds,
+    ProgramBuffersInMemory, ProgramHost, RunsOn, SUBSIGNATURE_FACTS, ScanTimeCharge, TriggerFacts,
+    WhereAProgramRuns, run_program_charged,
+};
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs, Fact,
-    FactField, FactRegion, GlobalSpan, HookRules, HostCall, Indicator, NameClasses, Operand,
+    Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs, DocumentCall,
+    Fact, FactField, FactRegion, GlobalSpan, HookRules, HostCall, Indicator, NameClasses, Operand,
     PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
     ProgramInstruction as Instruction, ProgramKind, ProgramRules, SectionRecord, SignatureProgram,
     SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
+use debar_matching::WorkMeter;
 use debar_platform::command_line::arguments;
 use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
+use document_in_memory::DocumentInMemory;
 use x86_instruction_form::form;
 
 const GLOBALS: i32 = 7;
@@ -23,6 +31,7 @@ const CONTENT_KINDS_FROM: u32 = 500;
 const CONTENT_KINDS_UP_TO: u32 = 588;
 const STATE_BYTES: u64 = 1 << 20;
 const OBJECT_BYTES: usize = 1_109;
+const LARGE_OBJECT_BYTES: usize = 1 << 16;
 const LONGEST_ADDRESS_INSTRUCTION: [u8; 12] = [
     0x64, 0x66, 0x81, 0x84, 0x8b, 0x10, 0x20, 0x30, 0x40, 0x01, 0x02, 0x90,
 ];
@@ -31,6 +40,10 @@ const SEARCHED_UP_TO: u64 = 1_152;
 const LARGEST_FRAME: u32 = 65_535;
 const MOST_ACTIVE_FRAMES: u32 = 10_001;
 const SET_UP_STATE_BYTES: u32 = 1_048_000;
+const BUFFER_BYTES: u64 = 1 << 16;
+const LARGE_DOCUMENT_OBJECT_BYTES: u64 = 1 << 15;
+const DOCUMENT_OBJECT_SOUGHT: u32 = 7;
+const EXECUTABLE_FACTS_BYTES: u32 = 648;
 
 fn main() -> ExitCode {
     let given: Vec<String> = arguments()
@@ -39,7 +52,7 @@ fn main() -> ExitCode {
         .collect();
     let [kind, work] = given.as_slice() else {
         say_if_anyone_listens(
-            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, object-bytes, search,\n  instruction-decoding, input-switching, content-kinds, written-bytes, or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
+            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, object-bytes, search,\n  instruction-decoding, input-switching, content-kinds, written-bytes,\n  document-object-search, document-object-size, document-object-bytes,\n  document-object-pages,\n  document-hook-points, which repeats runs that do nothing at a point of a document, or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
         );
         return ExitCode::from(2);
     };
@@ -58,8 +71,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
-    let program = match kind {
+fn program_repeating(kind: &str) -> Result<SignatureProgram, Box<dyn std::error::Error>> {
+    Ok(match kind {
         "instructions" => instruction_loop(),
         "calls" => call_loop(),
         "object-bytes" => object_byte_loop(),
@@ -68,11 +81,31 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
         "input-switching" => input_switching_loop(),
         "content-kinds" => content_kind_loop(),
         "written-bytes" => written_byte_loop(),
+        "document-object-search" => document_call_loop(
+            HostCall::OnTheDocument(DocumentCall::FindObject),
+            vec![u64::from(DOCUMENT_OBJECT_SOUGHT)],
+        ),
+        "document-object-size" => {
+            document_call_loop(HostCall::OnTheDocument(DocumentCall::ObjectSize), vec![0])
+        }
+        "document-object-bytes" => document_call_loop(
+            HostCall::OnTheDocument(DocumentCall::ObjectBytes),
+            vec![0, 1],
+        ),
+        "document-object-pages" => document_call_loop(
+            HostCall::OnTheDocument(DocumentCall::ObjectBytes),
+            vec![0, LARGE_DOCUMENT_OBJECT_BYTES],
+        ),
+        "document-hook-points" => doing_nothing(),
         "state-zeroing" => setting_up_state(false),
         "state-copying" => setting_up_state(true),
         other => return Err(format!("no kind of program work named {other}").into()),
-    };
-    let section = build_program_section(&rules(), &[program])
+    })
+}
+
+fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
+    let program = program_repeating(kind)?;
+    let section = build_program_section(&rules_for(kind), &[program])
         .map_err(|refused| format!("the program was not built: {refused:?}"))?;
     let programs =
         SignaturePrograms::read(&section).map_err(|_| "the program section does not read back")?;
@@ -83,7 +116,15 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
         .program(SignatureProgramId(0))
         .and_then(|program| program.code.as_ref())
         .ok_or("the program has no code")?;
-    let mut object = vec![b'A'; OBJECT_BYTES];
+    let large = kind == "document-object-pages";
+    let mut object = vec![
+        b'A';
+        if large {
+            LARGE_OBJECT_BYTES
+        } else {
+            OBJECT_BYTES
+        }
+    ];
     if kind == "instruction-decoding" {
         object.splice(
             ..LONGEST_ADDRESS_INSTRUCTION.len(),
@@ -95,9 +136,32 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
     }
     let counts = [1u32; SUBSIGNATURE_FACTS];
     let offsets = [Some(0u32); SUBSIGNATURE_FACTS];
+    let document = if large {
+        document_of_one_large_object()
+    } else {
+        document()
+    };
+    let globals = GlobalsBetweenRuns::default();
+    let place = WhereAProgramRuns {
+        runs_on: if kind.starts_with("document") {
+            RunsOn::ADocument(
+                DocumentHookPoint {
+                    phase: DocumentPhase::ItsObjectsAreFound,
+                    document: &document,
+                },
+                &globals,
+            )
+        } else {
+            RunsOn::AnyObject
+        },
+        ..WhereAProgramRuns::ANYWHERE
+    };
+    let buffers = ProgramBuffersInMemory::bounded_by(Some(BUFFER_BYTES));
+    let meter = WorkMeter::unlimited();
     let mut done = 0u64;
     while done < work {
-        let run = run_program(
+        let mut content = ContentCollected::default();
+        let run = run_program_charged(
             index.rules(),
             code,
             &object.as_slice(),
@@ -108,6 +172,15 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
             ProgramBounds {
                 work: work.saturating_sub(done),
                 state_bytes: STATE_BYTES,
+            },
+            ScanTimeCharge {
+                meter: &meter,
+                units_for_program_work: 1,
+            },
+            ProgramHost {
+                place: &place,
+                buffers: &buffers,
+                content: &mut content,
             },
         )?;
         if run.work == 0 {
@@ -157,6 +230,106 @@ fn rules() -> ProgramRules {
             otherwise: Indicator::Strong,
         },
     }
+}
+
+fn rules_for(kind: &str) -> ProgramRules {
+    let mut rules = rules();
+    if kind == "document-hook-points" {
+        rules.facts.extend(facts_beside_the_length());
+    }
+    rules
+}
+
+fn facts_beside_the_length() -> [FactRegion; 3] {
+    let words = |fact, offset, count| FactField {
+        fact,
+        offset,
+        width: Width::Word,
+        count,
+        absent: 0,
+    };
+    let slots = u32::try_from(SUBSIGNATURE_FACTS).unwrap_or(0);
+    let of_every_subsignature = |number, fact| FactRegion {
+        number,
+        bytes: slots.saturating_mul(4),
+        fields: vec![words(fact, 0, slots)],
+    };
+    [
+        of_every_subsignature(1, Fact::SubsignatureCount),
+        of_every_subsignature(6, Fact::SubsignatureFirstOffset),
+        FactRegion {
+            number: 4,
+            bytes: EXECUTABLE_FACTS_BYTES,
+            fields: [
+                (Fact::ExecutableFileHeader, 12, 6),
+                (Fact::ExecutableOptionalHeader, 36, 24),
+                (Fact::ExecutableDataDirectories, 132, 32),
+                (Fact::ExecutableOptionalHeader, 264, 24),
+                (Fact::ExecutableDataDirectories, 376, 32),
+                (Fact::ExecutableDataDirectories, 504, 32),
+                (Fact::ExecutableNewHeaderAt, 632, 1),
+                (Fact::ExecutableOverlayStart, 636, 1),
+                (Fact::ExecutableOverlayLength, 640, 1),
+            ]
+            .map(|(fact, offset, count)| words(fact, offset, count))
+            .to_vec(),
+        },
+    ]
+}
+
+fn document() -> DocumentInMemory {
+    let mut document = DocumentInMemory::holding([(DOCUMENT_OBJECT_SOUGHT, 16, 0), (8, 512, 0)]);
+    document.length_from_its_header = 1_024;
+    document
+}
+
+fn document_of_one_large_object() -> DocumentInMemory {
+    let mut document = DocumentInMemory::holding([(DOCUMENT_OBJECT_SOUGHT, 16, 0)]);
+    document.length_from_its_header = 1 << 16;
+    document
+}
+
+fn doing_nothing() -> SignatureProgram {
+    program(
+        no_globals(),
+        vec![ProgramFunction {
+            frame_bytes: 0,
+            constants_at: 0,
+            constants: Vec::new(),
+            instructions: vec![Instruction::ReturnNothing],
+            arguments: Vec::new(),
+        }],
+    )
+}
+
+fn document_call_loop(call: HostCall, constants: Vec<u64>) -> SignatureProgram {
+    let arguments: Vec<Argument> = (0u32..)
+        .step_by(8)
+        .skip(2)
+        .zip(&constants)
+        .map(|(at, _)| word_argument(Operand::Frame(at), 0))
+        .collect();
+    program(
+        no_globals(),
+        vec![ProgramFunction {
+            frame_bytes: 32,
+            constants_at: 16,
+            constants,
+            instructions: vec![
+                Instruction::Host {
+                    call,
+                    width: Width::Double,
+                    destination: 0,
+                    arguments: ArgumentRange {
+                        first: 0,
+                        count: u32::try_from(arguments.len()).unwrap_or(0),
+                    },
+                },
+                Instruction::Jump { to: 0 },
+            ],
+            arguments,
+        }],
+    )
 }
 
 fn program(globals: ProgramGlobals, functions: Vec<ProgramFunction>) -> SignatureProgram {

@@ -38,6 +38,7 @@ mod decoding;
 mod decoding_tally;
 mod deflate_decoder;
 mod disk_layouts;
+mod document_at_a_hook_point;
 mod egg;
 mod encoded_scripts;
 mod encoded_text;
@@ -178,6 +179,10 @@ pub use decoder_history::{
 pub use decoding::{Decoding, Filled};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
 pub use disk_layouts::{DiskLayouts, WhereAVolumeIsSought, disk_layouts_of};
+pub use document_at_a_hook_point::{
+    DocumentAtAHookPoint, DocumentHookPoint, DocumentObject, DocumentPhase, DocumentPointReached,
+    NoSuchObject, ObjectExtracted,
+};
 pub use encoded_text::{EncodedDataInAText, EncodedText};
 pub use executable_layout::{
     DEFAULT_MOST_EXECUTABLE_IMPORTS, ExecutableIcons, ExecutableImports, ImportsDigested,
@@ -278,9 +283,10 @@ pub use riff::{RIFF_FILES, RiffFiles};
 pub use rtf::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, RTF_DOCUMENTS, RtfDocuments};
 pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use signature_program::{
-    ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ObjectOrigin, ProgramBounds,
-    ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunFailure, SUBSIGNATURE_FACTS,
-    ScanTimeCharge, TriggerFacts, run_program, run_program_charged,
+    ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, GlobalsBetweenRuns, ObjectOrigin,
+    ProgramBounds, ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunFailure, RunsOn,
+    SUBSIGNATURE_FACTS, ScanTimeCharge, TriggerFacts, WhereAProgramRuns, run_program,
+    run_program_charged,
 };
 pub use solid_blocks::SolidBlocksKept;
 pub use symbian::{SYMBIAN_PACKAGES, SymbianPackages};

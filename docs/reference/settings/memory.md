@@ -306,7 +306,7 @@ The most bytes of extra content one scan holds in memory while it waits to be sc
 
 ## `memory.program-state`
 
-The most fixed state a run of a signature program holds: its globals, the facts it is given and the frames of the calls it has made. A run that would hold more reports nothing, and `program-state` is named among the limits reached, so a file with nothing detected was not wholly scanned. Runs on one scan never overlap, so this is also the most that all of a scan's runs hold at once.
+The most fixed state the runs of signature programs hold at once in one scan: their globals, the facts they are given, the frames of the calls they have made, and the globals a program keeps from point to point of a PDF. A run that would hold more reports nothing, and `program-state` is named among the limits reached, so a file with nothing detected was not wholly scanned.
 
 | | |
 | --- | --- |
@@ -323,11 +323,11 @@ The most fixed state a run of a signature program holds: its globals, the facts 
 
 **When to change it.** Raise it when results name `program-state` and you need the signature programs that reached it to run. It cannot be set per request.
 
-**How to size it.** One scan's peak memory grows by up to this amount while a run holds it, and by nothing once the run ends; runs never overlap within a scan. Setting up a run's state counts as program work, so `limits.program-work` and `limits.all-programs-work` also bound it.
+**How to size it.** One scan's peak memory grows by up to this amount while runs hold it; what a program keeps between the points of a PDF is let go with that PDF, and the rest with each run. Setting up a run's state counts as program work, so `limits.program-work` and `limits.all-programs-work` also bound it.
 
-**What it bounds.** the memory of one signature program's run
+**What it bounds.** the memory the state of signature programs holds in one scan
 
-**What it costs.** memory: a scan's peak heap grows by at most this amount while a run holds it, and by nothing once the run ends; processor: setting up a run's state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, so `limits.program-work` and `limits.all-programs-work` bound it; disk: none
+**What it costs.** memory: a scan's peak heap grows by at most this amount while runs hold it: what a program keeps between the points of a PDF is let go with that PDF, and the rest with each run; processor: setting up a run's state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, as are globals kept between points, each time they are copied in or out, so `limits.program-work` and `limits.all-programs-work` bound it; disk: none
 
 <a id="memory-picture-or-script"></a>
 

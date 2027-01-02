@@ -10,9 +10,9 @@
 mod x86_instruction_form;
 
 use debar_formats::{
-    ContentCollected, ExecutableFacts, ExecutableSectionFacts, ObjectOrigin, ProgramBounds,
-    ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramRun, RunEnd, ScanTimeCharge,
-    TriggerFacts, run_program_charged,
+    ContentCollected, ExecutableFacts, ExecutableSectionFacts, ProgramBounds,
+    ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramRun, RunEnd, RunsOn, ScanTimeCharge,
+    TriggerFacts, WhereAProgramRuns, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, ContentKinds, ContentScannedAs, Fact, FactField, FactRegion,
@@ -327,13 +327,14 @@ fn run_over(object: &[u8], steps: &[Step], content: &mut ContentCollected) -> Pr
             units_for_program_work: 1,
         },
         ProgramHost {
-            executable: Some(&ExecutableFacts {
-                header_bytes: HEADER_BYTES,
-                sections: vec![ExecutableSectionFacts::default()],
-                ..ExecutableFacts::default()
-            }),
-            origin: ObjectOrigin::AsGiven,
-            settings: &[],
+            place: &WhereAProgramRuns {
+                runs_on: RunsOn::AnExecutable(&ExecutableFacts {
+                    header_bytes: HEADER_BYTES,
+                    sections: vec![ExecutableSectionFacts::default()],
+                    ..ExecutableFacts::default()
+                }),
+                ..WhereAProgramRuns::ANYWHERE
+            },
             buffers: &ProgramBuffersInMemory::bounded_by(None),
             content,
         },

@@ -30,7 +30,7 @@ use sha2::{Digest as _, Sha256};
 use signature_program_text::{
     A_CALL_NO_DEBAR_KNOWS, A_CALL_NOT_BUILT_YET, PLACES_NOT_BUILT_YET, TRIGGERED,
     for_a_later_functionality_level, that_stops_what_runs_it,
-    triggerless_pdf_hook_copying_into_one_more_value_in_each_of, using_a_call_no_debar_knows,
+    triggerless_hook_copying_into_one_more_value_in_each_of, using_a_call_no_debar_knows,
     using_a_call_not_built_yet,
 };
 
@@ -377,7 +377,7 @@ fn native_scan(image: &std::path::Path, file: &std::path::Path) -> std::process:
 fn databases_that_hold_no_signature_fail_the_compile() {
     const REQUIREMENT: &str = "Databases That Hold No Signature Fail The Compile";
     let directory = scratch_directory("databases-holding-no-signature").unwrap();
-    let inert_program = triggerless_pdf_hook_copying_into_one_more_value_in_each_of(1);
+    let inert_program = triggerless_hook_copying_into_one_more_value_in_each_of(1);
     for (case, files, found) in [
         ("empty", &[][..], "it holds no file"),
         (
@@ -924,7 +924,7 @@ fn a_program_debar_runs_or_that_does_nothing_does_not_fail_the_compile() {
         "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
     let directory = scratch_directory("own-programs-kept").unwrap();
     let runnable = that_stops_what_runs_it(TRIGGERED, PROGRAM_TRIGGER, None);
-    let inert = triggerless_pdf_hook_copying_into_one_more_value_in_each_of(1);
+    let inert = triggerless_hook_copying_into_one_more_value_in_each_of(1);
     let past_the_level = for_a_later_functionality_level(PROGRAM_TRIGGER);
     for (case, program) in [
         ("runnable", runnable),
@@ -2594,8 +2594,8 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
     for program in programs {
         assert_eq!(
             program["code_in_image"].as_bool(),
-            Some(program["state"] == "runnable"),
-            "{REQUIREMENT}: the image carries the code of exactly the runnable programs, {}",
+            Some(true),
+            "{REQUIREMENT}: the image carries the code of every runnable program and of the two inert ones, {}",
             program["identifier"]
         );
     }
@@ -2631,7 +2631,7 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
     assert_eq!(program["code_in_image"], false, "{REQUIREMENT}");
     assert_eq!(
         program["awaits"],
-        serde_json::json!([{ "kind": "place", "name": "pdf" }]),
+        serde_json::json!([{ "kind": "place", "name": "every-file" }]),
         "{REQUIREMENT}"
     );
 }
@@ -2659,7 +2659,7 @@ impl CompiledWithAHookProgram {
         )?;
         write_file(
             &databases.join(Self::PROGRAM),
-            triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks).as_bytes(),
+            triggerless_hook_copying_into_one_more_value_in_each_of(blocks).as_bytes(),
         )?;
         let image = directory.join(format!("{case}.image"));
         let account = directory.join(format!("{case}.account.json"));

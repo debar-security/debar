@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use debar_formats::{Limit, Object, TriggerFacts};
+use debar_formats::{GlobalsBetweenRuns, Limit, Object, TriggerFacts};
 use debar_image::SignatureProgramId;
 use debar_matching::{ScanStop, SubsignatureFacts, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -182,6 +182,52 @@ impl TriggerFactsHeld {
 
 fn low_word(offset: u64) -> u32 {
     u32::try_from(offset & u64::from(u32::MAX)).unwrap_or(u32::MAX)
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct GlobalsOfPrograms {
+    by_program: Vec<(SignatureProgramId, GlobalsBetweenRuns)>,
+    held_bytes: u64,
+}
+
+impl GlobalsOfPrograms {
+    pub(crate) const fn held_bytes(&self) -> u64 {
+        self.held_bytes
+    }
+
+    pub(crate) fn taken_for(&mut self, program: SignatureProgramId) -> GlobalsBetweenRuns {
+        let globals = match self.place_of(program) {
+            Ok(place) => self
+                .by_program
+                .get_mut(place)
+                .map_or_else(GlobalsBetweenRuns::default, |(_, globals)| {
+                    std::mem::take(globals)
+                }),
+            Err(_) => GlobalsBetweenRuns::default(),
+        };
+        self.held_bytes = self.held_bytes.saturating_sub(globals.held_bytes());
+        globals
+    }
+
+    pub(crate) fn last_for(&mut self, program: SignatureProgramId, globals: GlobalsBetweenRuns) {
+        if globals.is_empty() {
+            return;
+        }
+        self.held_bytes = self.held_bytes.saturating_add(globals.held_bytes());
+        match self.place_of(program) {
+            Ok(place) => {
+                if let Some((_, held)) = self.by_program.get_mut(place) {
+                    *held = globals;
+                }
+            }
+            Err(place) => self.by_program.insert(place, (program, globals)),
+        }
+    }
+
+    fn place_of(&self, program: SignatureProgramId) -> Result<usize, usize> {
+        self.by_program
+            .binary_search_by_key(&program, |(known, _)| *known)
+    }
 }
 
 #[derive(Debug, Default)]

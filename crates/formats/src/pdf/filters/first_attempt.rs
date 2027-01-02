@@ -1,5 +1,6 @@
 use debar_platform::input::InputError;
 
+use crate::pdf::document_flags::{DocumentFlag, DocumentFlags};
 use crate::pdf::filters::{Capacity, Decoder, EndOfTheData, PastTheMark, StageOutcome, step_full};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +113,7 @@ pub struct FirstAttempt<I> {
     capacity: Capacity,
     finished: Option<StageOutcome>,
     cut_short_by_damage: bool,
+    damage_met: DocumentFlags,
     ends: EndOfTheData,
     given: Given,
     first_line_blank: bool,
@@ -141,6 +143,7 @@ impl<I: Inflater> FirstAttempt<I> {
             capacity: Capacity::new(limit),
             finished: None,
             cut_short_by_damage: false,
+            damage_met: DocumentFlags::default(),
             ends: EndOfTheData::WhereTheInputEnds,
             given: Given::WhiteSpaceSoFar,
             first_line_blank: true,
@@ -179,6 +182,7 @@ impl<I: Inflater> FirstAttempt<I> {
     fn start(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> Option<usize> {
         let Some(first) = input.first().copied() else {
             if last {
+                self.damage_met.set(DocumentFlag::CompressedDataStartsLate);
                 self.finished = Some(StageOutcome::Failed);
             }
             return Some(0);
@@ -191,6 +195,7 @@ impl<I: Inflater> FirstAttempt<I> {
             if !last {
                 return Some(0);
             }
+            self.damage_met.set(DocumentFlag::StreamStartsWithAReturn);
             self.finished = Some(match self.lone_return {
                 LoneReturn::KeptAsDecoded => {
                     output.push(b'\r');
@@ -200,6 +205,7 @@ impl<I: Inflater> FirstAttempt<I> {
             });
             return Some(1);
         }
+        self.damage_met.set(DocumentFlag::StreamStartsWithAReturn);
         self.phase = Phase::Decoding(Attempt::First);
         None
     }
@@ -260,12 +266,16 @@ impl<I: Inflater> FirstAttempt<I> {
         let is_empty_data = ending == Ending::Whole
             && self.end_without_output == EndWithoutOutput::TakenAsEmptyData;
         if self.produced == 0 && attempt == Attempt::First && !is_empty_data {
+            self.damage_met.set(DocumentFlag::CompressedDataStartsLate);
             self.earlier_attempt = match ending {
                 Ending::Whole | Ending::Broken => FirstAttemptWithoutOutput::NotDamaged,
                 Ending::Damaged => FirstAttemptWithoutOutput::Damaged,
             };
             self.retry();
             return;
+        }
+        if self.produced > 0 && ending != Ending::Whole {
+            self.damage_met.set(DocumentFlag::CompressedDataDamaged);
         }
         let outcome = match ending {
             Ending::Broken | Ending::Damaged if self.produced == 0 => StageOutcome::Failed,
@@ -363,6 +373,10 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
         self.ends
     }
 
+    fn damage_met(&self) -> DocumentFlags {
+        self.damage_met
+    }
+
     fn decoded_from(&self) -> u64 {
         self.second_attempt_from
             .unwrap_or_else(|| u64::from(self.first_return_passed_over))
@@ -385,6 +399,7 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
 
     fn begin_again_at(&mut self, offset: u64) {
         self.inflater.restart();
+        self.damage_met.set(DocumentFlag::CompressedDataStartsLate);
         self.consumed = offset;
         self.second_attempt_from = Some(offset);
         self.second_line = SecondLine::StartsAt(offset);

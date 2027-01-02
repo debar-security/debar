@@ -5,13 +5,14 @@ use std::collections::BTreeSet;
 
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs,
-    DetectsOnlyWith, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan, HandBackAnswers,
-    HookRules, HostAnswers, HostCall, Image, ImageBuilder, ImageError, Indicator,
-    LARGEST_SECTION_RECORD, MOST_OPERAND_OFFSET, NameClasses, NumbersRecognised, ObjectKind,
-    Operand, OriginAnswers, PointerNumbering, PrefixClass, ProgramBody, ProgramFunction,
-    ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, ProgramsNotBuilt, SectionRecord,
-    SettingBits, SettingInForce, SettingsAnswer, Shift, SignatureProgram, SignatureProgramId,
-    SignaturePrograms, Width, X86_OPERATIONS, X86InstructionRecord, build_program_section,
+    DetectsOnlyWith, DivisionOverflow, DocumentCall, DocumentPhaseAnswers, Fact, FactField,
+    FactRegion, GlobalSpan, HandBackAnswers, HookRules, HostAnswers, HostCall, Image, ImageBuilder,
+    ImageError, Indicator, LARGEST_SECTION_RECORD, MOST_OPERAND_OFFSET, NameClasses,
+    NumbersRecognised, ObjectKind, Operand, OriginAnswers, PointerNumbering, PrefixClass,
+    ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
+    ProgramsNotBuilt, SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift,
+    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, X86_OPERATIONS,
+    X86InstructionRecord, build_program_section,
 };
 
 const KIND_NUMBER: u32 = 0x5a5a_5a5a;
@@ -96,6 +97,12 @@ fn host_answers() -> HostAnswers {
             as_given: 5,
             found_inside_another: 6,
             unpacked: 7,
+        },
+        document_phases: DocumentPhaseAnswers {
+            before_its_objects_are_found: 12,
+            its_objects_are_found: 13,
+            an_object_is_extracted: 14,
+            its_extraction_ended: 15,
         },
         number: NumbersRecognised {
             numbers: vec![0xf00d],
@@ -1173,7 +1180,7 @@ const EVERY_COMPARISON: [Comparison; 10] = [
     Comparison::SignedLessOrEqual,
 ];
 
-const EVERY_HOST_CALL: [HostCall; 10] = [
+const EVERY_HOST_CALL: [HostCall; 21] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -1184,6 +1191,17 @@ const EVERY_HOST_CALL: [HostCall; 10] = [
     HostCall::CheckText,
     HostCall::CheckTextOfALengthTextsHave,
     HostCall::CheckTextNotEmpty,
+    HostCall::OnTheDocument(DocumentCall::ObjectCount),
+    HostCall::OnTheDocument(DocumentCall::Flags),
+    HostCall::OnTheDocument(DocumentCall::SetFlags),
+    HostCall::OnTheDocument(DocumentCall::FindObject),
+    HostCall::OnTheDocument(DocumentCall::ObjectSize),
+    HostCall::OnTheDocument(DocumentCall::ObjectId),
+    HostCall::OnTheDocument(DocumentCall::ObjectFlags),
+    HostCall::OnTheDocument(DocumentCall::SetObjectFlags),
+    HostCall::OnTheDocument(DocumentCall::ObjectStart),
+    HostCall::OnTheDocument(DocumentCall::Phase),
+    HostCall::OnTheDocument(DocumentCall::ExtractedObject),
 ];
 
 const WIDEST_ARGUMENTS: ArgumentRange = ArgumentRange {

@@ -32,11 +32,14 @@ pub enum Mark {
     Dct,
     Jpx,
     Crypt,
+    UnknownFilter,
     JavaScript,
     OpenAction,
     HasFilters,
     Signed,
     Image,
+    Truncated,
+    ForcedExtraction,
     Standard,
     LaunchAction,
     Page,
@@ -56,19 +59,22 @@ impl Mark {
             Self::Lzw => 0x40,
             Self::RunLength => 0x80,
             Self::Fax => 0x100,
-            Self::Dct => 0x200,
-            Self::Jpx => 0x400,
-            Self::Crypt => 0x800,
-            Self::JavaScript => 0x1000,
-            Self::OpenAction => 0x2000,
-            Self::HasFilters => 0x4000,
-            Self::Signed => 0x8000,
-            Self::Image => 0x1_0000,
-            Self::Standard => 0x2_0000,
-            Self::LaunchAction => 0x4_0000,
-            Self::Page => 0x8_0000,
-            Self::Contents => 0x10_0000,
-            Self::Uri => 0x20_0000,
+            Self::Dct => 0x400,
+            Self::Jpx => 0x800,
+            Self::Crypt => 0x1000,
+            Self::UnknownFilter => 0x2000,
+            Self::JavaScript => 0x4000,
+            Self::OpenAction => 0x8000,
+            Self::HasFilters => 0x1_0000,
+            Self::Signed => 0x2_0000,
+            Self::Image => 0x4_0000,
+            Self::Truncated => 0x8_0000,
+            Self::ForcedExtraction => 0x10_0000,
+            Self::Standard => 0x20_0000,
+            Self::LaunchAction => 0x40_0000,
+            Self::Page => 0x80_0000,
+            Self::Contents => 0x100_0000,
+            Self::Uri => 0x200_0000,
         }
     }
 }
@@ -89,8 +95,24 @@ impl Marks {
         self.0 &= !mark.bit();
     }
 
+    pub fn differ_on(self, others: Self, marks: &[Mark]) -> bool {
+        Self(self.0 ^ others.0).any_of(marks)
+    }
+
     pub fn any_of(self, marks: &[Mark]) -> bool {
         marks.iter().any(|mark| self.has(*mark))
+    }
+}
+
+impl From<u32> for Marks {
+    fn from(word: u32) -> Self {
+        Self(word)
+    }
+}
+
+impl From<Marks> for u32 {
+    fn from(marks: Marks) -> Self {
+        marks.0
     }
 }
 
@@ -123,11 +145,14 @@ impl Filter {
             Mark::Stream
             | Mark::Dictionary
             | Mark::EmbeddedFile
+            | Mark::UnknownFilter
             | Mark::JavaScript
             | Mark::OpenAction
             | Mark::HasFilters
             | Mark::Signed
             | Mark::Image
+            | Mark::Truncated
+            | Mark::ForcedExtraction
             | Mark::Standard
             | Mark::LaunchAction
             | Mark::Page
@@ -275,9 +300,32 @@ impl ObjectTable {
         one_was_left_encoded
     }
 
+    pub fn keeps_the_documents_own_objects(&mut self) {
+        while let Some(PdfObject {
+            home: Home::ObjectStream(_),
+            id,
+            ..
+        }) = self.objects.as_slice().last()
+        {
+            let id = *id;
+            self.objects.pop();
+            if let Ok(index) = u32::try_from(self.objects.len())
+                && self.by_id.remove(&(id, index))
+            {
+                let held = self.held_by_id.charged();
+                self.held_by_id
+                    .shrunk_to(held.saturating_sub(HELD_BY_AN_ENTRY_BY_ID));
+            }
+        }
+    }
+
     pub fn read_afresh(&mut self) {
         self.objects.for_each_mut(|object| {
+            let is_truncated = object.marks.has(Mark::Truncated);
             *object = PdfObject::new(object.id, object.start, object.size, object.home);
+            if is_truncated {
+                object.marks.set(Mark::Truncated);
+            }
         });
     }
 
@@ -329,12 +377,18 @@ pub struct LeftAtTheCount {
     pub from: u64,
 }
 
+enum ObjectEnds {
+    AtItsKeyword,
+    WithTheDocument,
+}
+
 enum Search {
     Found {
         start: u64,
         size: u64,
         id: u32,
         next: u64,
+        ends: ObjectEnds,
     },
     NotAnObject {
         next: u64,
@@ -355,8 +409,14 @@ pub fn find_objects<T: Searchable + ?Sized>(
                 size,
                 id,
                 next,
+                ends,
             } => {
-                let _ = table.push(id, start, size, Home::Document);
+                let pushed = table.push(id, start, size, Home::Document);
+                if let ObjectEnds::WithTheDocument = ends
+                    && let Some(object) = pushed.and_then(|index| table.get_mut(index))
+                {
+                    object.marks.set(Mark::Truncated);
+                }
                 offset = next;
             }
             Search::NotAnObject { next } => offset = next,
@@ -384,12 +444,14 @@ fn next_object_at<T: Searchable + ?Sized>(document: &T, offset: u64) -> Search {
             size: end_keyword.saturating_sub(object_end),
             id,
             next: end_keyword.saturating_add(6),
+            ends: ObjectEnds::AtItsKeyword,
         },
         None => Search::Found {
             start: object_end,
             size: size.saturating_sub(object_end),
             id,
             next: size,
+            ends: ObjectEnds::WithTheDocument,
         },
     }
 }
