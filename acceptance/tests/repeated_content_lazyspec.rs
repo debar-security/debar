@@ -268,7 +268,6 @@ fn content_met_again_is_read_as_the_kind_its_place_makes_it() {
     let page = [
         lines.as_bytes(),
         b"<html><body>mark<b> up</b></body></html>\n",
-        &holding_objects(1),
     ]
     .concat();
     let script = autoit_archive(
