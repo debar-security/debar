@@ -1,4 +1,4 @@
-use crate::executable_layout::windows_executable_icons::exact_power::power;
+use crate::exact_mathematics::power;
 
 const GAMMA_THRESHOLD: u32 = 0x3D25_AEE6;
 const GAMMA_OFFSET: u32 = 0x3D61_47AE;

@@ -28,7 +28,7 @@ use crate::packed_executables::later_packers::{
     LaterOutcome, a_later_packer_recognised, later_packers, reaches_the_later_packers,
 };
 use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
-use crate::signature_program::ExecutableFacts;
+use crate::signature_program::{ExecutableFacts, ObjectOrigin};
 use crate::upack_packed_executables::{UnpackedUpack, UpackAttempt, upack_attempt};
 use crate::upx_packed_executables::{
     UpxAttempt, upx_attempt, upx_packed_image_left_unopened, wide_upx_attempt,
@@ -54,6 +54,10 @@ impl FormatModule for PackedExecutables {
         AccountsForItself::NotYet {
             listed_as: "packed executable",
         }
+    }
+
+    fn origin_of_its_parts(&self) -> Option<ObjectOrigin> {
+        Some(ObjectOrigin::Unpacked)
     }
 
     fn open<'o>(

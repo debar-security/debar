@@ -7,3 +7,8 @@ observed = "knowledge/signature-programs.md"
 path = "crates/formats/src/signature_program/host_calls.rs"
 name = "LONGEST_ICON_GROUP_NAME"
 observed = "knowledge/pe-icons.md"
+
+[[bound]]
+path = "crates/formats/src/signature_program/key_map.rs"
+name = "MOST_BYTES_OF_SIZED_VALUES"
+observed = "knowledge/signature-programs.md"

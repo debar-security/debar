@@ -41,6 +41,7 @@ mod disk_layouts;
 mod egg;
 mod encoded_scripts;
 mod encoded_text;
+mod exact_mathematics;
 mod executable_layout;
 mod facts;
 mod file_infectors;
@@ -270,7 +271,8 @@ pub use pdf::{
 };
 pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
 pub use program_buffers::{
-    BUFFER_PAGE_BYTES, ProgramBuffer, ProgramBuffers, ProgramBuffersInMemory, bytes_in_whole_pages,
+    BUFFER_PAGE_BYTES, PagesMoved, ProgramBuffer, ProgramBuffers, ProgramBuffersInMemory,
+    bytes_in_whole_pages,
 };
 pub use program_content::{Admitted, ContentCollected, HandedBack, ProgramContent, ScanEnded};
 pub use rar::{RAR_ARCHIVES, RarArchives};
@@ -278,9 +280,9 @@ pub use riff::{RIFF_FILES, RiffFiles};
 pub use rtf::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, RTF_DOCUMENTS, RtfDocuments};
 pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use signature_program::{
-    ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ProgramBounds, ProgramFault,
-    ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanTimeCharge,
-    TriggerFacts, run_program, run_program_charged,
+    ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ObjectOrigin, ProgramBounds,
+    ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunFailure, SUBSIGNATURE_FACTS,
+    ScanTimeCharge, TriggerFacts, run_program, run_program_charged,
 };
 pub use solid_blocks::SolidBlocksKept;
 pub use symbian::{SYMBIAN_PACKAGES, SymbianPackages};

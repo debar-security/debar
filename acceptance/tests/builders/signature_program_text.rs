@@ -7,8 +7,8 @@ pub struct Unbuilt {
 }
 
 pub const A_CALL_NOT_BUILT_YET: Unbuilt = Unbuilt {
-    number: 92,
-    needs: "the call json_is_active",
+    number: 43,
+    needs: "the call jsnorm_init",
 };
 
 pub const A_CALL_NO_DEBAR_KNOWS: Unbuilt = Unbuilt {
@@ -16,7 +16,7 @@ pub const A_CALL_NO_DEBAR_KNOWS: Unbuilt = Unbuilt {
     needs: "calls up to number 200, where this Debar knows 107",
 };
 
-pub const PLACES_NOT_BUILT_YET: [Unbuilt; 5] = [
+pub const PLACES_NOT_BUILT_YET: [Unbuilt; 3] = [
     Unbuilt {
         number: 1,
         needs: "running programs when the databases are loaded",
@@ -28,14 +28,6 @@ pub const PLACES_NOT_BUILT_YET: [Unbuilt; 5] = [
     Unbuilt {
         number: 260,
         needs: "running programs on every file before its kind is known",
-    },
-    Unbuilt {
-        number: 261,
-        needs: "running programs on ELF executables",
-    },
-    Unbuilt {
-        number: 262,
-        needs: "running programs on Mach-O executables",
     },
 ];
 
@@ -148,7 +140,7 @@ fn stopping_what_runs_it(
     let (types, calls) = match call {
         None => (String::new(), format!("{}{}", number(0), number(0))),
         Some(call) => (
-            format!("{}{}{}", fixed(FUNCTION_TYPE, 1), number(1), number(I32)),
+            [fixed(FUNCTION_TYPE, 1), number(2), number(I32), number(I32)].concat(),
             [
                 number(HIGHEST_CALL_OF_THE_FORMAT.max(call.number)),
                 number(1),

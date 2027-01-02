@@ -1,13 +1,11 @@
-use std::collections::VecDeque;
-
 use debar_formats::{
-    ChargedRoom, Limit, ProgramBuffer, StoreError, StoreFault, bytes_in_whole_pages,
+    ChargedRoom, Limit, PagesMoved, ProgramBuffer, StoreError, StoreFault, bytes_in_whole_pages,
 };
 use debar_platform::spill::{
     ChunkPlace, PAGE_BYTES, PAGES_PER_CHUNK, PageInChunk, Seal, Slot, SpilledContent,
 };
 
-use super::{OpeningFailure, Stack, opened_from_the_spill, widened};
+use super::{Stack, widened};
 
 pub const BUFFER_PAGES_KEPT_OPEN: usize = 16;
 const PAGE_LENGTH: u64 = widened(PAGE_BYTES);
@@ -18,7 +16,16 @@ pub struct BufferPages {
     buffers: Vec<BufferPlace>,
     pages: Vec<BufferPage>,
     slots: Vec<Option<Slot>>,
-    open_most_recent_first: VecDeque<usize>,
+    open: Vec<OpenBufferPage>,
+    touches: u64,
+    touched_last: Option<usize>,
+    moved: PagesMoved,
+}
+
+#[derive(Clone, Copy)]
+struct OpenBufferPage {
+    page: usize,
+    touched: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -53,6 +60,38 @@ enum Touch {
 impl BufferPages {
     fn bytes_reserved(&self) -> u64 {
         widened(self.pages.len()).saturating_mul(PAGE_LENGTH)
+    }
+
+    fn touch_the_open_page(&mut self, page: usize) {
+        self.touches = self.touches.saturating_add(1);
+        if let Some(open) = self.open.iter_mut().find(|open| open.page == page) {
+            open.touched = self.touches;
+            self.touched_last = Some(page);
+        }
+    }
+
+    fn add_an_open_page(&mut self, page: usize) {
+        self.touches = self.touches.saturating_add(1);
+        self.open.push(OpenBufferPage {
+            page,
+            touched: self.touches,
+        });
+        self.touched_last = Some(page);
+    }
+
+    fn is_at_hand(&self, page: usize) -> bool {
+        self.touched_last == Some(page)
+            || matches!(self.pages.get(page), Some(BufferPage::Held { .. }))
+    }
+
+    fn take_the_page_untouched_longest(&mut self) -> Option<usize> {
+        let (at, _) = self
+            .open
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, open)| open.touched)?;
+        self.touched_last = None;
+        Some(self.open.swap_remove(at).page)
     }
 
     pub fn bytes_reserved_in_whole_chunks(&self) -> u64 {
@@ -123,7 +162,7 @@ impl Stack {
         buffer: ProgramBuffer,
         at: u32,
         into: &mut [u8],
-    ) -> Result<(), StoreError> {
+    ) -> Result<PagesMoved, StoreError> {
         let first_page = self.first_page_of(buffer)?;
         let mut at = usize::try_from(at).map_err(|_| not_held())?;
         let mut filled = 0usize;
@@ -145,7 +184,7 @@ impl Stack {
             filled = filled.saturating_add(taken);
             at = at.saturating_add(taken);
         }
-        Ok(())
+        Ok(std::mem::take(&mut self.buffers.moved))
     }
 
     pub(super) fn write_buffer(
@@ -153,7 +192,7 @@ impl Stack {
         buffer: ProgramBuffer,
         at: u32,
         bytes: &[u8],
-    ) -> Result<(), StoreError> {
+    ) -> Result<PagesMoved, StoreError> {
         let first_page = self.first_page_of(buffer)?;
         let mut at = usize::try_from(at).map_err(|_| not_held())?;
         let mut written = 0usize;
@@ -169,7 +208,7 @@ impl Stack {
             written = written.saturating_add(taken);
             at = at.saturating_add(taken);
         }
-        Ok(())
+        Ok(std::mem::take(&mut self.buffers.moved))
     }
 
     pub(super) fn free_buffers_from(&mut self, first: ProgramBuffer) {
@@ -184,8 +223,9 @@ impl Stack {
             .truncate(usize::try_from(first.0).unwrap_or(usize::MAX));
         self.buffers.pages.truncate(place.first_page);
         self.buffers
-            .open_most_recent_first
-            .retain(|page| *page < place.first_page);
+            .open
+            .retain(|open| open.page < place.first_page);
+        self.buffers.touched_last = None;
         let chunks_used = place.first_page.div_ceil(PAGES_IN_A_CHUNK);
         let freed: Vec<Slot> = self
             .buffers
@@ -213,10 +253,14 @@ impl Stack {
         page: usize,
         touch: Touch,
     ) -> Result<Option<&[u8; PAGE_BYTES]>, StoreError> {
-        if matches!(self.buffers.pages.get(page), Some(BufferPage::Zero)) && touch == Touch::Read {
-            return Ok(None);
+        if !self.buffers.is_at_hand(page) {
+            if matches!(self.buffers.pages.get(page), Some(BufferPage::Zero))
+                && touch == Touch::Read
+            {
+                return Ok(None);
+            }
+            self.make_resident(page, touch)?;
         }
-        self.make_resident(page, touch)?;
         match self.buffers.pages.get(page) {
             Some(BufferPage::Held { bytes, .. } | BufferPage::Open { bytes, .. }) => {
                 Ok(Some(bytes))
@@ -226,7 +270,9 @@ impl Stack {
     }
 
     fn touched_mut(&mut self, page: usize) -> Result<&mut [u8; PAGE_BYTES], StoreError> {
-        self.make_resident(page, Touch::Write)?;
+        if !self.buffers.is_at_hand(page) {
+            self.make_resident(page, Touch::Write)?;
+        }
         match self.buffers.pages.get_mut(page) {
             Some(BufferPage::Held { bytes, .. }) => Ok(bytes),
             Some(BufferPage::Open { bytes, written, .. }) => {
@@ -242,10 +288,7 @@ impl Stack {
             None => Err(not_held()),
             Some(BufferPage::Held { .. }) => Ok(()),
             Some(BufferPage::Open { .. }) => {
-                self.buffers
-                    .open_most_recent_first
-                    .retain(|open| *open != page);
-                self.buffers.open_most_recent_first.push_front(page);
+                self.buffers.touch_the_open_page(page);
                 Ok(())
             }
             Some(BufferPage::Zero) => {
@@ -276,8 +319,8 @@ impl Stack {
         sealed: Option<Seal>,
         touch: Touch,
     ) -> Result<(), StoreError> {
-        while self.buffers.open_most_recent_first.len() >= BUFFER_PAGES_KEPT_OPEN {
-            let Some(evicted) = self.buffers.open_most_recent_first.pop_back() else {
+        while self.buffers.open.len() >= BUFFER_PAGES_KEPT_OPEN {
+            let Some(evicted) = self.buffers.take_the_page_untouched_longest() else {
                 break;
             };
             self.close(evicted)?;
@@ -290,7 +333,7 @@ impl Stack {
                 written: touch == Touch::Write || sealed.is_none(),
             },
         )?;
-        self.buffers.open_most_recent_first.push_front(page);
+        self.buffers.add_an_open_page(page);
         Ok(())
     }
 
@@ -322,6 +365,7 @@ impl Stack {
         let slot = self.slot_of(page)?;
         let (place, within) = place_of(page)?;
         let spilled = self.spilled.as_deref_mut().ok_or_else(not_held)?;
+        self.buffers.moved.sealed = self.buffers.moved.sealed.saturating_add(1);
         spilled
             .file
             .seal_page(slot, place, within, bytes)
@@ -355,12 +399,15 @@ impl Stack {
         let (place, within) = place_of(page)?;
         let mut bytes = Box::new([0u8; PAGE_BYTES]);
         let spilled = self.spilled.as_deref_mut().ok_or_else(not_held)?;
-        opened_from_the_spill(&self.work, &self.pages_opened_from_the_spill, 1, || {
-            spilled
-                .file
-                .open_page(slot, place, seal, within, bytes.as_mut_slice())
-        })
-        .map_err(OpeningFailure::while_writing)?;
+        self.buffers.moved.opened = self.buffers.moved.opened.saturating_add(1);
+        if self.work.charging() {
+            self.pages_opened_from_the_spill
+                .set(self.pages_opened_from_the_spill.get().saturating_add(1));
+        }
+        spilled
+            .file
+            .open_page(slot, place, seal, within, bytes.as_mut_slice())
+            .map_err(|error| StoreError::Fault(StoreFault::SpillUnreadable(error)))?;
         Ok(bytes)
     }
 

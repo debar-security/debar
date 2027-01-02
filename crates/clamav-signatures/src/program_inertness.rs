@@ -21,7 +21,7 @@ const INTEGER_HOST_RESULT_BYTES: u32 = 4;
 const POINTER_BYTES: u32 = 8;
 const HIGHEST_INTEGER_TYPE: u16 = 64;
 
-const PURE_OBSERVATIONS: [&str; 23] = [
+const PURE_OBSERVATIONS: [&str; 69] = [
     "read",
     "seek",
     "file_find",
@@ -45,6 +45,52 @@ const PURE_OBSERVATIONS: [&str; 23] = [
     "pdf_getobjid",
     "pdf_getobjflags",
     "pdf_get_offset",
+    "pdf_get_dumpedobjid",
+    "engine_scan_options",
+    "engine_scan_options_ex",
+    "engine_db_options",
+    "get_file_reliability",
+    "running_on_jit",
+    "test1",
+    "test2",
+    "trace_directory",
+    "trace_scope",
+    "trace_source",
+    "trace_op",
+    "trace_value",
+    "trace_ptr",
+    "json_is_active",
+    "json_get_object",
+    "json_get_type",
+    "json_get_array_length",
+    "json_get_array_idx",
+    "json_get_string_length",
+    "json_get_string",
+    "json_get_boolean",
+    "json_get_int",
+    "hex2ui",
+    "ilog2",
+    "ipow",
+    "iexp",
+    "isin",
+    "icos",
+    "entropy_buffer",
+    "version_compare",
+    "check_platform",
+    "hashset_new",
+    "hashset_add",
+    "hashset_remove",
+    "hashset_contains",
+    "hashset_empty",
+    "hashset_done",
+    "map_new",
+    "map_addkey",
+    "map_setvalue",
+    "map_remove",
+    "map_find",
+    "map_getvaluesize",
+    "map_getvalue",
+    "map_done",
 ];
 
 pub struct DatabaseProofSteps {
@@ -1005,6 +1051,8 @@ mod tests {
         for (call, arguments) in [
             ("write", 2),
             ("extract_new", 1),
+            ("extract_set_container", 1),
+            ("input_switch", 1),
             ("pdf_set_flags", 1),
             ("pdf_setobjflags", 2),
         ] {
@@ -1047,16 +1095,82 @@ mod tests {
     #[test]
     fn a_hook_calling_a_host_call_outside_the_pure_observations_is_not_inert() {
         for call in [
-            "engine_scan_options",
+            "disable_jit_if",
             "malloc",
             "disable_bytecode_if",
-            "test1",
+            "pdf_set_flags",
+            "atoi",
         ] {
             let program = acting_unconditionally(|entry, block| {
                 entry.call_api(block, call, Vec::new());
                 entry.returns_constant(block, 0);
             });
             assert!(!inert(&program), "{call}");
+        }
+    }
+
+    #[test]
+    fn a_hook_only_asking_what_has_no_effect_is_inert() {
+        for call in [
+            "pdf_get_dumpedobjid",
+            "engine_scan_options_ex",
+            "test1",
+            "test2",
+            "trace_directory",
+            "trace_scope",
+            "trace_source",
+            "trace_op",
+            "trace_value",
+            "trace_ptr",
+            "json_get_object",
+            "json_get_type",
+            "json_get_array_length",
+            "json_get_array_idx",
+            "json_get_string_length",
+            "json_get_string",
+            "json_get_boolean",
+            "json_get_int",
+        ] {
+            let asking = acting_unconditionally(|entry, block| {
+                entry.call_api(block, call, Vec::new());
+                entry.returns_constant(block, 0);
+            });
+            assert!(inert(&asking), "{call}");
+        }
+    }
+
+    #[test]
+    fn a_hook_naming_by_an_answer_that_differs_from_scan_to_scan_is_not_inert_and_one_only_asking_is()
+     {
+        for call in [
+            "engine_scan_options",
+            "engine_db_options",
+            "get_file_reliability",
+            "running_on_jit",
+            "json_is_active",
+            "pdf_get_phase",
+        ] {
+            let naming = acting_unconditionally(|entry, block| {
+                let answer = entry.call_api(block, call, Vec::new());
+                let acts = entry.block();
+                let ends = entry.block();
+                let nothing = entry.constant(0);
+                let nothing_told = entry.compare(
+                    block,
+                    ProgramOperation::CompareEqual,
+                    ProgramOperand::Value(answer),
+                    nothing,
+                );
+                entry.branch(block, nothing_told, ends, acts);
+                names(entry, acts);
+                entry.returns_constant(ends, 0);
+            });
+            assert!(!inert(&naming), "{call}");
+            let asking = acting_unconditionally(|entry, block| {
+                entry.call_api(block, call, Vec::new());
+                entry.returns_constant(block, 0);
+            });
+            assert!(inert(&asking), "{call}");
         }
     }
 

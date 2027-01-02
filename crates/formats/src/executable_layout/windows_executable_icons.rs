@@ -1,5 +1,4 @@
 mod distance_from_gray;
-mod exact_power;
 mod icon_bitmap;
 mod icon_metrics;
 mod icon_scaling;

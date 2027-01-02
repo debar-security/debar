@@ -7,8 +7,8 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use debar_formats::{
-    ByteStore, ChargedRoom, Limit, ProducedBytesHeld, Production, ProgramBuffer, ProgramBuffers,
-    StoreError, StoreFault,
+    ByteStore, ChargedRoom, Limit, PagesMoved, ProducedBytesHeld, Production, ProgramBuffer,
+    ProgramBuffers, StoreError, StoreFault,
 };
 use debar_matching::{DecodingWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -250,14 +250,24 @@ impl ProgramBuffers for KeptBytes {
         self.stack().stack.borrow_mut().allocate_buffer(length)
     }
 
-    fn read(&self, buffer: ProgramBuffer, at: u32, into: &mut [u8]) -> Result<(), StoreError> {
+    fn read(
+        &self,
+        buffer: ProgramBuffer,
+        at: u32,
+        into: &mut [u8],
+    ) -> Result<PagesMoved, StoreError> {
         self.stack()
             .stack
             .borrow_mut()
             .read_buffer(buffer, at, into)
     }
 
-    fn write(&self, buffer: ProgramBuffer, at: u32, bytes: &[u8]) -> Result<(), StoreError> {
+    fn write(
+        &self,
+        buffer: ProgramBuffer,
+        at: u32,
+        bytes: &[u8],
+    ) -> Result<PagesMoved, StoreError> {
         self.stack()
             .stack
             .borrow_mut()

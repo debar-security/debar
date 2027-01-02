@@ -671,7 +671,8 @@ fn as_extra_content(Part { bytes, role }: Part<'_>) -> Part<'_> {
                 }
                 | PartRole::MatchedAlone { kind }
                 | PartRole::AnotherForm { read_as: kind } => Some(kind),
-                PartRole::NormalisedChild
+                PartRole::RawDataOfTheObject
+                | PartRole::NormalisedChild
                 | PartRole::OwnBytesOnlyBeyondTheReference
                 | PartRole::ChildAnotherPartOpensAs { .. } => None,
             },
