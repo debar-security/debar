@@ -24,6 +24,7 @@ const LONGEST_ADDRESS_INSTRUCTION: [u8; 12] = [
 ];
 const NEEDLE_AT: usize = 1_000;
 const SEARCHED_UP_TO: u64 = 1_152;
+const IN_A_ROW: usize = 32;
 const LOADS_BENEATH_FRAMES: u64 = 9_900;
 const SET_UP_STATE_BYTES: u32 = 1_048_000;
 
@@ -110,6 +111,8 @@ fn program_repeating(kind: &str) -> Result<SignatureProgram, String> {
         "instructions" => instruction_loop(),
         "calls" => call_loop(),
         "loads" => load_loop(1),
+        "loads-in-a-row" => repeating_beneath(1, &[LOADING; IN_A_ROW]),
+        "stores-in-a-row" => repeating_beneath(1, &[STORING; IN_A_ROW]),
         "loads-beneath-frames" => load_loop(LOADS_BENEATH_FRAMES),
         "object-bytes" => object_byte_loop(),
         "search" => search_loop(),
@@ -335,7 +338,24 @@ fn call_loop() -> SignatureProgram {
 }
 
 fn load_loop(frames: u64) -> SignatureProgram {
+    repeating_beneath(frames, &[LOADING])
+}
+
+const LOADING: Instruction = Instruction::Load {
+    width: Width::Word,
+    destination: 24,
+    address: Operand::Frame(0),
+};
+
+const STORING: Instruction = Instruction::Store {
+    width: Width::Word,
+    value: Operand::Frame(24),
+    address: Operand::Frame(0),
+};
+
+fn repeating_beneath(frames: u64, repeated: &[Instruction]) -> SignatureProgram {
     let word = Width::Word;
+    let recursing = 4 + u32::try_from(repeated.len()).unwrap_or(u32::MAX);
     let first = ProgramFunction {
         frame_bytes: 40,
         constants_at: 24,
@@ -384,13 +404,12 @@ fn load_loop(frames: u64) -> SignatureProgram {
             Instruction::Branch {
                 condition: Operand::Frame(20),
                 if_set: 3,
-                if_clear: 5,
+                if_clear: recursing,
             },
-            Instruction::Load {
-                width: word,
-                destination: 24,
-                address: Operand::Frame(0),
-            },
+        ]
+        .into_iter()
+        .chain(repeated.iter().copied())
+        .chain([
             Instruction::Jump { to: 3 },
             Instruction::Call {
                 function: 1,
@@ -398,7 +417,8 @@ fn load_loop(frames: u64) -> SignatureProgram {
                 arguments: ArgumentRange { first: 0, count: 2 },
             },
             Instruction::ReturnNothing,
-        ],
+        ])
+        .collect(),
         arguments: vec![
             Argument {
                 value: Operand::Frame(0),
