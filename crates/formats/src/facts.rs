@@ -33,6 +33,7 @@ pub enum Fact {
     Unsupported(Unsupported),
     UnopenedVolume(FileSystemVolume),
     MarkedPartitionTable(PartitionTable),
+    ListedPartitionNoneRecognises,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

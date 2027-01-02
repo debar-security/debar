@@ -4,7 +4,9 @@ use crate::charged_list::ChargedList;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::partition_tables::boot_record::SECTOR_BYTES;
-use crate::repeated_byte::{FirstRun, first_run_before_another_value};
+use crate::repeated_byte::{
+    FirstRun, first_run_before_another_value, holds_more_than_one_byte_value,
+};
 
 const UNITS_FOR_A_PIECE: u64 = 8;
 
@@ -45,6 +47,27 @@ impl BytesLeftOver {
         if let Some(window) = self.from_its_first_sector_in_use.take() {
             return Ok(Some(window));
         }
+        while let Some(piece) = self.next_piece(disk)? {
+            if let Some(first_run) = first_run_before_another_value(disk, piece)? {
+                self.from_its_first_sector_in_use = behind_sectors_of_zeros(piece, first_run);
+                return Ok(Some(piece));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn are_zeros(mut self, disk: &Object<'_>) -> Result<bool, InputError> {
+        while let Some(piece) = self.next_piece(disk)? {
+            let mut first = [0u8; 1];
+            disk.read_at(piece.offset, &mut first)?;
+            if first != [0] || holds_more_than_one_byte_value(disk, piece)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn next_piece(&mut self, disk: &Object<'_>) -> Result<Option<ObjectWindow>, InputError> {
         while self.at < disk.length() {
             disk.work().charge_within_the_budget(UNITS_FOR_A_PIECE)?;
             let mut end = disk.length();
@@ -68,10 +91,7 @@ impl BytesLeftOver {
                 length: end.saturating_sub(self.at),
             };
             self.at = end;
-            if let Some(first_run) = first_run_before_another_value(disk, piece)? {
-                self.from_its_first_sector_in_use = behind_sectors_of_zeros(piece, first_run);
-                return Ok(Some(piece));
-            }
+            return Ok(Some(piece));
         }
         Ok(None)
     }

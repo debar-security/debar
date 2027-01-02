@@ -23,6 +23,7 @@ const TABLE_STARTS_AT: usize = 72;
 const ENTRIES_AT: usize = 80;
 const ENTRY_SIZE_AT: usize = 84;
 const TABLE_CHECKSUM_AT: usize = 88;
+const KIND_BYTES: usize = 16;
 const FIRST_SECTOR_AT: usize = 32;
 const LAST_SECTOR_AT: usize = 40;
 const BYTES_CHECKED_AT_ONCE: u64 = 4096;
@@ -32,7 +33,7 @@ const UNITS_FOR_A_HEADER: u64 = 32;
 pub struct GuidHeader {
     pub size: u64,
     pub checksum: u32,
-    reserved: u32,
+    pub reserved: u32,
     pub own_place: u64,
     pub other_place: u64,
     pub first_usable: u64,
@@ -45,6 +46,7 @@ pub struct GuidHeader {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GuidEntry {
+    pub holds_nothing: bool,
     pub first: u64,
     pub last: u64,
 }
@@ -162,10 +164,15 @@ impl GuidEntry {
         Ok(read_within(disk, at, ENTRY_BYTES)?.map(|bytes| {
             let fields = Fields::of(&bytes);
             Self {
+                holds_nothing: bytes.iter().take(KIND_BYTES).all(|byte| *byte == 0),
                 first: fields.u64_at(FIRST_SECTOR_AT),
                 last: fields.u64_at(LAST_SECTOR_AT),
             }
         }))
+    }
+
+    pub const fn says_nothing(&self) -> bool {
+        self.first == 0 && self.last == 0
     }
 
     pub const fn window(&self, sector_size: u64) -> ObjectWindow {

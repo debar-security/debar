@@ -38,6 +38,7 @@ const OPENED_AND_NAMED_ALL_THE_SAME: [&str; 4] = [
     "gpt-partition-table",
     "apple-partition-map",
 ];
+const UNRECOGNISED: &str = "partition";
 const ANY: &str = "CL_TYPE_PART_ANY";
 const HFS_PLUS: &str = "CL_TYPE_PART_HFSPLUS";
 const BOOT_CODE: &[u8] = b"boot code";
@@ -513,8 +514,9 @@ fn what_a_partition_table_lists_and_the_image_does_not_hold_is_named() {
     .enumerate()
     {
         let native = bench.scanned(&without_bodies(disk));
-        assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}: {case}");
-        assert_eq!(beside_its_tables(&native), NOTHING, "{REQUIREMENT}: {case}");
+        let mut named = beside_its_tables(&native);
+        named.retain(|name| name != UNRECOGNISED);
+        assert_eq!(named, NOTHING, "{REQUIREMENT}: {case}");
     }
     let lists_nothing = bench.scanned(&disk_listing(&[], &[(2, PLAIN)]));
     assert_eq!(
@@ -669,9 +671,8 @@ fn whole_sectors_of(disk: &[u8]) -> &[u8] {
 }
 
 #[test]
-fn a_disk_with_a_partition_table_is_named_though_its_partitions_are_scanned() {
-    const REQUIREMENT: &str =
-        "A Disk With A Partition Table Is Named Though Its Partitions Are Scanned";
+fn a_partition_table_is_named_unless_every_reader_reads_the_disk_alike() {
+    const REQUIREMENT: &str = "A Partition Table Is Named Unless Every Reader Reads The Disk Alike";
     let bench = Bench::named("partition-tables-other-readers");
     for (named, disks) in [
         (
@@ -720,15 +721,45 @@ fn a_disk_with_a_partition_table_is_named_though_its_partitions_are_scanned() {
             assert!(names(&native, name), "{REQUIREMENT}: {beside_it:?}");
         }
     }
-    for (disk, named) in [
-        (ordinary_boot_record_disk(), "mbr-partition-table"),
-        (ordinary_guid_disk(512), "gpt-partition-table"),
-        (ordinary_guid_disk(4096), "gpt-partition-table"),
-        (ordinary_apple_disk(), "apple-partition-map"),
+    let boot_record_disk_of_short_partitions = disk_listing(
+        &[slot(0x83, 8, 3), slot(0x07, 2, 3)],
+        &[(8, PLAIN), (2, PLAIN)],
+    );
+    for (disk, gap, table) in [
+        (
+            boot_record_disk_of_short_partitions,
+            30 * SECTOR,
+            "mbr-partition-table",
+        ),
+        (ordinary_guid_disk(512), 43 * SECTOR, "gpt-partition-table"),
+        (ordinary_apple_disk(), 20 * SECTOR, "apple-partition-map"),
     ] {
-        let native = bench.scanned(&without_bodies(disk));
+        let disk = without_bodies(disk);
+        let mut holding_text_beside = disk.clone();
+        write_at(&mut holding_text_beside, gap, PLAIN);
+        for (disk, named) in [(disk, None), (holding_text_beside, Some(table))] {
+            let in_a_zip = zip_archive(&[Member::stored("disk", &disk)]);
+            let in_a_dmg = image_storing(&disk, false);
+            for file in [&disk, &in_a_zip, &in_a_dmg] {
+                let native = bench.scanned(file);
+                let verdict = if named.is_some() {
+                    "incomplete"
+                } else {
+                    "clean"
+                };
+                assert_eq!(native.verdict, verdict, "{REQUIREMENT}: {table}");
+                assert_eq!(
+                    native.named,
+                    named.into_iter().collect::<Vec<_>>(),
+                    "{REQUIREMENT}: {table}"
+                );
+            }
+        }
+    }
+    for of_an_unknown_volume in [ordinary_boot_record_disk(), ordinary_guid_disk(4096)] {
+        let native = bench.scanned(&without_bodies(of_an_unknown_volume));
         assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}");
-        assert_eq!(native.named, [named], "{REQUIREMENT}");
+        assert_eq!(native.named, [UNRECOGNISED], "{REQUIREMENT}");
     }
 }
 
@@ -897,8 +928,8 @@ fn an_image_that_stores_a_partitioned_disk_as_it_is_is_whole() {
         for (number, disk) in partitioned_disks_of(&plain).iter().enumerate() {
             let native = bench.scanned(&image_storing(disk, leaves_zeros_out));
             let case = format!("{REQUIREMENT}: {number}, {leaves_zeros_out}");
-            assert_eq!(beside_its_tables(&native), NOTHING, "{case}");
-            assert_eq!(native.verdict, "incomplete", "{case}");
+            assert_eq!(native.named, NOTHING, "{case}");
+            assert_eq!(native.verdict, "clean", "{case}");
         }
         for (number, disk) in partitioned_disks_of(&found).iter().enumerate() {
             let native = bench.scanned(&image_storing(disk, leaves_zeros_out));

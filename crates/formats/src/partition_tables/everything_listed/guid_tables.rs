@@ -158,7 +158,7 @@ fn entries_read(
         let Some(entry) = GuidEntry::at(disk, at)? else {
             return Ok(false);
         };
-        if entry.first == 0 && entry.last == 0 {
+        if entry.says_nothing() {
             continue;
         }
         if entry.first > entry.last {

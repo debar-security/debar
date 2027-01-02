@@ -502,8 +502,12 @@ impl<'s> ModuleContext<'s> {
         &self.tables_read
     }
 
-    pub fn reads_every_table_of_the_object(&self) {
+    pub fn judges_the_tables_of_the_object(&self) {
         self.tables_read.everything_is_read_now();
+    }
+
+    pub fn reads_every_table_of_the_object(&self) {
+        self.judges_the_tables_of_the_object();
         if let Some(accounts) = &self.accounts {
             accounts.all_its_bytes_are_in_use();
         }

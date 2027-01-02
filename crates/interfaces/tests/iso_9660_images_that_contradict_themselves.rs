@@ -385,6 +385,40 @@ fn a_thing_stated_twice_that_leads_somewhere_else_is_read_there() {
 }
 
 #[test]
+fn a_file_is_read_at_each_of_its_two_lengths_and_what_neither_reaches_on_its_own() {
+    const SHORT: usize = 8;
+    const LONGER_THAN_ONE_TOO_SHORT_TO_BE_CONTENT: usize = 4;
+    let whole = text("first").repeat(LONGER_THAN_ONE_TOO_SHORT_TO_BE_CONTENT);
+    let of_lengths = |low_byte_first: usize, high_byte_first: usize| {
+        let mut record = first();
+        record[10..14].copy_from_slice(&low(low_byte_first));
+        let mut stored = low(high_byte_first);
+        stored.reverse();
+        record[14..18].copy_from_slice(&stored);
+        Disc::of(&[record, second()])
+            .with(FIRST, &whole)
+            .scanned()
+    };
+    let is_a_part = |found: &optical_image_scans::Scanned, contents: &[u8]| {
+        found.handed_on.iter().any(|part| part.contents == contents)
+    };
+    for (low_byte_first, high_byte_first) in [(SHORT, whole.len()), (whole.len(), SHORT)] {
+        let found = of_lengths(low_byte_first, high_byte_first);
+        assert!(is_a_part(&found, &whole));
+        assert!(is_a_part(&found, &whole[..SHORT]));
+    }
+    let of_the_shorter_alone = of_lengths(SHORT, SHORT);
+    assert!(is_a_part(&of_the_shorter_alone, &whole[..SHORT]));
+    assert!(!is_a_part(&of_the_shorter_alone, &whole));
+    assert!(
+        of_the_shorter_alone
+            .handed_on
+            .iter()
+            .any(|part| part.contents.starts_with(&whole[SHORT..]))
+    );
+}
+
+#[test]
 fn a_directory_each_of_the_four_path_tables_alone_names_is_read() {
     for (nth, table) in TABLES.into_iter().enumerate() {
         let only_there = text_at("the own place");

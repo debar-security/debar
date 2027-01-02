@@ -73,6 +73,16 @@ pub fn a_disk_is_marked_in(object: &Object<'_>) -> Result<bool, InputError> {
     Ok(holds_the_mark_of_a_partition_table(object)? || holds_a_volume_or_a_disc(object)?)
 }
 
+pub fn is_laid_out_as_a_disc(object: &Object<'_>) -> Result<bool, InputError> {
+    let disc = disc_described_in(object)?;
+    Ok(disc.holds_an_iso_9660_volume || disc.holds_a_udf_volume)
+}
+
+pub fn is_laid_out_as_a_volume(object: &Object<'_>) -> Result<bool, InputError> {
+    let layouts = disk_layouts_of(object, WhereAVolumeIsSought::AtTheStartAlone)?;
+    Ok(layouts.volume.is_some() || layouts.kinds.contains(&ObjectKind::BtrfsVolume))
+}
+
 fn holds_a_volume_or_a_disc(object: &Object<'_>) -> Result<bool, InputError> {
     let layouts = disk_layouts_of(object, WhereAVolumeIsSought::AlsoAtTheEnd)?;
     Ok(layouts.volume.is_some() || !layouts.kinds.is_empty())

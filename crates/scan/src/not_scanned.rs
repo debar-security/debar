@@ -472,7 +472,8 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::WebPageStyleAfterUndecodableData) => {
             Some(not_built("web-page-style-after-undecodable-data"))
         }
-        Fact::Unsupported(Unsupported::PartitionNoneRecognises) => Some(not_built("partition")),
+        Fact::Unsupported(Unsupported::PartitionNoneRecognises)
+        | Fact::ListedPartitionNoneRecognises => Some(not_built("partition")),
         Fact::Unsupported(Unsupported::Zip64MemberSizes) => Some(not_built("zip64-member-sizes")),
         Fact::Unsupported(Unsupported::VbaProjectWithoutUnicodeModuleNames) => {
             Some(not_built("vba-project-without-unicode-module-names"))

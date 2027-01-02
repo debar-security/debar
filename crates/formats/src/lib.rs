@@ -264,6 +264,7 @@ pub use packed_executables::{PACKED_EXECUTABLES, PackedExecutables};
 pub use partition_tables::{
     APPLE_PARTITION_MAPS, DISKS_OF_ANY_KIND, DisksWithPartitionTables, GUID_PARTITION_TABLES,
     GUID_PARTITION_TABLES_OF_LARGER_SECTORS, MASTER_BOOT_RECORDS, holds_an_mbr_partition_table,
+    is_judged_by_its_module,
 };
 pub use pdf::{
     PDF_DOCUMENTS, PdfDocuments, STREAM_DECODING_HELD_BYTES as PDF_STREAM_DECODING_HELD_BYTES,

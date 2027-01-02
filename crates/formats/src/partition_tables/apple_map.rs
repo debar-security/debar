@@ -102,7 +102,7 @@ pub fn holds_a_map_somebody_reads(
     Ok(false)
 }
 
-fn starts_a_map_in_either_order(
+pub fn starts_a_map_in_either_order(
     disk: &Object<'_>,
     block_size: u64,
     stated: BlockSizeStated,
@@ -147,6 +147,7 @@ pub struct MapEntry {
 enum MapMark {
     AsTheReferenceTypesIt,
     WithItsReservedBytesSet,
+    TheOtherWayRound,
     IsMissing,
 }
 
@@ -156,6 +157,8 @@ impl MapMark {
             Self::AsTheReferenceTypesIt
         } else if entry.starts_with(MARK) {
             Self::WithItsReservedBytesSet
+        } else if entry.starts_with(MARK_THE_OTHER_WAY_ROUND) {
+            Self::TheOtherWayRound
         } else {
             Self::IsMissing
         }
@@ -163,8 +166,19 @@ impl MapMark {
 }
 
 impl MapEntry {
-    pub fn is_marked(&self) -> bool {
+    pub const fn is_marked(&self) -> bool {
+        match self.mark {
+            MapMark::AsTheReferenceTypesIt | MapMark::WithItsReservedBytesSet => true,
+            MapMark::TheOtherWayRound | MapMark::IsMissing => false,
+        }
+    }
+
+    pub fn is_marked_either_way(&self) -> bool {
         self.mark != MapMark::IsMissing
+    }
+
+    pub fn is_marked_as_the_format_says(&self) -> bool {
+        self.mark == MapMark::AsTheReferenceTypesIt
     }
 
     pub fn at(disk: &Object<'_>, at: u64) -> Result<Option<Self>, InputError> {

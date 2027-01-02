@@ -18,9 +18,9 @@ use debar_formats::{
     TrustJudgement, TrustMemory, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
     UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by,
     disk_layouts_of, ends_told_by_the_format_of, executable_icons, fingerprint_picture,
-    formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, office_document_in_xml,
-    program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
-    stands_unopened, unopened_format,
+    formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, is_judged_by_its_module,
+    office_document_in_xml, program_executable_facts, recognised_picture, released_unfinished,
+    run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -4625,7 +4625,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(self.limit_reached_silently(Limit::DamagedStructure));
         }
         if let Some(left) = left_unscanned_by(fact) {
-            let names_what_is_scanned_all_the_same = matches!(fact, Fact::MarkedPartitionTable(_));
+            let names_what_is_scanned_all_the_same = matches!(
+                fact,
+                Fact::MarkedPartitionTable(_) | Fact::ListedPartitionNoneRecognises
+            );
             if !names_what_is_scanned_all_the_same {
                 self.the_module_named_what_it_left_out();
             }
@@ -4677,13 +4680,28 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
             }
         }
+        let is_named_by_its_module = KINDS_THEIR_MODULE_NAMES_AT_A_MARK.contains(&kind)
+            && self.asks_for_what_the_reference_passes_over()
+            && self.is_judged_by_the_module_of_its_tables(kind)?;
         if self.modules.claim(kind)
-            && !KINDS_OPENED_AND_NAMED_ALL_THE_SAME.contains(&kind)
+            && (is_named_by_its_module || !KINDS_OPENED_AND_NAMED_ALL_THE_SAME.contains(&kind))
             && self.switch_leaving_unopened(kind)?.is_none()
         {
             return Ok(());
         }
         self.note_an_unopened_kind(kind)
+    }
+
+    fn is_judged_by_the_module_of_its_tables(
+        &mut self,
+        kind: ObjectKind,
+    ) -> Result<bool, ScanFailure> {
+        let object = self.current().bytes.clone();
+        let read_apart = object.read_again_and_metered_by(self.work_beyond_the_reference());
+        match is_judged_by_its_module(kind, &read_apart) {
+            Err(InputError::WorkSpent) => Ok(false),
+            judged => Ok(judged?),
+        }
     }
 
     fn its_archive_is_opened_for_its_marks(&self, first_bytes: &[u8]) -> Result<bool, ScanFailure> {
@@ -7865,7 +7883,8 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
         | Fact::BrokenUnlessOpenedAs { .. }
         | Fact::Unsupported(_)
         | Fact::UnopenedVolume(_)
-        | Fact::MarkedPartitionTable(_) => None,
+        | Fact::MarkedPartitionTable(_)
+        | Fact::ListedPartitionNoneRecognises => None,
     }
 }
 

@@ -33,7 +33,7 @@ pub fn tables_marked_and_not_left_by_a_switch(
     Ok(marked)
 }
 
-fn holds_a_boot_record_somebody_reads(
+pub fn holds_a_boot_record_somebody_reads(
     disk: &Object<'_>,
     beside_a_guid_table: bool,
 ) -> Result<bool, InputError> {

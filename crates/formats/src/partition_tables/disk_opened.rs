@@ -16,6 +16,7 @@ use crate::object::Object;
 use crate::partition_kind::partition_kind;
 use crate::partition_tables::bytes_left_over::BytesLeftOver;
 use crate::partition_tables::everything_listed::{EverythingListed, TablesToRead};
+use crate::partition_tables::sound_disk::{SoundDisk, holds_a_guid_table_that_leads_nowhere};
 use crate::partition_tables::walk::{Listed, WalkAsTheReferenceReads};
 use crate::tables_read::TablesRead;
 use crate::want_of_work::left_out_for_want_of_work;
@@ -26,6 +27,7 @@ pub struct DiskOpened<'o> {
     disk: Object<'o>,
     walk: Option<WalkAsTheReferenceReads>,
     left_unopened: Vec<ModuleOutput<'o>>,
+    tables_unless_sound: Vec<PartitionTable>,
     tables_read: TablesRead,
     memory: BoundedMemory,
     last_handed_on: Option<ObjectWindow>,
@@ -35,6 +37,7 @@ pub struct DiskOpened<'o> {
 
 enum Then {
     ReadEverything(TablesToRead, PartitionTablesOpened),
+    NameTheTablesUnlessSound,
     HandOnPartitions {
         partitions: ChargedItems<ObjectWindow>,
         left_over: BytesLeftOver,
@@ -46,6 +49,7 @@ enum Then {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reads {
     OnlyAsTheReferenceDoes,
+    NoTableDebarOpens,
     Everything(TablesToRead, PartitionTablesOpened),
 }
 
@@ -60,12 +64,14 @@ impl<'o> DiskOpened<'o> {
             disk,
             walk,
             left_unopened: Vec::new(),
+            tables_unless_sound: Vec::new(),
             tables_read: context.tables_read().clone(),
             memory: context.regenerated_reading().clone(),
             last_handed_on: None,
             handed_on: ChargedList::within(context.regenerated_reading()),
             then: match reads {
                 Reads::OnlyAsTheReferenceDoes => Then::Finish,
+                Reads::NoTableDebarOpens => Then::NameTheTablesUnlessSound,
                 Reads::Everything(tables, opened) => Then::ReadEverything(tables, opened),
             },
         }
@@ -77,19 +83,64 @@ impl<'o> DiskOpened<'o> {
         tables: Vec<PartitionTable>,
         left_by_a_switch: Vec<LeftByASwitch>,
     ) -> Self {
-        let named = volume
-            .map(Fact::UnopenedVolume)
-            .into_iter()
-            .chain(tables.into_iter().map(Fact::MarkedPartitionTable))
-            .map(ModuleOutput::Fact);
+        let named = volume.map(Fact::UnopenedVolume).map(ModuleOutput::Fact);
         Self {
             left_unopened: left_by_a_switch
                 .into_iter()
                 .map(ModuleOutput::SwitchedOff)
                 .chain(named)
                 .collect(),
+            tables_unless_sound: tables,
             ..self
         }
+    }
+
+    fn name_the_tables(&mut self) {
+        let tables = std::mem::take(&mut self.tables_unless_sound);
+        self.left_unopened.extend(
+            tables
+                .into_iter()
+                .map(Fact::MarkedPartitionTable)
+                .map(ModuleOutput::Fact),
+        );
+    }
+
+    fn name_the_tables_unless_sound(
+        &mut self,
+        listed: &[ObjectWindow],
+        image: Option<&Trailer>,
+        memory: &BoundedMemory,
+    ) -> Result<(), ModuleError> {
+        if self.tables_unless_sound.is_empty() {
+            return Ok(());
+        }
+        let image = image.filter(|image| image.property_list_within(&self.disk).is_some());
+        let starts_a_disk_kept_elsewhere = image.is_some_and(Trailer::leaves_runs_out)
+            && listed.is_empty()
+            && self.tables_unless_sound == [PartitionTable::Guid]
+            && holds_a_guid_table_that_leads_nowhere(&self.disk)?;
+        if starts_a_disk_kept_elsewhere {
+            self.tables_unless_sound.clear();
+            return Ok(());
+        }
+        let stored_as_it_is = image.map_or(self.disk.length(), |image| {
+            image
+                .data_fork_within()
+                .map_or(0, |data_fork| data_fork.end())
+        });
+        let Some(disk) = self.disk.window(0, stored_as_it_is) else {
+            return Ok(());
+        };
+        let sound = SoundDisk::read_alike_by_every_reader(&disk, u64::MAX, memory)?;
+        let Some(sound) = sound.filter(|sound| sound.lists_no_partition_beside(listed)) else {
+            return Ok(());
+        };
+        if sound.holds_a_partition_none_recognises(&disk)? {
+            self.left_unopened
+                .push(ModuleOutput::Fact(Fact::ListedPartitionNoneRecognises));
+        }
+        self.tables_unless_sound.clear();
+        Ok(())
     }
 
     fn next_as_the_reference_reads(
@@ -156,7 +207,20 @@ impl<'o> DiskOpened<'o> {
             match std::mem::replace(&mut self.then, Then::Finish) {
                 Then::ReadEverything(tables, opened) => {
                     self.disk = self.disk.clone().read_again_and_metered_by(beyond.work());
-                    self.then = self.everything_read((tables, opened), context, beyond)?;
+                    let read = self.everything_read((tables, opened), context, beyond);
+                    self.name_the_tables();
+                    self.then = read?;
+                    if let Some(named) = self.left_unopened.pop() {
+                        return Ok(Some(named));
+                    }
+                }
+                Then::NameTheTablesUnlessSound => {
+                    self.disk = self.disk.clone().read_again_and_metered_by(beyond.work());
+                    let judged =
+                        self.name_the_tables_unless_sound(&[], None, beyond.regenerated_reading());
+                    self.name_the_tables();
+                    judged?;
+                    return Ok(self.left_unopened.pop());
                 }
                 Then::HandOnPartitions {
                     mut partitions,
@@ -247,7 +311,7 @@ impl<'o> DiskOpened<'o> {
                 return Err(no_room_for_the_list());
             }
         }
-        if let Some(image) = image {
+        if let Some(image) = &image {
             let trailer = ObjectWindow {
                 offset: image.starts_at,
                 length: self.disk.length().saturating_sub(image.starts_at),
@@ -279,6 +343,13 @@ impl<'o> DiskOpened<'o> {
         listed
             .partitions
             .join_neighbours(|before, next| before == next);
+        if tables == TablesToRead::OnTheWholeDisk && !listed.is_damaged {
+            self.name_the_tables_unless_sound(
+                listed.partitions.as_slice(),
+                image.as_ref(),
+                memory,
+            )?;
+        }
         self.tables_read
             .hands_on_everything_listed(listed.partitions.as_slice(), memory);
         Ok(Then::HandOnPartitions {
@@ -329,13 +400,14 @@ impl<'o> PartSource<'o> for DiskOpened<'o> {
         }
         let Some(beyond) = context.beyond_the_reference() else {
             self.then = Then::Finish;
+            self.name_the_tables();
             if context.content_the_reference_passes_over_is_scanned() {
                 let owed = context.content_owed();
                 context
                     .left_out_where_found(FoundBy::DebarAlone, Limit::AddedScanTime)
                     .settles(owed);
             }
-            return Ok(None);
+            return Ok(self.left_unopened.pop());
         };
         let next = self.next_beyond_the_reference(context, &beyond);
         context.name_what_was_left_out_of(beyond);
@@ -344,12 +416,12 @@ impl<'o> PartSource<'o> for DiskOpened<'o> {
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
                 self.then = Then::Finish;
                 context.reached_beyond_the_reference(limit.of_extra_content());
-                Ok(None)
+                Ok(self.left_unopened.pop())
             }
             Err(error) => {
                 self.then = Then::Finish;
                 left_out_for_want_of_work(error, context)?;
-                Ok(None)
+                Ok(self.left_unopened.pop())
             }
         }
     }

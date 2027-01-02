@@ -9,6 +9,7 @@ mod guid_header;
 mod guid_table_walk;
 mod linux_kernel;
 mod marks;
+mod sound_disk;
 mod tables_marked;
 mod walk;
 
@@ -19,6 +20,7 @@ use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
 };
 use crate::context::ModuleContext;
+use crate::facts::{LeftByASwitch, PartitionTable};
 use crate::file_system_volume::volume_told_by_its_boot_sector;
 use crate::formats::Format;
 use crate::module::{
@@ -33,11 +35,15 @@ use crate::partition_tables::boot_record::{
 use crate::partition_tables::boot_record_walk::BootRecordWalk;
 use crate::partition_tables::disk_opened::{DiskOpened, Reads};
 use crate::partition_tables::everything_listed::{
-    TablesToRead, holds_a_partition_table, tables_left_by_a_switch,
+    TablesToRead, holds_a_guid_header, holds_a_partition_table, tables_left_by_a_switch,
 };
 use crate::partition_tables::guid_header::is_marked_at;
 use crate::partition_tables::guid_table_walk::GuidTableWalk;
 pub use crate::partition_tables::marks::holds_the_mark_of_a_partition_table;
+pub use crate::partition_tables::sound_disk::SoundDisk;
+use crate::partition_tables::sound_disk::{
+    is_a_marked_piece_that_leads_nowhere, is_a_piece_that_leads_nowhere,
+};
 pub use crate::partition_tables::tables_marked::tables_marked_and_not_left_by_a_switch;
 use crate::partition_tables::walk::WalkAsTheReferenceReads;
 use crate::where_it_ends::WhereItEnds;
@@ -200,13 +206,14 @@ impl FormatModule for DisksWithPartitionTables {
         let left_by_a_switch = tables_left_by_a_switch(&disk, tables, opened)?;
         let holds_tables = holds_a_partition_table(&disk, tables, opened)?;
         let volume = volume_told_by_its_boot_sector(&disk)?;
-        let named = if tables == TablesToRead::OnTheWholeDisk {
-            tables_marked_and_not_left_by_a_switch(&disk, &left_by_a_switch)?
-        } else {
-            Vec::new()
-        };
+        let mut named = tables_named_unless_sound(&disk, tables, &left_by_a_switch)?;
+        if !named.is_empty() && !holds_tables && is_a_piece_that_leads_nowhere(&disk)? {
+            named.clear();
+        }
         if holds_tables || !left_by_a_switch.is_empty() {
             context.reads_every_table_of_the_object();
+        } else if !named.is_empty() {
+            context.judges_the_tables_of_the_object();
         }
         Ok(Box::new(
             DiskOpened::read(
@@ -214,6 +221,8 @@ impl FormatModule for DisksWithPartitionTables {
                 walk,
                 if holds_tables {
                     Reads::Everything(tables, opened)
+                } else if !named.is_empty() {
+                    Reads::NoTableDebarOpens
                 } else {
                     Reads::OnlyAsTheReferenceDoes
                 },
@@ -276,6 +285,38 @@ impl StatesBytesInUse for DisksWithPartitionTables {
         }
         Ok(BytesInUse::Stated)
     }
+}
+
+fn tables_named_unless_sound(
+    disk: &Object<'_>,
+    tables: TablesToRead,
+    left_by_a_switch: &[LeftByASwitch],
+) -> Result<Vec<PartitionTable>, InputError> {
+    if tables == TablesToRead::OnTheWholeDisk {
+        return tables_marked_and_not_left_by_a_switch(disk, left_by_a_switch);
+    }
+    let ends_with_a_table_of_its_own = !left_by_a_switch
+        .contains(&LeftByASwitch::GuidPartitionTable)
+        && holds_a_guid_header(disk, tables)?;
+    Ok(if ends_with_a_table_of_its_own {
+        vec![PartitionTable::Guid]
+    } else {
+        Vec::new()
+    })
+}
+
+const TABLES_THAT_GIVE_A_DISK_ITS_KIND: [(ObjectKind, PartitionTable); 3] = [
+    (ObjectKind::MasterBootRecord, PartitionTable::BootRecord),
+    (ObjectKind::GuidPartitionTable, PartitionTable::Guid),
+    (ObjectKind::ApplePartitionMap, PartitionTable::Apple),
+];
+
+pub fn is_judged_by_its_module(kind: ObjectKind, disk: &Object<'_>) -> Result<bool, InputError> {
+    let marked = tables_marked_and_not_left_by_a_switch(disk, &[])?;
+    let its_table_is_marked = TABLES_THAT_GIVE_A_DISK_ITS_KIND
+        .iter()
+        .any(|(given, table)| *given == kind && marked.contains(table));
+    Ok(its_table_is_marked || is_a_marked_piece_that_leads_nowhere(disk)?)
 }
 
 struct NothingToRead;

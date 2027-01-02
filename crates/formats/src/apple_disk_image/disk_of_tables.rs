@@ -4,10 +4,14 @@ use crate::apple_disk_image::block_table::{BlockTable, Holding, SECTOR_BYTES};
 use crate::apple_disk_image::image_of_runs::{ImageOfRuns, Placed, ReadingState};
 use crate::apple_disk_image::volumes_of_the_disk::every_volume_is_shown_by_a_table;
 use crate::charged_list::ChargedList;
+use crate::facts::PartitionTable;
 use crate::held_bytes::BoundedMemory;
 use crate::object::{Object, ReadingCharged, Regenerable as _};
+use crate::partition_tables::{SoundDisk, tables_marked_and_not_left_by_a_switch};
 
 const UNITS_FOR_A_RUN_PLACED: u64 = 2;
+const FREE_BYTES_READ_FOR_EACH_BYTE: u64 = 16;
+const FREE_BYTES_READ_IN_ANY_IMAGE: u64 = 1 << 20;
 const UNITS_FOR_AN_ITEM_SORTED_AT_EACH_DEPTH: u64 = 2;
 
 pub struct DiskOfTables {
@@ -31,7 +35,7 @@ impl OnTheDisk {
 }
 
 pub enum DiskSeen<'o> {
-    ShownByItsTables,
+    ShownByItsTables(Vec<PartitionTable>),
     MoreThanItsTables(Box<ImageOfRuns<'o>>),
     TablesInNoOrder,
     NoRoom,
@@ -147,13 +151,39 @@ impl DiskOfTables {
             tables,
             image.length(),
         )?;
+        let named = if is_shown && tables.len() > 1 {
+            tables_not_read_alike(
+                &Object::borrowed(&disk, image.work()),
+                image.length(),
+                memory,
+            )?
+        } else {
+            Vec::new()
+        };
         disk.release_reading_state();
         Ok(if is_shown {
-            DiskSeen::ShownByItsTables
+            DiskSeen::ShownByItsTables(named)
         } else {
             DiskSeen::MoreThanItsTables(Box::new(disk))
         })
     }
+}
+
+fn tables_not_read_alike(
+    disk: &Object<'_>,
+    bytes_of_the_image: u64,
+    memory: &BoundedMemory,
+) -> Result<Vec<PartitionTable>, InputError> {
+    let tables = tables_marked_and_not_left_by_a_switch(disk, &[])?;
+    let most_beside_partitions = bytes_of_the_image
+        .saturating_mul(FREE_BYTES_READ_FOR_EACH_BYTE)
+        .max(FREE_BYTES_READ_IN_ANY_IMAGE);
+    if tables.is_empty()
+        || SoundDisk::read_alike_by_every_reader(disk, most_beside_partitions, memory)?.is_some()
+    {
+        return Ok(Vec::new());
+    }
+    Ok(tables)
 }
 
 fn charge_sorting(image: &Object<'_>, items: usize) -> Result<(), InputError> {

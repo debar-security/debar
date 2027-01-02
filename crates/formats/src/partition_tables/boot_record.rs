@@ -6,7 +6,7 @@ use crate::object::Object;
 use crate::partition_tables::linux_kernel;
 
 pub const SECTOR_BYTES: u64 = 512;
-const ENTRIES_AT: u64 = 446;
+pub const ENTRIES_AT: u64 = 446;
 const ENTRY_BYTES: usize = 16;
 const ENTRIES: usize = 4;
 const MARK_AT: usize = ENTRY_BYTES * ENTRIES;
@@ -85,6 +85,23 @@ impl Entry {
         self.holds == NOTHING && (self.first == 0 || self.sectors == 0)
     }
 
+    pub const fn lists_no_sector_at_all(&self) -> bool {
+        self.holds == NOTHING && self.sectors == 0
+    }
+
+    pub const fn window(&self) -> ObjectWindow {
+        self.window_behind(0)
+    }
+
+    pub const fn window_behind(&self, sector: u64) -> ObjectWindow {
+        ObjectWindow {
+            offset: sector
+                .saturating_add(self.first)
+                .saturating_mul(SECTOR_BYTES),
+            length: self.sectors.saturating_mul(SECTOR_BYTES),
+        }
+    }
+
     const fn lists_no_sector(&self) -> bool {
         self.says_nothing() || self.sectors == 0 && !self.is_extended()
     }
@@ -139,6 +156,10 @@ impl BootRecord {
             is_marked: bytes.get(MARK_AT..) == Some(MARK),
             is_marked_the_other_way_round: bytes.get(MARK_AT..) == Some(MARK_THE_OTHER_WAY_ROUND),
         }))
+    }
+
+    pub const fn is_marked_either_way(&self) -> bool {
+        self.is_marked || self.is_marked_the_other_way_round
     }
 
     pub fn is_blank_at(disk: &Object<'_>, at: u64) -> Result<bool, InputError> {
@@ -203,8 +224,7 @@ impl BootRecord {
                     .iter()
                     .any(|entry| entry.sectors != 0 && starts_there(entry))
         };
-        (self.is_marked || self.is_marked_the_other_way_round)
-            && lists_something_there(|entry| entry.first)
+        self.is_marked_either_way() && lists_something_there(|entry| entry.first)
             || self.is_marked_the_other_way_round
                 && lists_something_there(Entry::first_the_other_way_round)
     }

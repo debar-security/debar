@@ -10,7 +10,7 @@ mod list_characters;
 mod listed_data;
 mod order_of_equal_runs;
 mod partition_checksum;
-mod partition_recognised;
+pub mod partition_recognised;
 mod property_list;
 mod run_decoder;
 pub(crate) mod trailer;
@@ -308,7 +308,11 @@ impl<'o> DiskImage<'o> {
             .disk
             .seen_whole(self.sectors_of_the_disk, &image, &memory)
         {
-            Ok(DiskSeen::ShownByItsTables) => Ok(()),
+            Ok(DiskSeen::ShownByItsTables(tables)) => {
+                let named = tables.into_iter().map(Fact::MarkedPartitionTable);
+                self.pending.extend(named.map(ModuleOutput::Fact));
+                Ok(())
+            }
             Ok(DiskSeen::MoreThanItsTables(disk)) => {
                 let owed = context.content_owed();
                 let disk = disk.lying_where_its_tables_do(context.accounts());
