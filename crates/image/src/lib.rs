@@ -44,12 +44,14 @@ mod type_magic;
 mod unwanted_categories;
 mod url_rules;
 mod what_may_follow;
+mod written_behind;
+mod written_forms;
 mod x86_instruction_records;
 
 pub use backtracking_program::{
-    BacktrackingNotCompiled, BacktrackingProgram, BacktrackingProgramMalformed,
-    DEEPEST_NESTED_ASSERTION, Instruction as BacktrackingInstruction, LARGEST_BACKTRACKING_PROGRAM,
-    LookInstruction, MOST_CAPTURE_GROUPS, RepeatedByte, compile_backtracking,
+    BacktrackingNotCompiled, BacktrackingProgram, BacktrackingProgramMalformed, FrameInstruction,
+    Instruction as BacktrackingInstruction, LARGEST_BACKTRACKING_PROGRAM, MOST_CAPTURE_GROUPS,
+    RepeatedByte, compile_backtracking,
 };
 pub use builder::{BuildError, HashBucket, HashEntryId, ImageBuilder};
 pub use byte_rarity::rarity_of_any_byte;
@@ -68,8 +70,8 @@ pub use expression_automata::{
     compile_text_read_backwards,
 };
 pub use expression_tree::{
-    Assertion, ExpressionTree, Greed, LookDirection, NeededByte, NeedsBacktracking, TreeRepetition,
-    byte_set_hir,
+    Assertion, CaseFolding, ExpressionTree, Greed, LookDirection, NeededByte, NeedsBacktracking,
+    TreeCondition, TreeConditional, TreeRepetition, byte_set_hir,
 };
 pub use hash_partition::{HashPartition, HeldHashPartition, PartitionKey, PartitionMalformed};
 pub use icon_signatures::{ICON_METRIC_POINTS, IconGroups, IconMetrics, IconPoint, IconSignature};
@@ -150,6 +152,7 @@ pub use url_rules::{
     RecordedEnding, RecordedUrlPattern, UrlList, UrlPattern, UrlRule, UrlRuleRecord, UrlRules,
     UrlRulesNotBuilt, UrlVerdict,
 };
+pub use written_forms::{PropertyFamily, Shorthand, WrittenForm, WrittenProperty};
 pub use x86_instruction_records::{
     LARGEST_X86_INSTRUCTION_RECORD, X86_OPERATIONS, X86InstructionPlaces, X86InstructionRecord,
     X86OperandKindNumbers, X86OperandPlaces, X86OperandSizeNumbers, X86Operation,

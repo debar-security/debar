@@ -210,6 +210,13 @@ impl ByteSet {
         self
     }
 
+    pub(crate) fn has_nothing_in_common_with(&self, other: &Self) -> bool {
+        self.0
+            .iter()
+            .zip(other.0)
+            .all(|(own, other)| own & other == 0)
+    }
+
     #[must_use]
     pub(crate) fn shared_with(mut self, other: &Self) -> Self {
         for (slot, kept) in self.0.iter_mut().zip(other.0) {

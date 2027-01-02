@@ -471,7 +471,8 @@ mod tests {
     use std::ops::ControlFlow;
 
     use debar_image::{
-        BacktrackingProgram, ByteSet, ExpressionTree, Greed, TreeRepetition, compile_backtracking,
+        BacktrackingProgram, ByteSet, CaseFolding, ExpressionTree, Greed, TreeRepetition,
+        compile_backtracking,
     };
     use debar_platform::input::{InputError, ObjectBytes};
 
@@ -622,7 +623,7 @@ mod tests {
             any_dots,
             ExpressionTree::Backreference {
                 group: 1,
-                caseless: false,
+                folding: CaseFolding::None,
             },
         ]))
         .unwrap();

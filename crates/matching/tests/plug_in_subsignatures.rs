@@ -10,7 +10,7 @@
 use std::num::NonZeroU32;
 
 use debar_image::{
-    ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContainerSignature,
+    ByteComparison, ByteEncoding, ByteOrder, ByteSet, CaseFolding, Category, ContainerSignature,
     ContentSubsignature, CountComparison, CountTest, EntryNameAutomaton, ExecutableAnchor,
     Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed,
     Image, ImageBuilder, InclusiveRange, Indicator, KindCondition, KindDescription,
@@ -1493,7 +1493,7 @@ fn a_group_cut_short_by_a_backtracking_bound_is_matched_again_as_a_fresh_scan_ma
         ExpressionTree::literal(b"a="),
         ExpressionTree::Backreference {
             group: 1,
-            caseless: false,
+            folding: CaseFolding::None,
         },
     ]);
     let image = image_of(
@@ -1543,7 +1543,7 @@ fn a_regular_expression_with_a_backreference_matches_through_the_image() {
         ExpressionTree::literal(b"="),
         ExpressionTree::Backreference {
             group: 1,
-            caseless: false,
+            folding: CaseFolding::None,
         },
     ]);
     let signature = || with_expression(leaf(1), backtracking(tree.clone()));
@@ -1660,7 +1660,7 @@ fn large_object_signatures() -> Vec<Signature> {
         ExpressionTree::literal(b"="),
         ExpressionTree::Backreference {
             group: 1,
-            caseless: false,
+            folding: CaseFolding::None,
         },
     ]);
     vec![
@@ -2151,7 +2151,7 @@ fn a_read_that_fails_in_a_search_with_a_backreference_is_not_taken_for_no_match(
         ExpressionTree::literal(b"="),
         ExpressionTree::Backreference {
             group: 1,
-            caseless: false,
+            folding: CaseFolding::None,
         },
     ]));
     let image = image_of(&[with_expression(leaf(1), repeated_word)], None);

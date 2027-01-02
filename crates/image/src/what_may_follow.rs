@@ -2,6 +2,7 @@ use crate::expression_tree::{Assertion, ExpressionTree, Greed, LookDirection};
 use crate::model::ByteSet;
 
 const NEWLINE: u8 = b'\n';
+const CARRIAGE_RETURN: u8 = b'\r';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WhatFollows {
@@ -30,14 +31,24 @@ impl WhatFollows {
         }
     }
 
+    fn whichever_of(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::SureToMatch, Self::SureToMatch) => Self::SureToMatch,
+            _ => Self::OnlyBefore(self.next_bytes().with(&other.next_bytes())),
+        }
+    }
+
     fn if_next_is_in(self, allowed: &ByteSet) -> Self {
         Self::OnlyBefore(self.next_bytes().shared_with(allowed))
     }
 
     pub(crate) fn behind(self, item: &ExpressionTree) -> Self {
         match item {
-            ExpressionTree::Empty => self,
+            ExpressionTree::Empty | ExpressionTree::Defined(_) | ExpressionTree::MatchStart => self,
             ExpressionTree::Byte(set) => Self::OnlyBefore(*set),
+            ExpressionTree::LineBreakOr(set) => {
+                Self::OnlyBefore(set.with(&ByteSet::of([CARRIAGE_RETURN])))
+            }
             ExpressionTree::Concat(items) => items.iter().rev().fold(self, Self::behind),
             ExpressionTree::Alternation(branches) => branches
                 .iter()
@@ -52,10 +63,17 @@ impl WhatFollows {
                     _ => once,
                 }
             }
-            ExpressionTree::Capture { item, .. } | ExpressionTree::Atomic(item) => {
-                self.behind(item)
+            ExpressionTree::Capture { item, .. }
+            | ExpressionTree::Written { item, .. }
+            | ExpressionTree::Atomic(item) => self.behind(item),
+            ExpressionTree::Backreference { .. }
+            | ExpressionTree::BackreferenceToTheFirstCaptured { .. }
+            | ExpressionTree::Call { .. } => Self::anything(),
+            ExpressionTree::Conditional(conditional) => {
+                let yes = self.behind(&conditional.yes);
+                let no = conditional.no.as_ref().map_or(self, |no| self.behind(no));
+                yes.whichever_of(no)
             }
-            ExpressionTree::Backreference { .. } => Self::anything(),
             ExpressionTree::Assertion(assertion) => match assertion {
                 Assertion::SubjectEnd => self.if_next_is_in(&ByteSet::of([])),
                 Assertion::SubjectEndOrBeforeFinalNewline | Assertion::LineEnd => {
@@ -64,7 +82,10 @@ impl WhatFollows {
                 Assertion::SubjectStart
                 | Assertion::LineStartNotAtSubjectEnd
                 | Assertion::WordBoundary
-                | Assertion::NotWordBoundary => Self::OnlyBefore(self.next_bytes()),
+                | Assertion::NotWordBoundary
+                | Assertion::NotWhereTheMatchStarted
+                | Assertion::NotWhereTheSearchStarted
+                | Assertion::WhereTheSearchStarted => Self::OnlyBefore(self.next_bytes()),
             },
             ExpressionTree::Lookaround {
                 direction: LookDirection::Ahead,

@@ -1,15 +1,16 @@
 use debar_image::{Assertion, ExpressionTree};
 
-use crate::regular_expression_classes::{
-    ByteClass, horizontal_space, space_bytes, vertical_space, word_bytes,
-};
 use crate::regular_expression_items::{Item, Reference, ReferenceTarget};
 use crate::regular_expression_numbers::{
     LARGEST_GROUP_NUMBER, blanks_at_the_start, counted_repetition, number_at_the_start,
 };
 use crate::regular_expression_options::Options;
-use crate::regular_expression_reader::{Atom, NEWLINE, Reader};
-use crate::regular_expression_syntax::{MalformedRegularExpression, UnsupportedConstruct};
+use crate::regular_expression_reader::{Atom, Reader};
+use crate::regular_expression_settings::{any_byte, horizontal_spaces, vertical_spaces};
+use crate::regular_expression_syntax::MalformedRegularExpression;
+use crate::regular_expression_written_bytes::WrittenBytes;
+use crate::regular_expression_zero_width::{subject_end, subject_start};
+use crate::unicode_properties::property_named;
 
 const FURTHER_OCTAL_DIGITS: usize = 2;
 const HEXADECIMAL_DIGITS: usize = 2;
@@ -18,7 +19,7 @@ const CONTROL_BIT: u8 = 0x40;
 
 pub(crate) enum DataEscape {
     Byte(u8),
-    Bytes(ByteClass),
+    Bytes(WrittenBytes),
 }
 
 impl<'p> Reader<'p> {
@@ -26,100 +27,83 @@ impl<'p> Reader<'p> {
         &mut self,
         options: Options,
     ) -> Result<Atom<'p>, MalformedRegularExpression> {
-        let fixed = |assertion| {
-            Ok(Atom::Fixed(Item::ZeroWidth(ExpressionTree::Assertion(
-                assertion,
-            ))))
-        };
+        let zero_width = self.zero_width(options);
+        let fixed = |tree| Ok(Atom::Fixed(Item::ZeroWidth(tree)));
         let letter = self
             .peek()
             .ok_or(MalformedRegularExpression::MalformedEscape)?;
         let item = match letter {
             b'1'..=b'9' => return self.digits_escape(options),
-            b'b' => {
+            b'b' | b'B' => {
                 self.advance(1);
-                return fixed(Assertion::WordBoundary);
-            }
-            b'B' => {
-                self.advance(1);
-                return fixed(Assertion::NotWordBoundary);
+                return fixed(zero_width.word_boundary(letter == b'b'));
             }
             b'A' => {
                 self.advance(1);
-                return fixed(Assertion::SubjectStart);
+                return fixed(subject_start());
             }
             b'z' => {
                 self.advance(1);
-                return fixed(Assertion::SubjectEnd);
+                return fixed(subject_end());
             }
             b'Z' => {
                 self.advance(1);
-                return fixed(Assertion::SubjectEndOrBeforeFinalNewline);
+                return fixed(zero_width.subject_end_or_before_final_newline());
             }
             b'G' => {
                 self.advance(1);
-                self.note(UnsupportedConstruct::ContinuationAnchor);
-                return Ok(Atom::Fixed(Item::Unsupported));
+                return fixed(ExpressionTree::Assertion(Assertion::WhereTheSearchStarted));
+            }
+            b'K' if self.lookarounds_open > 0 => {
+                return Err(MalformedRegularExpression::MatchStartResetInALookaround);
             }
             b'K' => {
                 self.advance(1);
-                self.note(UnsupportedConstruct::MatchStartReset);
-                return Ok(Atom::Fixed(Item::Unsupported));
+                return Ok(Atom::Fixed(Item::MatchStart));
             }
             b'g' | b'k' => {
                 self.advance(1);
                 return self.reference_escape(letter, options);
             }
-            b'R' => {
-                self.note(UnsupportedConstruct::NewlineSequence);
-                Item::Unsupported
-            }
-            b'X' => {
-                self.note(UnsupportedConstruct::UnicodeProperty);
-                Item::Unsupported
-            }
-            b'C' => Item::Byte(ByteClass::default().complement()),
+            b'R' => Item::LineBreak(self.settings.line_breaks),
+            b'X' => Item::CharacterCluster,
+            b'C' => Item::Byte(any_byte()),
             b'N' => {
                 let after = self.rest().get(1..).unwrap_or_default();
                 if after.first() == Some(&b'{') && counted_repetition(after)?.is_none() {
                     return Err(MalformedRegularExpression::UnknownEscape(letter));
                 }
-                Item::Byte(ByteClass::of([NEWLINE]).complement())
+                Item::Byte(self.settings.not_the_newline())
             }
             _ => {
-                return Ok(Atom::Repeatable(Item::Byte(match self.data_escape()? {
-                    DataEscape::Byte(byte) => ByteClass::of_the_letter(byte, options.caseless),
-                    DataEscape::Bytes(bytes) => bytes,
-                })));
+                return Ok(Atom::Repeatable(Item::Byte(
+                    match self.data_escape(options)? {
+                        DataEscape::Byte(byte) => self.settings.folded(byte, options).into(),
+                        DataEscape::Bytes(bytes) => bytes,
+                    },
+                )));
             }
         };
         self.advance(1);
         Ok(Atom::Repeatable(item))
     }
 
-    pub(crate) fn data_escape(&mut self) -> Result<DataEscape, MalformedRegularExpression> {
+    pub(crate) fn data_escape(
+        &mut self,
+        options: Options,
+    ) -> Result<DataEscape, MalformedRegularExpression> {
         let letter = self
             .next()
             .ok_or(MalformedRegularExpression::MalformedEscape)?;
-        let one_of = |bytes: ByteClass, negated: bool| {
-            Ok(DataEscape::Bytes(if negated {
-                bytes.complement()
-            } else {
-                bytes
-            }))
-        };
+        let negated = letter.is_ascii_uppercase();
+        let one_of = |bytes: WrittenBytes| Ok(DataEscape::Bytes(bytes));
         let byte = match letter {
-            b'd' | b'D' => {
-                return one_of(ByteClass::of(b'0'..=b'9'), letter == b'D');
-            }
-            b'w' | b'W' => return one_of(word_bytes(), letter == b'W'),
-            b's' | b'S' => return one_of(space_bytes(), letter == b'S'),
-            b'h' | b'H' => return one_of(horizontal_space(), letter == b'H'),
-            b'v' | b'V' => return one_of(vertical_space(), letter == b'V'),
-            b'p' | b'P' => {
-                self.skip_the_property()?;
-                return one_of(ByteClass::default(), false);
-            }
+            b'd' | b'D' => return one_of(self.settings.digits(options, negated)),
+            b'w' | b'W' => return one_of(self.settings.words(options, negated)),
+            b's' | b'S' => return one_of(self.settings.spaces(options, negated)),
+            b'h' | b'H' => return one_of(horizontal_spaces(negated)),
+            b'v' | b'V' => return one_of(vertical_spaces(negated)),
+            b'p' | b'P' => return one_of(self.property(options, negated)?),
             b'n' => b'\n',
             b'r' => b'\r',
             b't' => b'\t',
@@ -152,17 +136,30 @@ impl<'p> Reader<'p> {
         Ok(DataEscape::Byte(byte))
     }
 
-    fn skip_the_property(&mut self) -> Result<(), MalformedRegularExpression> {
-        self.note(UnsupportedConstruct::UnicodeProperty);
-        let is_named = match self.next() {
-            Some(b'{') => self.skip_past(b'}'),
-            letter => letter.is_some_and(|letter| letter.is_ascii_alphabetic()),
-        };
-        if is_named {
-            Ok(())
+    fn property(
+        &mut self,
+        options: Options,
+        negated: bool,
+    ) -> Result<WrittenBytes, MalformedRegularExpression> {
+        let first = self
+            .next()
+            .ok_or(MalformedRegularExpression::MalformedEscape)?;
+        let name = if first == b'{' {
+            let length = self
+                .rest()
+                .iter()
+                .position(|byte| *byte == b'}')
+                .ok_or(MalformedRegularExpression::MalformedEscape)?;
+            let name = self.rest().get(..length).unwrap_or_default();
+            self.advance(length.saturating_add(1));
+            name.to_vec()
+        } else if first.is_ascii_alphabetic() {
+            vec![first]
         } else {
-            Err(MalformedRegularExpression::MalformedEscape)
-        }
+            return Err(MalformedRegularExpression::MalformedEscape);
+        };
+        property_named(&name, options.caseless, negated)
+            .ok_or(MalformedRegularExpression::UnknownProperty)
     }
 
     fn hexadecimal(&mut self) -> Result<u8, MalformedRegularExpression> {
@@ -233,24 +230,25 @@ impl<'p> Reader<'p> {
             return Ok(self.reference(ReferenceTarget::Number(number), options));
         }
         let byte = self.octal()?;
-        Ok(Atom::Repeatable(Item::Byte(ByteClass::of_the_letter(
-            byte,
-            options.caseless,
-        ))))
+        Ok(Atom::Repeatable(Item::Byte(
+            self.settings.folded(byte, options).into(),
+        )))
     }
 
     pub(crate) fn reference(&mut self, target: ReferenceTarget<'p>, options: Options) -> Atom<'p> {
         self.refer_to(target);
         let within_its_group = match target {
-            ReferenceTarget::Number(group) => self.open_groups.contains(&group),
+            ReferenceTarget::Number(group) => {
+                self.open_groups.iter().any(|open| open.number == group)
+            }
             ReferenceTarget::Name(name) => self
                 .open_groups
                 .iter()
-                .any(|group| self.names.name_of(*group) == Some(name)),
+                .any(|open| self.names.name_of(open.number) == Some(name)),
         };
         Atom::Repeatable(Item::Reference(Reference {
             target,
-            caseless: options.caseless,
+            folding: self.settings.folding(options),
             within_its_group,
         }))
     }
@@ -282,9 +280,7 @@ impl<'p> Reader<'p> {
                     }
                     None => ReferenceTarget::Name(self.name_ending_with(terminator)?),
                 };
-                self.refer_to(target);
-                self.note(UnsupportedConstruct::Recursion);
-                Ok(Atom::Repeatable(Item::Unsupported))
+                Ok(self.call(target))
             }
             Some(b'{') => {
                 self.advance(1);

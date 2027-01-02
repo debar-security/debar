@@ -76,7 +76,7 @@ use debar_formats::{
     executable_icons,
 };
 use debar_image::{
-    ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContentSubsignature,
+    ByteComparison, ByteEncoding, ByteOrder, ByteSet, CaseFolding, Category, ContentSubsignature,
     CountComparison, CountTest, Digest, EmbeddedObject, EngineFeature, Expression,
     ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, FoundAtAnOffset,
     FoundBy, Greed, GroupMalformed, HashPurpose, HashSignature, HashedSize, HeldStarts, HookRules,
@@ -2984,7 +2984,7 @@ fn every_partition_of_a_run_of_a() -> ExpressionTree {
         repeated(1, captured(repeated(1, byte(b'a')))),
         ExpressionTree::Backreference {
             group: 1,
-            caseless: false,
+            folding: CaseFolding::None,
         },
         byte(b'b'),
     ])
@@ -3019,7 +3019,7 @@ fn a_run_that_what_follows_cannot_begin_with_takes_no_steps(requirement: &str) {
         captured(byte(b'a')),
         ExpressionTree::Backreference {
             group: 1,
-            caseless: false,
+            folding: CaseFolding::None,
         },
     ]);
     let image = backtracking_image(spaces_then_a_doubled_letter);
@@ -3320,7 +3320,7 @@ fn whole_object_image() -> Vec<u8> {
         byte(b'='),
         ExpressionTree::Backreference {
             group: 1,
-            caseless: false,
+            folding: CaseFolding::None,
         },
     ]);
     let tail_length = u32::try_from(TAIL.len()).unwrap();
@@ -3685,7 +3685,7 @@ fn a_bound_reached_before_the_scan_time_is_named_with_it(requirement: &str) {
         repeated(0, byte(b'.')),
         ExpressionTree::Backreference {
             group: 1,
-            caseless: false,
+            folding: CaseFolding::None,
         },
     ]);
     let image = logical_image(&[
@@ -3752,7 +3752,7 @@ fn backreference_across_pages_image() -> Vec<u8> {
         repeated(0, byte(b'.')),
         ExpressionTree::Backreference {
             group: 1,
-            caseless: false,
+            folding: CaseFolding::None,
         },
     ]);
     logical_image_and_bodies(

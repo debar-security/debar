@@ -72,45 +72,14 @@ fn forms_the_backtracking_or_the_linear_matcher_runs_compile() {
             r"(a(?<=(b)\2)b)",
             r"(?<m>(?<n>a)(?<=\k<n>)b)",
             r"(a+)(?<=(?=\1)b)",
-        ],
-    );
-}
-
-#[test]
-fn forms_debar_does_not_support_are_left_out_when_the_signature_format_loads_them() {
-    all_are(
-        &Read::LeftOut,
-        &[
-            r"(*UTF)\x{100}",
             "(*UCP)a",
-            "(*ANYCRLF)a",
             "(*LIMIT_MATCH=1)a",
-            "a(*COMMIT)b(*PRUNE:n)(*SKIP)(*THEN)",
-            "a(*ACCEPT)?b(*:n)",
             "a(*F)",
+            r"(?<!(*F)\1?)(b*)",
             "(*pla:(a)b)c",
             "(*sr:a)b",
-            "(*napla:a)b(?*c)(?<*d)",
-            "(a)(*scs:(1)b)",
-            r"(a)\g<1>",
-            r"(a)\g'1'",
-            r"(a)\g<-1>",
-            r"(?<n>a)\g<n>",
-            r"\g<+1>(a)",
-            r"\g<0>?a",
-            "(a)(?1)(?R)(?+1)(b)(?-1)",
-            "(?<n>a)(?&n)(?P>n)",
-            "(a)?(?(1)b|c)",
-            "(?(?=a)b|c)",
             "(?(DEFINE)(a))b",
             "(?(VERSION>=10)a|b)",
-            "(?(?#c)(?<=a)b)",
-            "(?(*plb:a)b|c)",
-            "(?(*positive_lookbehind:a)b|c)",
-            r"(?x)(?(?C1) \E(?#c)(*nla:a)b|c)",
-            "(?(?#c)(?!a)(?(?=b)c)|d)",
-            r"a\Kb",
-            r"\Ga",
             r"\R",
             r"\X",
             r"\p{Lu}\PL[\p{L}]",
@@ -122,6 +91,46 @@ fn forms_debar_does_not_support_are_left_out_when_the_signature_format_loads_the
             "(?J)(?<n>a)|(?<n>b)",
             "(?aD)(?a)(?aP-aW)a",
             "(?r)a(?-r)",
+            "(*CR)a$",
+            r"(a)\g<1>",
+            r"(a)\g'1'",
+            r"(a)\g<-1>",
+            r"(?<n>a)\g<n>",
+            r"\g<+1>(a)",
+            r"\g<0>?a",
+            "(a)(?1)(?R)(?+1)(b)(?-1)",
+            "(?<n>a)(?&n)(?P>n)",
+            "(a){0}(?1)",
+            "(?:(a){0})*(?1)",
+            "(?(VERSION>=11)(a)|b)(?1)",
+            "(a)?(?(1)b|c)",
+            "(?(?=a)b|c)",
+            "(?(?#c)(?<=a)b)",
+            "(?(*plb:a)b|c)",
+            "(?(*positive_lookbehind:a)b|c)",
+            r"(?x)(?(?C1) \E(?#c)(*nla:a)b|c)",
+            "(?(?#c)(?!a)(?(?=b)c)|d)",
+            r"a\Kb",
+            r"\Ga",
+            "(*NO_JIT)(*NOTEMPTY)(*BSR_ANYCRLF)a*",
+        ],
+    );
+}
+
+#[test]
+fn forms_debar_does_not_support_are_left_out_when_the_signature_format_loads_them() {
+    all_are(
+        &Read::LeftOut,
+        &[
+            r"(*UTF)\x{100}",
+            "(*CRLF)a",
+            "(*ANYCRLF)a",
+            "(*ANY)a",
+            "a(*COMMIT)b(*PRUNE:n)(*SKIP)(*THEN)",
+            "a(*ACCEPT)?b(*:n)",
+            "(*napla:a)b(?*c)(?<*d)",
+            "(a)(*scs:(1)b)",
+            "(?(DEFINE)(a(*COMMIT)))(?1)",
         ],
     );
 }
@@ -131,6 +140,9 @@ fn an_expression_the_signature_format_refuses_is_malformed() {
     all_are(
         &Read::Malformed,
         &[
+            r"(a|(?<=(?1))b)",
+            r"(a(?(DEFINE)(b(?<=(?1)))))",
+            r"(?(DEFINE)a|b)",
             "*a",
             "a**",
             "a+?+",
@@ -240,4 +252,18 @@ fn nesting_up_to_its_bound_is_read_and_past_it_is_malformed() {
         assert_eq!(read(&nested(opening, 251)), Read::Malformed, "{opening}");
     }
     assert_eq!(read(&"(".repeat(32_000)), Read::Malformed);
+}
+
+#[test]
+fn an_expression_whose_names_stand_for_too_many_groups_is_malformed() {
+    let named = |groups, references| {
+        [
+            "(?J)".to_owned(),
+            "(?<n>a)".repeat(groups),
+            r"\k<n>".repeat(references),
+        ]
+        .concat()
+    };
+    all_are(&Read::Compiled, &[&named(20, 20)]);
+    all_are(&Read::Malformed, &[&named(400, 400)]);
 }

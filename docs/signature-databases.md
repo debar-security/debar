@@ -50,9 +50,22 @@ A logical signature that holds when nothing in it matches, such as one whose who
 | `.ioc` | a document that declares an encoding Debar does not know, below |
 | `.pwdb` | passwords to try on archives |
 | `.cat` | security catalogues |
-| in a `.ldb` or `.ldu` file | a regular expression with a recursion or subroutine call (`(?1)`, `\g<1>`), a conditional group, `\K`, `\G`, `\R`, `\X`, a Unicode property, a control verb or anything else written `(*...)`, a callout, a quantified assertion, or an inline option other than `i`, `m`, `s`, `x`, `xx` and `U` |
+| in a `.ldb` or `.ldu` file | a regular expression of a form that waits, below |
 | a line in a `.cfg` file | one turning on a check that is off by default and that Debar does not make: `PE` bit `0x80` or `OTHER` bit `0x40` |
 | in a `.cbc` file | not yet: a program that uses a call Debar does not answer yet or an operation it does not support yet; one attached to anything but a trigger or a Windows executable: a PDF, an ELF or Mach-O executable, every file before its kind is known, or the loading of the databases. A program of a format, or that declares calls or engine values, beyond those this Debar knows. Also one whose trigger holds what this table lists for a `.ldb` file. A program proven to do nothing is accepted anywhere |
+
+The forms of a regular expression that wait, each with the reason:
+
+| Form | Written | Why it waits |
+| --- | --- | --- |
+| Control verbs | `(*COMMIT)`, `(*PRUNE)`, `(*SKIP)`, `(*THEN)`, `(*ACCEPT)`, with or without a name | They decide which other ways through the expression are still tried, across every group and call around them |
+| Text as Unicode characters | `(*UTF)` | A file is bytes: one that is not UTF-8 needs a rule of its own, and a class would hold characters, not bytes |
+| Newlines of more than one byte | `(*CRLF)`, `(*ANYCRLF)`, `(*ANY)` | `.`, `^`, `$` and `\N` would look at two bytes at once; `(*CR)`, `(*LF)` and `(*NUL)` are read |
+| Non-atomic assertions | `(*napla:...)`, `(*naplb:...)`, `(?*...)`, `(?<*...)` and their long names | The ways through them stay open after they match |
+| Scan of captured text | `(*scs:(1)...)`, `(*scan_substring:(1)...)` | It matches inside what a group captured, a second text beside the file's |
+| Very many copies | `(a)\1{65535}` | A counted repeat of anything but one byte, class, `\R` or `\X` is written out copy by copy, and an expression that then takes more than 65,536 instructions is refused as too large |
+
+Every other form the signature format reads, calls and recursion, conditions, `\K`, `\G`, `\R`, `\X`, character properties, callouts and spelled-out assertions among them, is compiled.
 
 A scanner without these would call a file clean that they would detect. So a compile that meets one of yours is refused, naming each file, and for a signature program the calls and places not built yet that it needs, and `debar update` leaves the image in use as it was. To go on without them, remove them, or accept the loss with `--skip-unsupported-signatures` for `debar-compiler` or `update.skip-unsupported-signatures = true` for `debar update`.
 

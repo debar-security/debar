@@ -8,8 +8,9 @@
 )]
 
 use debar_image::{
-    Assertion, BacktrackingProgram, ByteSet, ExpressionMatches, ExpressionTree, Greed,
-    LookDirection, TreeRepetition, compile_backtracking,
+    Assertion, BacktrackingNotCompiled, BacktrackingProgram, ByteSet, CaseFolding,
+    ExpressionMatches, ExpressionTree, Greed, LookDirection, TreeCondition, TreeConditional,
+    TreeRepetition, compile_backtracking,
 };
 use debar_matching::{
     BacktrackingBound, BacktrackingBounds, BacktrackingSearch, backtracking_search,
@@ -61,7 +62,7 @@ fn capture(group: u32, item: ExpressionTree) -> ExpressionTree {
 fn reference(group: u32) -> ExpressionTree {
     ExpressionTree::Backreference {
         group,
-        caseless: false,
+        folding: CaseFolding::None,
     }
 }
 
@@ -140,7 +141,7 @@ fn a_caseless_backreference_ignores_ascii_case() {
         capture(1, bytes(b"ab")),
         ExpressionTree::Backreference {
             group: 1,
-            caseless: true,
+            folding: CaseFolding::AsciiLetters,
         },
     ]);
     assert_eq!(found(&tree, b"abAB"), Some((0, 4)));
@@ -973,4 +974,350 @@ fn a_repeat_with_a_maximum_takes_no_more_of_a_run_seen_to_be_longer() {
     let subject = [vec![b'a'; 40], b"b".to_vec()].concat();
 
     assert_eq!(found(&tree, &subject), Some((0, 20)));
+}
+
+fn call(group: u32) -> ExpressionTree {
+    ExpressionTree::Call { group }
+}
+
+fn either(first: ExpressionTree, second: ExpressionTree) -> ExpressionTree {
+    alternation(vec![first, second])
+}
+
+fn optional(item: ExpressionTree) -> ExpressionTree {
+    repeat(item, 0, Some(1), Greed::Greedy)
+}
+
+#[test]
+fn a_call_gives_back_what_the_groups_had_captured_before_it() {
+    let first_or_b = capture(1, either(capture(2, bytes(b"a")), bytes(b"b")));
+    let tree = concat(vec![first_or_b, call(1), reference(2), bytes(b"z")]);
+
+    assert_eq!(found(&tree, b"abaz"), Some((0, 4)));
+    assert_eq!(found(&tree, b"baaz"), None);
+}
+
+#[test]
+fn a_call_whose_match_does_not_go_on_is_tried_in_its_other_ways() {
+    let tree = concat(vec![
+        capture(1, either(bytes(b"a"), bytes(b"ab"))),
+        call(1),
+        bytes(b"c"),
+    ]);
+
+    assert_eq!(found(&tree, b"aabc"), Some((0, 4)));
+    assert_eq!(found(&tree, b"ababc"), Some((0, 5)));
+}
+
+#[test]
+fn a_group_that_calls_itself_matches_what_is_nested() {
+    let nested = capture(1, concat(vec![bytes(b"("), optional(call(1)), bytes(b")")]));
+    let tree = concat(vec![nested, bytes(b"z")]);
+
+    assert_eq!(found(&tree, b"((()))z"), Some((0, 7)));
+    assert_eq!(found(&tree, b"((())z"), Some((1, 6)));
+}
+
+#[test]
+fn a_group_that_calls_itself_before_it_matched_a_byte_ends_at_a_bound() {
+    let endless = capture(1, either(concat(vec![call(1), bytes(b"a")]), bytes(b"b")));
+    let program = compile_backtracking(&endless).unwrap();
+    let program = BacktrackingProgram::read(&program).unwrap();
+    let gave_up_at = |bounds| backtracking_search(&program, b"ba", 0, false, bounds).unwrap();
+
+    assert_eq!(
+        gave_up_at(BacktrackingBounds::default()),
+        BacktrackingSearch::GaveUp(BacktrackingBound::Choices)
+    );
+    let unbounded = BacktrackingBounds {
+        steps_per_start: None,
+        live_choices: None,
+        ..BacktrackingBounds::default()
+    };
+    assert_eq!(
+        gave_up_at(unbounded),
+        BacktrackingSearch::GaveUp(BacktrackingBound::Stack)
+    );
+}
+
+#[test]
+fn a_group_defined_where_nothing_matches_it_is_called_all_the_same() {
+    let defined = ExpressionTree::Defined(Box::new(capture(1, set(b"ab"))));
+    let tree = concat(vec![defined, bytes(b"q"), call(1), call(1)]);
+
+    assert_eq!(found(&tree, b"abqab"), Some((2, 5)));
+}
+
+#[test]
+fn a_condition_that_looks_keeps_what_its_groups_captured() {
+    let condition = TreeCondition::Look {
+        direction: LookDirection::Ahead,
+        negated: false,
+        item: Box::new(capture(1, set(b"ab"))),
+    };
+    let tree = concat(vec![
+        ExpressionTree::Conditional(Box::new(TreeConditional {
+            condition,
+            yes: any(),
+            no: Some(bytes(b"c")),
+        })),
+        reference(1),
+    ]);
+
+    assert_eq!(found(&tree, b"cabb"), Some((2, 4)));
+    assert_eq!(found(&tree, b"cc"), None);
+}
+
+#[test]
+fn a_match_starts_where_the_expression_last_said_it_does() {
+    let tree = concat(vec![
+        bytes(b"a"),
+        ExpressionTree::MatchStart,
+        optional(concat(vec![
+            bytes(b"b"),
+            ExpressionTree::MatchStart,
+            bytes(b"c"),
+        ])),
+    ]);
+
+    assert_eq!(found(&tree, b"xabc"), Some((3, 4)));
+    assert_eq!(found(&tree, b"xabd"), Some((2, 2)));
+}
+
+#[test]
+fn a_repeated_backreference_to_an_empty_group_takes_no_step() {
+    let steps = |repeated: u32| {
+        let tree = concat(vec![
+            capture(1, optional(bytes(b"x"))),
+            repeat(reference(1), 0, Some(repeated), Greed::Greedy),
+            bytes(b"a"),
+        ]);
+        steps_needed(&tree, b"a")
+    };
+
+    assert_eq!(steps(50), steps(1));
+}
+
+fn line_break() -> ExpressionTree {
+    ExpressionTree::LineBreakOr(ByteSet::of(*b"\n\x0b\x0c\r\x85"))
+}
+
+fn any_or_a_line_break() -> ExpressionTree {
+    ExpressionTree::LineBreakOr(ByteSet::of(0..=u8::MAX))
+}
+
+fn neither_bracket() -> ExpressionTree {
+    ExpressionTree::Byte(ByteSet::of(
+        (0..=u8::MAX).filter(|byte| !matches!(byte, b'(' | b')')),
+    ))
+}
+
+fn brackets_that_match(item: ExpressionTree) -> ExpressionTree {
+    concat(vec![
+        capture(1, concat(vec![bytes(b"("), item, bytes(b")")])),
+        bytes(b"x"),
+    ])
+}
+
+#[test]
+fn a_possessive_group_keeps_no_way_through_its_finished_turns() {
+    let within = alternation(vec![
+        repeat(neither_bracket(), 1, None, Greed::Possessive),
+        call(1),
+    ]);
+    let subject = [b"(".as_slice(), &b"(ab)c".repeat(5_000), b")x"].concat();
+    for min in [0, 1] {
+        let balanced = brackets_that_match(repeat(within.clone(), min, None, Greed::Possessive));
+        assert_eq!(found(&balanced, &subject), Some((0, 25_003)), "{min}");
+        assert_eq!(found(&balanced, &subject[..25_002]), None, "{min}");
+    }
+    let turns = alternation(vec![bytes(b"ab"), capture(1, bytes(b"c"))]);
+    let loops = concat(vec![
+        repeat(turns, 0, None, Greed::Possessive),
+        reference(1),
+        bytes(b"x"),
+    ]);
+    let subject = [b"abc".repeat(1_500).as_slice(), b"cx"].concat();
+    assert_eq!(found(&loops, &subject), None);
+    let subject = [b"abc".repeat(1_500).as_slice(), b"abx"].concat();
+    assert_eq!(found(&loops, &subject), None);
+}
+
+#[test]
+fn a_possessive_group_ends_with_a_turn_that_matches_nothing_and_gives_nothing_back() {
+    let turn = || alternation(vec![bytes(b"a"), ExpressionTree::Empty]);
+    for min in [0, 1, 2, 5] {
+        let loops = concat(vec![
+            repeat(capture(1, turn()), min, None, Greed::Possessive),
+            reference(1),
+            bytes(b"b"),
+        ]);
+        assert_eq!(found(&loops, b"aaab"), Some((0, 4)), "{min}");
+        let nothing_left = concat(vec![
+            repeat(capture(1, bytes(b"a")), min, None, Greed::Possessive),
+            bytes(b"a"),
+        ]);
+        assert_eq!(found(&nothing_left, b"aaaaaaa"), None, "{min}");
+    }
+    let captured_last = concat(vec![
+        repeat(
+            alternation(vec![capture(1, bytes(b"a")), bytes(b"b")]),
+            1,
+            None,
+            Greed::Possessive,
+        ),
+        reference(1),
+    ]);
+    assert_eq!(found(&captured_last, b"abbcab"), None);
+    let twice = alternation(vec![captured_last, bytes(b"ab-")]);
+    assert_eq!(found(&twice, b"abab-"), Some((2, 5)));
+}
+
+#[test]
+fn a_run_of_line_breaks_gives_back_a_carriage_return_and_its_newline_together() {
+    let run = |item: ExpressionTree, min, max, greed, next: &[u8]| {
+        concat(vec![repeat(item, min, max, greed), bytes(next)])
+    };
+    let greedy = run(line_break(), 1, None, Greed::Greedy, b"\n");
+    assert_eq!(found(&greedy, b"\r\n"), None);
+    assert_eq!(found(&greedy, b"\n\r\n\n"), Some((0, 4)));
+    assert_eq!(found(&greedy, b"\n\n\r\n"), Some((0, 2)));
+    let lazy = run(any_or_a_line_break(), 1, None, Greed::Lazy, b"\n");
+    assert_eq!(found(&lazy, b"\r\n"), None);
+    assert_eq!(found(&lazy, b"a\r\n\n"), Some((0, 4)));
+    let possessive = run(line_break(), 0, None, Greed::Possessive, b"\r");
+    assert_eq!(found(&possessive, b"\n\r"), None);
+    let counted = run(any_or_a_line_break(), 2, Some(3), Greed::Greedy, b"b");
+    assert_eq!(found(&counted, b"\r\n\r\n\r\nb"), Some((0, 7)));
+    assert_eq!(found(&counted, b"a\r\nbb"), Some((0, 5)));
+    assert_eq!(found(&counted, b"\r\nb"), None);
+    let lazily_counted = run(any_or_a_line_break(), 1, Some(2), Greed::Lazy, b"b");
+    assert_eq!(found(&lazily_counted, b"\r\n\r\n\r\nb"), Some((2, 7)));
+}
+
+#[test]
+fn a_run_of_line_breaks_keeps_one_choice_open_and_takes_one_instruction() {
+    let subject = [b"\r\n".repeat(20_000).as_slice(), b"a\nb"].concat();
+    let long = concat(vec![
+        repeat(any_or_a_line_break(), 0, None, Greed::Greedy),
+        bytes(b"a"),
+        capture(1, any()),
+        reference(1),
+    ]);
+    assert_eq!(found(&long, &subject), None);
+    let most = concat(vec![
+        repeat(line_break(), 65_535, Some(65_535), Greed::Greedy),
+        bytes(b"a"),
+    ]);
+    assert!(compile_backtracking(&most).unwrap().len() < 1_000);
+    assert_eq!(
+        found(&most, &[b"\r\n".repeat(65_535).as_slice(), b"a"].concat()),
+        Some((0, 131_071))
+    );
+}
+
+#[test]
+fn an_expression_that_takes_too_long_to_compile_is_refused_as_too_large() {
+    let never = |yes| {
+        ExpressionTree::Conditional(Box::new(TreeConditional {
+            condition: TreeCondition::Decided(false),
+            yes,
+            no: None,
+        }))
+    };
+    let wide = |parts| concat((0..parts).map(|_| set(b"ab")).collect());
+    let copies = |parts| {
+        concat(vec![
+            repeat(
+                concat(vec![bytes(b"b"), never(wide(parts))]),
+                20_000,
+                Some(20_000),
+                Greed::Greedy,
+            ),
+            look(LookDirection::Ahead, false, ExpressionTree::Empty),
+        ])
+    };
+    assert!(compile_backtracking(&copies(10)).is_ok());
+    assert_eq!(
+        compile_backtracking(&copies(10_000)).unwrap_err(),
+        BacktrackingNotCompiled::TooLarge
+    );
+    let nested = (0..3).fold(never(bytes(b"a")), |item, _| {
+        repeat(item, 60_000, Some(60_000), Greed::Greedy)
+    });
+    let nothing = concat(vec![capture(1, bytes(b"a")), nested, reference(1)]);
+    assert_eq!(found(&nothing, b"xaa"), Some((1, 3)));
+}
+
+#[test]
+fn the_start_a_condition_moved_while_it_looked_is_put_back() {
+    let looks = |negated| {
+        ExpressionTree::Conditional(Box::new(TreeConditional {
+            condition: TreeCondition::Look {
+                direction: LookDirection::Ahead,
+                negated,
+                item: Box::new(concat(vec![bytes(b"a"), ExpressionTree::MatchStart])),
+            },
+            yes: bytes(b"ab"),
+            no: Some(bytes(b"cd")),
+        }))
+    };
+    assert_eq!(found(&looks(false), b"xab"), Some((1, 3)));
+    assert_eq!(found(&looks(true), b"xcd"), None);
+    assert_eq!(found(&looks(false), b"xcd"), Some((1, 3)));
+}
+
+#[test]
+fn what_an_atomic_group_captured_is_kept_once_for_each_capture() {
+    let group = ExpressionTree::Atomic(Box::new(repeat(
+        capture(1, bytes(b"a")),
+        200,
+        Some(200),
+        Greed::Greedy,
+    )));
+    let groups = concat(vec![
+        repeat(group, 1, None, Greed::Greedy),
+        bytes(b"b"),
+        reference(1),
+    ]);
+    let subject = [b"a".repeat(200_000).as_slice(), b"ba"].concat();
+    assert_eq!(found(&groups, &subject), Some((0, 200_002)));
+}
+
+#[test]
+fn a_turn_of_a_possessive_group_takes_no_step_beside_those_of_its_branches() {
+    const TURNS: u64 = 100;
+    let branches = || alternation(vec![bytes(b"x"), bytes(b"c"), bytes(b"d")]);
+    let kept = |item| ExpressionTree::Atomic(Box::new(item));
+    let subject = b"c".repeat(100);
+    for turn in [
+        branches(),
+        kept(branches()),
+        kept(kept(branches())),
+        capture(1, kept(branches())),
+    ] {
+        let loops = concat(vec![
+            repeat(turn, 0, None, Greed::Possessive),
+            reference(2),
+            capture(2, ExpressionTree::Empty),
+        ]);
+        let steps = steps_needed(&loops, &subject);
+        assert!((2 * TURNS..=2 * TURNS + 5).contains(&steps), "{steps}");
+    }
+}
+
+#[test]
+fn what_the_turns_of_a_possessive_group_captured_is_kept_once() {
+    let captures = concat((1..=4).map(|group| capture(group, bytes(b"a"))).collect());
+    let loops = concat(vec![
+        repeat(captures, 0, None, Greed::Possessive),
+        reference(4),
+        bytes(b"b"),
+    ]);
+    let loops = alternation(vec![loops, bytes(b"z")]);
+    let turns = b"a".repeat(80_000);
+    assert_eq!(
+        found(&loops, &[turns.as_slice(), b"ab"].concat()),
+        Some((0, 80_002))
+    );
 }

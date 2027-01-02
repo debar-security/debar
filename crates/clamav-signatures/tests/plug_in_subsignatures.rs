@@ -145,10 +145,10 @@ fn a_regular_expression_a_linear_engine_cannot_express_compiles_for_the_backtrac
 fn a_regular_expression_with_a_construct_debar_does_not_support_is_not_yet_compiled() {
     for subsignature in [
         "414243;0/(*UTF)a/",
-        "414243;0/(a)(?1)/",
-        "414243;0/(?(1)a|b)/",
-        "414243;0/(a)\\g<1>/",
-        "414243;0/a\\Kb/",
+        "414243;0/a(*COMMIT)b/",
+        "414243;0/(*ANYCRLF)a/",
+        "414243;0/(*napla:a)b/",
+        "414243;0/(a)(*scs:(1)b)/",
     ] {
         assert_eq!(
             logical_outcome(subsignature),

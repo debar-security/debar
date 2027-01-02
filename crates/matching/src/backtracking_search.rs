@@ -1,10 +1,15 @@
+mod frames;
+mod line_breaks;
+
 use std::ops::Range;
+
+use frames::{Frame, FrameKind, NO_FRAME};
 
 use crate::wanted_bytes::WantedBytes;
 use crate::work_meter::{PARTS_OF_A_UNIT, WorkMeter};
 use debar_image::{
     Assertion, BacktrackingInstruction, BacktrackingProgram, BacktrackingProgramMalformed, ByteSet,
-    Greed, LookDirection, LookInstruction, NeededByte, RepeatedByte,
+    CaseFolding, Greed, NeededByte, RepeatedByte,
 };
 
 pub const DEFAULT_STEPS_PER_START: u64 = 100_000;
@@ -44,8 +49,8 @@ const FUEL_TAKEN_AT_A_TIME: u64 = 4_096;
 const BYTES_LOOKED_THROUGH_AT_A_TIME: usize = 16 * 1024;
 const PARTS_OF_A_UNIT_IN_BYTES: usize = 1024;
 const SLOTS_PASSED_OVER_FOR_A_UNIT: usize = 32;
-const PASSES_OVER_THE_SLOTS_IN_A_NESTED_SEARCH: usize = 8;
-const UNITS_FOR_A_NESTED_SEARCH: u64 = 18;
+const SLOTS_IN_AN_ENTRY: usize = 3;
+const START_SLOT: usize = 0;
 const UNITS_FOR_A_START: u64 = 3;
 const BYTES_TRIED_BEFORE_LOOKING_THROUGH: usize = 8;
 const PARTS_FOR_THE_BYTES_TRIED_BEFORE_LOOKING_THROUGH: u64 = 5 * PARTS_OF_A_UNIT;
@@ -58,6 +63,8 @@ const RUNS_MADE_FOR_A_UNIT: usize = 8;
 const UNITS_PAST_THE_BOUNDS_FOR_A_BYTE: u64 = 32;
 const UNITS_PAST_THE_BOUNDS_FOR_AN_OBJECT: u64 = 16_384;
 const NEWLINE: u8 = b'\n';
+const CARRIAGE_RETURN: u8 = b'\r';
+const ENTRIES_BEFORE_REPEATED_RESTORES_ARE_DROPPED: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BacktrackingSearch {
@@ -127,11 +134,6 @@ pub(crate) fn search_subject<S: SubjectBytes>(
     Machine::new(program, subject, bounds)?.search(from, anchored, work)
 }
 
-enum Run {
-    Matched(usize),
-    Failed,
-}
-
 #[derive(Debug, Clone, Copy)]
 enum Exhaustion {
     Bound(BacktrackingBound),
@@ -153,8 +155,22 @@ const fn reached(bound: BacktrackingBound) -> Halt {
     Halt::Reached(Exhaustion::Bound(bound))
 }
 
+#[derive(Debug, Clone, Copy)]
 enum Entry {
+    Entered(FrameKind, Frame),
+    Kept {
+        first_slot: u32,
+        count: u8,
+        values: [usize; SLOTS_IN_AN_ENTRY],
+    },
+    Left {
+        frame: u32,
+    },
     Resume {
+        pc: u32,
+        at: usize,
+    },
+    AnotherBranch {
         pc: u32,
         at: usize,
     },
@@ -164,6 +180,17 @@ enum Entry {
         at: usize,
     },
     Lazy {
+        pc: u32,
+        at: usize,
+        remaining: Option<u32>,
+        set: u32,
+    },
+    GreedyLineBreaks {
+        pc: u32,
+        lowest: usize,
+        at: usize,
+    },
+    LazyLineBreaks {
         pc: u32,
         at: usize,
         remaining: Option<u32>,
@@ -230,6 +257,11 @@ pub(crate) struct Machine<'p, 'm, 's, S> {
     most_steps: u64,
     most_choices: u64,
     most_stack_entries: usize,
+    searched_from: usize,
+    frame: u32,
+    restores_kept_for: Vec<u64>,
+    cuts: u64,
+    drop_repeated_restores_at: usize,
 }
 
 enum Backtrack {
@@ -240,7 +272,7 @@ enum Backtrack {
 enum Flow {
     Next(u32, usize),
     Fail,
-    Finished(Run),
+    Finished(usize),
 }
 
 impl PastTheBounds {
@@ -289,6 +321,11 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
             most_steps: bounds.steps_per_start.unwrap_or(u64::MAX),
             most_choices: bounds.live_choices.unwrap_or(u64::MAX),
             most_stack_entries: usize::try_from(bounds.stack_entries).unwrap_or(usize::MAX),
+            searched_from: 0,
+            frame: NO_FRAME,
+            restores_kept_for: Vec::new(),
+            cuts: 0,
+            drop_repeated_restores_at: 0,
         })
     }
 
@@ -337,6 +374,7 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
         } else {
             last_with_room
         };
+        self.searched_from = from;
         let mut start = from;
         while start <= last {
             let starts_here = self.may_start.is_some_and(|(bytes, _)| {
@@ -350,9 +388,9 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
                 };
                 start = next;
             }
-            self.restart(work)?;
-            match self.run(work, 0, start, None) {
-                Ok(Run::Matched(end)) => return Ok(Some((start, end))),
+            self.restart(work, start)?;
+            match self.run(work, start) {
+                Ok(Some(end)) => return Ok(Some((self.start_of_the_match()?, end))),
                 Err(Halt::Reached(Exhaustion::Bound(_)))
                     if self.lacks_a_needed_byte(work, start)? =>
                 {
@@ -390,17 +428,20 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
 }
 
 impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
-    fn restart(&mut self, work: &WorkMeter) -> Result<(), Halt> {
+    fn restart(&mut self, work: &WorkMeter, start: usize) -> Result<(), Halt> {
         Self::charge(work, UNITS_FOR_A_START.saturating_mul(PARTS_OF_A_UNIT))?;
         self.charge_passes_over_the_slots(work, 1)?;
         self.give_up_if_written_so(work)?;
         self.slots.fill(UNSET);
+        *self.start_slot()? = start;
         self.stack.clear();
+        self.frame = NO_FRAME;
         self.steps = 0;
         self.choices = 0;
         self.steps_spared = 0;
         self.choices_spared = 0;
         self.fuel = 0;
+        self.wait_to_drop_repeated_restores(0);
         Ok(())
     }
 
@@ -418,12 +459,17 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         )
     }
 
-    fn charge_a_nested_search(&self, work: &WorkMeter) -> Result<(), Halt> {
-        Self::charge(
-            work,
-            UNITS_FOR_A_NESTED_SEARCH.saturating_mul(PARTS_OF_A_UNIT),
-        )?;
-        self.charge_passes_over_the_slots(work, PASSES_OVER_THE_SLOTS_IN_A_NESTED_SEARCH)
+    fn start_slot(&mut self) -> Result<&mut usize, BacktrackingProgramMalformed> {
+        self.slots
+            .get_mut(START_SLOT)
+            .ok_or(BacktrackingProgramMalformed)
+    }
+
+    fn start_of_the_match(&self) -> Result<usize, BacktrackingProgramMalformed> {
+        self.slots
+            .get(START_SLOT)
+            .copied()
+            .ok_or(BacktrackingProgramMalformed)
     }
 
     fn step(&mut self, work: &WorkMeter) -> Result<(), Halt> {
@@ -493,6 +539,14 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         self.push_within_the_stack_bound(Entry::LengthsNotTried { steps })
     }
 
+    fn push_unless_spent(&mut self, choice: Entry, is_spent: bool) -> Result<(), Halt> {
+        if is_spent {
+            self.choices = self.choices.saturating_sub(1);
+            return Ok(());
+        }
+        self.push_within_the_stack_bound(choice)
+    }
+
     fn push_choice(&mut self, work: &WorkMeter, entry: Entry) -> Result<(), Halt> {
         self.choices = self.choices.saturating_add(1);
         self.step(work)?;
@@ -502,19 +556,29 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         self.push_within_the_stack_bound(entry)
     }
 
+    #[expect(clippy::inline_always)]
+    #[inline(always)]
     fn push_within_the_stack_bound(&mut self, entry: Entry) -> Result<(), Halt> {
+        if self.stack.len() == self.stack.capacity() || self.stack.len() >= self.most_stack_entries
+        {
+            self.make_room_for_an_entry()?;
+        }
+        self.stack.push(entry);
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn make_room_for_an_entry(&mut self) -> Result<(), Halt> {
         let held = self.stack.len();
         if held >= self.most_stack_entries {
             return Err(reached(BacktrackingBound::Stack));
         }
-        if held == self.stack.capacity() {
-            let grown = held
-                .saturating_mul(2)
-                .max(FIRST_STACK_ENTRIES_HELD)
-                .min(self.most_stack_entries);
-            self.stack.reserve_exact(grown.saturating_sub(held));
-        }
-        self.stack.push(entry);
+        let grown = held
+            .saturating_mul(2)
+            .max(FIRST_STACK_ENTRIES_HELD)
+            .min(self.most_stack_entries);
+        self.stack.reserve_exact(grown.saturating_sub(held));
         Ok(())
     }
 
@@ -524,7 +588,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             .get_mut(slot)
             .ok_or(BacktrackingProgramMalformed)?;
         let previous = std::mem::replace(old, value);
-        if self.choices > 0 || self.choices_spared > 0 {
+        if !self.stack.is_empty() {
             self.push_within_the_stack_bound(Entry::Restore {
                 slot,
                 value: previous,
@@ -533,21 +597,30 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         Ok(())
     }
 
-    fn truncate(&mut self, base: usize) {
-        while self.stack.len() > base {
-            match self.stack.pop() {
-                None | Some(Entry::Restore { .. }) => {}
-                Some(Entry::LengthsNotTried { .. }) => {
-                    self.choices_spared = self.choices_spared.saturating_sub(1);
-                }
-                Some(
-                    Entry::Resume { .. }
-                    | Entry::Greedy { .. }
-                    | Entry::Lazy { .. }
-                    | Entry::StepForward { .. },
-                ) => {
-                    self.choices = self.choices.saturating_sub(1);
-                }
+    fn restore(&mut self, slot: usize, value: usize) {
+        if let Some(target) = self.slots.get_mut(slot) {
+            *target = value;
+        }
+    }
+
+    const fn is_no_choice_any_more(&mut self, entry: &Entry) {
+        match entry {
+            Entry::Entered(FrameKind::Call, _)
+            | Entry::Resume { .. }
+            | Entry::Greedy { .. }
+            | Entry::Lazy { .. }
+            | Entry::GreedyLineBreaks { .. }
+            | Entry::LazyLineBreaks { .. }
+            | Entry::StepForward { .. } => {
+                self.choices = self.choices.saturating_sub(1);
+            }
+            Entry::Entered(..)
+            | Entry::AnotherBranch { .. }
+            | Entry::Kept { .. }
+            | Entry::Left { .. }
+            | Entry::Restore { .. } => {}
+            Entry::LengthsNotTried { .. } => {
+                self.choices_spared = self.choices_spared.saturating_sub(1);
             }
         }
     }
@@ -826,17 +899,10 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         Ok(found)
     }
 
-    fn run(
-        &mut self,
-        work: &WorkMeter,
-        pc: u32,
-        at: usize,
-        required_end: Option<usize>,
-    ) -> Result<Run, Halt> {
-        let base = self.stack.len();
+    fn run(&mut self, work: &WorkMeter, start: usize) -> Result<Option<usize>, Halt> {
         let reserved = work.reserved();
-        let mut pc = pc;
-        let mut at = at;
+        let mut pc = 0;
+        let mut at = start;
         loop {
             self.fuel = self.fuel.saturating_add(1);
             if self.fuel > self.most_fuel {
@@ -858,13 +924,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                 Flow::Fail
             } else {
                 match self.program.instruction(pc)? {
-                    BacktrackingInstruction::Match => {
-                        if required_end.is_none_or(|end| end == at) {
-                            Flow::Finished(Run::Matched(at))
-                        } else {
-                            Flow::Fail
-                        }
-                    }
+                    BacktrackingInstruction::Match => self.matched(work, at)?,
                     instruction => {
                         Self::charge(work, PARTS_FOR_MORE_THAN_A_BYTE_TEST)?;
                         self.execute(work, instruction, pc, at)?
@@ -876,17 +936,13 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     pc = next_pc;
                     at = next_at;
                 }
-                Flow::Finished(Run::Matched(end)) => return Ok(Run::Matched(end)),
-                Flow::Finished(Run::Failed) => {
-                    self.truncate(base);
-                    return Ok(Run::Failed);
-                }
-                Flow::Fail => match self.backtrack(work, base)? {
+                Flow::Finished(end) => return Ok(Some(end)),
+                Flow::Fail => match self.backtrack(work)? {
                     Backtrack::Resume(next_pc, next_at) => {
                         pc = next_pc;
                         at = next_at;
                     }
-                    Backtrack::Failed => return Ok(Run::Failed),
+                    Backtrack::Failed => return Ok(None),
                 },
             }
         }
@@ -903,14 +959,31 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         let next = pc.checked_add(1).ok_or(BacktrackingProgramMalformed)?;
         Ok(match instruction {
             BacktrackingInstruction::Match => Flow::Fail,
+            BacktrackingInstruction::Frame(instruction) => {
+                self.execute_in_a_frame(work, instruction, next, at)?
+            }
             BacktrackingInstruction::Byte { set } => match self.subject.byte(at) {
                 Some(byte) if self.program.set_contains(set, byte)? => {
                     Flow::Next(next, at.saturating_add(1))
                 }
                 _ => Flow::Fail,
             },
-            BacktrackingInstruction::Split { first, second } => {
-                self.push_choice(work, Entry::Resume { pc: second, at })?;
+            BacktrackingInstruction::LineBreakOr { set } => {
+                match self.past_a_line_break(set, at)? {
+                    Some(past) => Flow::Next(next, past),
+                    None => Flow::Fail,
+                }
+            }
+            BacktrackingInstruction::Split {
+                first,
+                second,
+                counted_with_the_call,
+            } => {
+                if counted_with_the_call {
+                    self.push_within_the_stack_bound(Entry::AnotherBranch { pc: second, at })?;
+                } else {
+                    self.push_choice(work, Entry::Resume { pc: second, at })?;
+                }
                 Flow::Next(first, at)
             }
             BacktrackingInstruction::Jump { to } => Flow::Next(to, at),
@@ -929,8 +1002,8 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     Flow::Fail
                 }
             }
-            BacktrackingInstruction::Backreference { group, caseless } => {
-                match self.backreference_end(work, group, caseless, at)? {
+            BacktrackingInstruction::Backreference { group, folding } => {
+                match self.backreference_end(work, group, folding, at)? {
                     Some(end) => Flow::Next(next, end),
                     None => Flow::Fail,
                 }
@@ -938,18 +1011,8 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             BacktrackingInstruction::RepeatByte(repeated) => {
                 self.repeat_byte(work, next, at, repeated)?
             }
-            BacktrackingInstruction::Look(look) => self.look(work, next, at, look)?,
-            BacktrackingInstruction::Atomic { continuation } => {
-                self.charge_a_nested_search(work)?;
-                let before = self.slots.clone();
-                let base = self.stack.len();
-                match self.run(work, next, at, None)? {
-                    Run::Matched(end) => {
-                        self.keep_captures(&before, base)?;
-                        Flow::Next(continuation, end)
-                    }
-                    Run::Failed => Flow::Fail,
-                }
+            BacktrackingInstruction::RepeatLineBreak(repeated) => {
+                self.repeat_line_break(work, next, at, repeated)?
             }
             BacktrackingInstruction::Mark { register } => {
                 let slot = self.register_slot(register)?;
@@ -979,6 +1042,16 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                 self.set_slot(start_slot, started)?;
                 self.set_slot(end_slot, at)?;
                 Flow::Next(next, at)
+            }
+            BacktrackingInstruction::JumpIfCapturedEmpty { group, to } => {
+                let is_empty = self
+                    .captured(group)?
+                    .is_some_and(|(start, end)| start == end);
+                Flow::Next(if is_empty { to } else { next }, at)
+            }
+            BacktrackingInstruction::JumpUnlessCaptured { group, to } => {
+                let captured = self.captured(group)?.is_some();
+                Flow::Next(if captured { next } else { to }, at)
             }
         })
     }
@@ -1041,55 +1114,6 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             .and_then(|register| self.capture_slots.checked_add(register))
             .filter(|slot| *slot < self.slots.len())
             .ok_or(BacktrackingProgramMalformed)
-    }
-
-    fn keep_captures(&mut self, before: &[usize], sub_run_base: usize) -> Result<(), Halt> {
-        let after = self.slots.clone();
-        self.truncate(sub_run_base);
-        self.slots.copy_from_slice(before);
-        for (slot, value) in after.iter().enumerate() {
-            if before.get(slot) != Some(value) {
-                self.set_slot(slot, *value)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn look(
-        &mut self,
-        work: &WorkMeter,
-        body: u32,
-        at: usize,
-        look: LookInstruction,
-    ) -> Result<Flow, Halt> {
-        let LookInstruction {
-            direction,
-            negated,
-            continuation,
-        } = look;
-        self.charge_a_nested_search(work)?;
-        let before = self.slots.clone();
-        let base = self.stack.len();
-        let required_end = match direction {
-            LookDirection::Ahead => None,
-            LookDirection::Behind => Some(at),
-        };
-        let run = self.run(work, body, at, required_end)?;
-        let matched = match run {
-            Run::Matched(_) => true,
-            Run::Failed => false,
-        };
-        if matched && !negated {
-            self.keep_captures(&before, base)?;
-            return Ok(Flow::Next(continuation, at));
-        }
-        self.truncate(base);
-        self.slots.copy_from_slice(&before);
-        Ok(if matched == negated {
-            Flow::Fail
-        } else {
-            Flow::Next(continuation, at)
-        })
     }
 
     fn repeat_byte(
@@ -1156,22 +1180,29 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         Ok(Flow::Next(next, reached))
     }
 
-    fn backtrack(&mut self, work: &WorkMeter, base: usize) -> Result<Backtrack, Halt> {
-        while self.stack.len() > base {
-            let Some(entry) = self.stack.pop() else {
-                break;
-            };
+    #[inline]
+    fn backtrack(&mut self, work: &WorkMeter) -> Result<Backtrack, Halt> {
+        while let Some(entry) = self.stack.pop() {
             match entry {
-                Entry::Restore { slot, value } => {
-                    if let Some(target) = self.slots.get_mut(slot) {
-                        *target = value;
+                Entry::Restore { slot, value } => self.restore(slot, value),
+                Entry::Entered(kind, frame) => {
+                    self.frame = frame.outer;
+                    match kind {
+                        FrameKind::Atomic | FrameKind::Look | FrameKind::TurnThatMustMatch => {}
+                        FrameKind::Call => self.choices = self.choices.saturating_sub(1),
+                        FrameKind::Turn | FrameKind::NegatedLook | FrameKind::Condition => {
+                            return Ok(Backtrack::Resume(frame.otherwise, frame.entered_at));
+                        }
                     }
                 }
+                Entry::Kept { .. } => {}
+                Entry::Left { frame } => self.frame = frame,
                 Entry::LengthsNotTried { steps } => {
                     self.choices_spared = self.choices_spared.saturating_sub(1);
                     self.steps_spared = self.steps_spared.saturating_add(steps);
                     self.give_up_if_written_so(work)?;
                 }
+                Entry::AnotherBranch { pc, at } => return Ok(Backtrack::Resume(pc, at)),
                 Entry::Resume { pc, at } => {
                     self.choices = self.choices.saturating_sub(1);
                     return Ok(Backtrack::Resume(pc, at));
@@ -1209,6 +1240,20 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     }
                     return Ok(Backtrack::Resume(pc, shorter));
                 }
+                Entry::GreedyLineBreaks { pc, lowest, at } => {
+                    let shorter = self.one_line_break_less(work, pc, lowest, at)?;
+                    return Ok(Backtrack::Resume(pc, shorter));
+                }
+                Entry::LazyLineBreaks {
+                    pc,
+                    at,
+                    remaining,
+                    set,
+                } => {
+                    if let Some(longer) = self.one_line_break_more(work, pc, at, remaining, set)? {
+                        return Ok(Backtrack::Resume(pc, longer));
+                    }
+                }
                 Entry::Lazy {
                     pc,
                     at,
@@ -1224,16 +1269,13 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     self.step(work)?;
                     let added = u32::try_from(longer.saturating_sub(at)).unwrap_or(u32::MAX);
                     let remaining = remaining.map(|remaining| remaining.saturating_sub(added));
-                    if remaining == Some(0) {
-                        self.choices = self.choices.saturating_sub(1);
-                    } else {
-                        self.push_within_the_stack_bound(Entry::Lazy {
-                            pc,
-                            at: longer,
-                            remaining,
-                            set,
-                        })?;
-                    }
+                    let longer_yet = Entry::Lazy {
+                        pc,
+                        at: longer,
+                        remaining,
+                        set,
+                    };
+                    self.push_unless_spent(longer_yet, remaining == Some(0))?;
                     return Ok(Backtrack::Resume(pc, longer));
                 }
             }
@@ -1259,6 +1301,11 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             Assertion::LineEnd => at == length || after == Some(NEWLINE),
             Assertion::WordBoundary => is_word(before) != is_word(after),
             Assertion::NotWordBoundary => is_word(before) == is_word(after),
+            Assertion::NotWhereTheMatchStarted => {
+                self.start_of_the_match().is_ok_and(|start| start != at)
+            }
+            Assertion::NotWhereTheSearchStarted => at != self.searched_from,
+            Assertion::WhereTheSearchStarted => at == self.searched_from,
         }
     }
 
@@ -1266,7 +1313,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         &mut self,
         work: &WorkMeter,
         group: u32,
-        caseless: bool,
+        folding: CaseFolding,
         at: usize,
     ) -> Result<Option<usize>, Halt> {
         let Some((start, end)) = self.captured(group)? else {
@@ -1281,10 +1328,9 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             let captured = self.subject.byte(start.saturating_add(offset));
             let candidate = self.subject.byte(at.saturating_add(offset));
             let same = match (captured, candidate) {
-                (Some(captured), Some(candidate)) if caseless => {
-                    captured.eq_ignore_ascii_case(&candidate)
+                (Some(captured), Some(candidate)) => {
+                    captured == candidate || folding.other_case(captured) == Some(candidate)
                 }
-                (Some(captured), Some(candidate)) => captured == candidate,
                 _ => false,
             };
             if !same {
@@ -1309,8 +1355,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use debar_image::{
-        BacktrackingProgram, ByteSet, ExpressionTree, Greed, LookDirection, TreeRepetition,
-        compile_backtracking,
+        BacktrackingProgram, ByteSet, CaseFolding, ExpressionTree, Greed, LookDirection,
+        TreeRepetition, WrittenForm, compile_backtracking,
     };
 
     use super::{
@@ -1321,6 +1367,10 @@ mod tests {
 
     const SUBJECT_LENGTH: u64 = 64 * 1024;
     const ALLOWED_WORK: u64 = 1_000;
+
+    fn giving_back(tree: ExpressionTree) -> ExpressionTree {
+        tree.written_as(WrittenForm::RunsThatGiveBack)
+    }
 
     fn search_for_ab_in_as(work: &mut WorkMeter) -> BacktrackingSearch {
         let compiled = compile_backtracking(&ExpressionTree::literal(b"ab")).unwrap();
@@ -1554,7 +1604,7 @@ mod tests {
                 BacktrackingBound::Choices,
             ),
         ] {
-            let compiled = compile_backtracking(&tree).unwrap();
+            let compiled = compile_backtracking(&giving_back(tree)).unwrap();
             let program = BacktrackingProgram::read(&compiled).unwrap();
             let mut work = WorkMeter::unlimited();
             let searched = search_subject(
@@ -1589,7 +1639,7 @@ mod tests {
             (Greed::Possessive, b"aaaaac", 0),
             (Greed::Greedy, b"ab", 0),
         ] {
-            let compiled = compile_backtracking(&kept_whole(greed, b"b")).unwrap();
+            let compiled = compile_backtracking(&giving_back(kept_whole(greed, b"b"))).unwrap();
             let program = BacktrackingProgram::read(&compiled).unwrap();
             let mut searched = subject;
             let mut machine =
@@ -1617,7 +1667,7 @@ mod tests {
             })),
             ExpressionTree::literal(b" "),
         ]);
-        let compiled = compile_backtracking(&tree).unwrap();
+        let compiled = compile_backtracking(&giving_back(tree)).unwrap();
         let program = BacktrackingProgram::read(&compiled).unwrap();
         let subject = vec![b'\n'; starts + 8];
         let mut work = WorkMeter::unlimited();
@@ -1674,7 +1724,7 @@ mod tests {
             ]),
             ExpressionTree::Backreference {
                 group: 1,
-                caseless: false,
+                folding: CaseFolding::None,
             },
         ]);
         let compiled = compile_backtracking(&tree).unwrap();
@@ -1720,7 +1770,7 @@ mod tests {
             behind_a_then_three_letters,
             ExpressionTree::Backreference {
                 group: 1,
-                caseless: false,
+                folding: CaseFolding::None,
             },
         ]);
         let compiled = compile_backtracking(&tree).unwrap();
@@ -1918,7 +1968,7 @@ mod tests {
             ]),
             ExpressionTree::Backreference {
                 group: 1,
-                caseless: false,
+                folding: CaseFolding::None,
             },
         ]);
         let compiled = compile_backtracking(&a_group_or_another).unwrap();
@@ -1960,5 +2010,64 @@ mod tests {
             let start = matched * 9;
             assert_eq!(found_by(&mut machine, start), Some((start, start + 9)));
         }
+    }
+
+    fn work_for_each_turn(item: ExpressionTree, length: usize) -> u64 {
+        let turns = 50;
+        let tree = ExpressionTree::Concat(vec![
+            ExpressionTree::Repetition(Box::new(TreeRepetition {
+                min: 0,
+                max: None,
+                greed: Greed::Greedy,
+                item,
+            })),
+            ExpressionTree::literal(b"b"),
+        ]);
+        let compiled = compile_backtracking(&tree).unwrap();
+        let program = BacktrackingProgram::read(&compiled).unwrap();
+        let subject = [vec![b'a'; length].repeat(turns).as_slice(), b"b"].concat();
+        let mut work = WorkMeter::unlimited();
+        let searched = search_subject(
+            &program,
+            &mut subject.as_slice(),
+            0,
+            true,
+            BacktrackingBounds::default(),
+            &mut work,
+        )
+        .unwrap();
+        assert!(matches!(searched, BacktrackingSearch::Found { .. }));
+        work.spent().div_euclid(u64::try_from(turns).unwrap())
+    }
+
+    fn captured(group: u32, item: ExpressionTree) -> ExpressionTree {
+        ExpressionTree::Capture {
+            group,
+            item: Box::new(item),
+        }
+    }
+
+    #[test]
+    fn frames_what_they_leave_and_what_calls_keep_are_charged() {
+        let one = || ExpressionTree::literal(b"a");
+        let atomic = |item| ExpressionTree::Atomic(Box::new(item));
+        let captures =
+            || ExpressionTree::Concat((1..=100).map(|group| captured(group, one())).collect());
+        let plain = work_for_each_turn(captured(1, one()), 1);
+        let framed = work_for_each_turn(atomic(captured(1, one())), 1);
+        assert!(framed >= plain + 9, "{framed} after {plain} units");
+        let with_captures = work_for_each_turn(captures(), 100);
+        let framed_with_captures = work_for_each_turn(atomic(captures()), 100);
+        let many = captured(101, captures());
+        let called = ExpressionTree::Concat(vec![many, ExpressionTree::Call { group: 101 }]);
+        let called = work_for_each_turn(called, 200);
+        assert!(
+            framed_with_captures >= with_captures + 200,
+            "{framed_with_captures} after {with_captures} units"
+        );
+        assert!(
+            called >= 2 * with_captures + 622,
+            "{called} after {with_captures} units"
+        );
     }
 }

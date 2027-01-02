@@ -602,8 +602,8 @@ fn an_image_that_holds_no_signature_is_refused() {
 fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
     const REQUIREMENT: &str =
         "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
-    const CONDITIONAL: &[u8] =
-        b"Own.Good;Engine:81-255,Target:0;0;41424344\nOwn.Regex;Engine:81-255,Target:0;0&1;4f574e;0/(a)?(?(1)bc|x)/\n";
+    const A_CONTROL_VERB: &[u8] =
+        b"Own.Good;Engine:81-255,Target:0;0;41424344\nOwn.Regex;Engine:81-255,Target:0;0&1;4f574e;0/a(*COMMIT)bc|x/\n";
     const PLAIN: &[u8] = b"Own.Plain:0:*:41424344\n";
     let directory = scratch_directory("unsupported-own-signatures").unwrap();
     let detected = directory.join("detected.txt");
@@ -621,7 +621,13 @@ fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
             1,
         ),
         ("pwdb", "own.pwdb", PLAIN, "archive passwords", 1),
-        ("construct", "own.ldb", CONDITIONAL, "logical signatures", 1),
+        (
+            "construct",
+            "own.ldb",
+            A_CONTROL_VERB,
+            "logical signatures",
+            1,
+        ),
     ] {
         let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
         let databases = folder_of(&directory, case, &[good, (file, contents)]);
@@ -672,6 +678,71 @@ fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
         String::from_utf8_lossy(&refused.stderr).contains("holds no signature"),
         "{REQUIREMENT}: {refused:?}"
     );
+}
+
+const EXPRESSIONS_THAT_WAIT: [&str; 21] = [
+    "a(*COMMIT)b",
+    "a(*COMMIT:name)b",
+    "a(*PRUNE)b",
+    "a(*SKIP)b",
+    "a(*THEN)b",
+    "a(*ACCEPT)b",
+    "(*UTF)ab",
+    "(*CRLF)a.b",
+    "(*ANYCRLF)a.b",
+    "(*ANY)a.b",
+    "(*napla:a)b",
+    "(*non_atomic_positive_lookahead:a)b",
+    "(?*a)b",
+    "(*naplb:a)b",
+    "(*non_atomic_positive_lookbehind:a)b",
+    "(?<*a)b",
+    "(a)(*scs:(1)b)",
+    "(a)(*scan_substring:(1)b)",
+    "(?<n>a)(*scs:(<n>)b)",
+    "(a)(*ACCEPT)?b",
+    "(a|b(*THEN)c)d",
+];
+
+#[test]
+fn an_operators_own_expression_of_a_form_that_waits_fails_the_compile() {
+    const REQUIREMENT: &str =
+        "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
+    let directory = scratch_directory("expressions-that-wait").unwrap();
+    let clean = directory.join("clean.txt");
+    write_file(&clean, b"nothing any signature looks for\n").unwrap();
+    let detected = directory.join("detected.txt");
+    write_file(&detected, OWN_TEXT).unwrap();
+    let beside = "Own.Beside;Engine:81-255,Target:0;0;41424344";
+    let waiting = EXPRESSIONS_THAT_WAIT
+        .iter()
+        .enumerate()
+        .map(|(number, expression)| {
+            format!("Own.Waits{number};Engine:81-255,Target:0;0&1;4f574e;0/{expression}/")
+        });
+    let lines: Vec<String> = std::iter::once(beside.to_owned()).chain(waiting).collect();
+    let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+    let own = lines.join("\n");
+    let databases = folder_of(&directory, "all", &[good, ("own.ldb", own.as_bytes())]);
+    let waiting = EXPRESSIONS_THAT_WAIT.len();
+
+    let refused = compile(&databases, &directory, "all").err().unwrap().0;
+
+    assert!(
+        refused.contains(&format!("own.ldb (logical signatures, {waiting} lines)")),
+        "{REQUIREMENT}: {refused}"
+    );
+    let accepted = compiled_skipping_the_unsupported(&databases, &directory, "all");
+    assert!(accepted.status.success(), "{REQUIREMENT}: {accepted:?}");
+    for (scanned, verdict) in [(&detected, "detected"), (&clean, "clean")] {
+        let output = native_scan(&directory.join("all.image"), scanned);
+        let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(record["verdict"], verdict, "{REQUIREMENT}: {record}");
+        assert_eq!(
+            record["signatures_left_out"]["lines"], waiting,
+            "{REQUIREMENT}: {record}"
+        );
+    }
 }
 
 #[test]
@@ -737,8 +808,8 @@ fn a_result_bounds_the_files_left_out_it_names_and_the_account_lists_them_all() 
 }
 
 const PROGRAM_TRIGGER: &str = "Own.Program;Engine:51-255,Target:0;0;50524f4752414d";
-const TRIGGER_WITH_A_CONDITIONAL: &str =
-    "Own.Program;Engine:51-255,Target:0;0&1;50524f4752414d;0/(?(?=a)b|c)/";
+const TRIGGER_WITH_A_CONTROL_VERB: &str =
+    "Own.Program;Engine:51-255,Target:0;0&1;50524f4752414d;0/a(*COMMIT)b|c/";
 
 #[test]
 fn a_signature_program_of_an_operators_own_that_debar_cannot_run_fails_the_compile() {
@@ -760,7 +831,7 @@ fn a_signature_program_of_an_operators_own_that_debar_cannot_run_fails_the_compi
         ),
         (
             "trigger".to_owned(),
-            that_stops_what_runs_it(TRIGGERED, TRIGGER_WITH_A_CONDITIONAL, None),
+            that_stops_what_runs_it(TRIGGERED, TRIGGER_WITH_A_CONTROL_VERB, None),
             vec!["a trigger of this form"],
         ),
     ];
