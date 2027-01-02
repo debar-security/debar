@@ -3469,6 +3469,93 @@ impl WithCatalogues {
     }
 }
 
+fn a_catalogues_signer_is_judged_as_an_executables_is(
+    run: &WithCatalogues,
+    signers: &CatalogueSigners,
+    program: &[u8],
+    requirement: &str,
+) {
+    const INTERMEDIATE: &str = "Debar Test Catalogue Intermediate";
+    let entries = [program_entry(program)];
+    let for_any_purpose = signed_certificate(
+        "Debar Test Catalogue Signer For Any Purpose",
+        CATALOGUE_ROOT,
+        LEAF_KEY,
+        ROOT_KEY,
+        vec![basic_constraints(false), key_usage(DIGITAL_SIGNATURE)],
+    );
+    let below_an_intermediate =
+        signer_named("Debar Test Signer Below", INTERMEDIATE, INTERMEDIATE_KEY);
+    let intermediate = |extensions| {
+        signed_certificate(
+            INTERMEDIATE,
+            CATALOGUE_ROOT,
+            INTERMEDIATE_KEY,
+            ROOT_KEY,
+            extensions,
+        )
+    };
+    let authority = intermediate(vec![
+        basic_constraints(true),
+        key_usage(KEY_CERTIFICATE_SIGNING),
+    ]);
+    let of_unstated_authority = intermediate(vec![extended_key_usage(&[CODE_SIGNING])]);
+    let for_uses = |uses| signers.rule().replace(";1;1;1;", &format!(";{uses};"));
+    let (code, time, every) = (for_uses("1;0;1"), for_uses("0;1;1"), for_uses("1;1;1"));
+    for (case, rules, signer, beside, verdict) in [
+        ("code", code.clone(), &for_any_purpose, None, "clean"),
+        ("time", time.clone(), &for_any_purpose, None, "detected"),
+        (
+            "code then time",
+            [code.as_str(), &time].concat(),
+            &for_any_purpose,
+            None,
+            "detected",
+        ),
+        (
+            "time then code",
+            [time.as_str(), &code].concat(),
+            &for_any_purpose,
+            None,
+            "detected",
+        ),
+        (
+            "code then every use",
+            [code.as_str(), &every].concat(),
+            &for_any_purpose,
+            None,
+            "clean",
+        ),
+        (
+            "authority",
+            every.clone(),
+            &below_an_intermediate,
+            Some(&authority),
+            "clean",
+        ),
+        (
+            "unstated",
+            every.clone(),
+            &below_an_intermediate,
+            Some(&of_unstated_authority),
+            "detected",
+        ),
+    ] {
+        let certificates: Vec<&Certificate> = [signer].into_iter().chain(beside).collect();
+        let catalogue = security_catalogue(&entries, &certificates, &Signing::by(signer, LEAF_KEY));
+        run.compiled(
+            case,
+            &[],
+            &[("own.crb", rules.as_bytes()), ("own.cat", &catalogue)],
+        );
+        assert_eq!(
+            run.verdict(case, &[], program),
+            verdict,
+            "{requirement}: {case}"
+        );
+    }
+}
+
 fn a_catalogue_alone_is_no_database(
     run: &WithCatalogues,
     rule: &str,
@@ -3569,6 +3656,7 @@ fn a_security_catalogue_makes_the_programs_and_files_it_lists_trusted() {
         }
     }
     a_catalogue_alone_is_no_database(&run, &rule, &catalogue, REQUIREMENT);
+    a_catalogues_signer_is_judged_as_an_executables_is(&run, &signers, &program, REQUIREMENT);
 }
 
 #[test]

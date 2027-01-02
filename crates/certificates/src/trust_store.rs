@@ -814,3 +814,123 @@ fn read_at(encoded: &Encoded<'_>, at: u64, end: u64) -> Reading<ReadCertificate>
         CertificateOutcome::Skipped => Err(Unread::Structure),
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+mod tests {
+    use debar_image::SecondsSinceTheEpoch;
+    use debar_matching::{CertificateUses, WorkMeter};
+
+    use super::*;
+
+    const EVERY_USE: CertificateUses = CertificateUses {
+        code_signing: true,
+        time_stamping: true,
+        certificate_signing: true,
+    };
+    const ISSUERS: usize = 60;
+    const AWAITING: usize = 50;
+    const EVERY_AWAITING_ASKS_EVERY_ISSUER: usize = ISSUERS * AWAITING;
+
+    fn one_rule() -> TrustingRules {
+        TrustingRules::listed_newest_first(vec![TrustingRule {
+            subject: [1; SHA1_LENGTH],
+            serial: None,
+            modulus: vec![1; 128],
+            exponent: 65537,
+            uses: EVERY_USE,
+            not_before: SecondsSinceTheEpoch(0),
+        }])
+    }
+
+    fn certificate_covered_by_the_rule(uses: CertificateUses, trusted: bool) -> HeldCertificate {
+        HeldCertificate {
+            at: 0,
+            subject: [1; SHA1_LENGTH],
+            issuer: [2; SHA1_LENGTH],
+            serial: [3; SHA1_LENGTH],
+            key: [4; KEY_DIGEST_LENGTH],
+            validity: Validity {
+                not_before: SecondsSinceTheEpoch(0),
+                not_after: SecondsSinceTheEpoch(1),
+            },
+            validity_as_written: None,
+            uses,
+            stated_authority: StatedAuthority::Named,
+            digest_algorithm: None,
+            covering_rule: Some(0),
+            trusted_directly: trusted,
+        }
+    }
+
+    fn certificate_nobody_issued() -> HeldCertificate {
+        HeldCertificate {
+            subject: [5; SHA1_LENGTH],
+            issuer: [6; SHA1_LENGTH],
+            covering_rule: None,
+            ..certificate_covered_by_the_rule(EVERY_USE, false)
+        }
+    }
+
+    fn work_beside(issuers: HeldCertificate) -> u64 {
+        let work = WorkMeter::unlimited();
+        let memory = TrustMemory::bounded_by(None);
+        let nothing: &[u8] = &[];
+        let encoded = Encoded::new(&nothing, &work);
+        let mut held = vec![certificate_nobody_issued(); AWAITING];
+        held.extend(vec![issuers; ISSUERS]);
+        let whole = Span { at: 0, length: 0 };
+        let store = TrustStore::built(&one_rule(), &held, &encoded, whole, &memory).map(|_| ());
+        assert!(store.is_ok());
+        work.spent()
+    }
+
+    fn work_of_every_question() -> u64 {
+        let work = WorkMeter::unlimited();
+        work.charge_setup_within_the_budget(SetupWork::Certificate(CertificateWork::Compared {
+            pairs: EVERY_AWAITING_ASKS_EVERY_ISSUER,
+        }))
+        .unwrap();
+        work.spent()
+    }
+
+    #[test]
+    fn asking_every_issuer_what_it_may_grant_is_charged() {
+        let issuing_nothing = CertificateUses {
+            certificate_signing: false,
+            ..EVERY_USE
+        };
+        let asked = work_beside(certificate_covered_by_the_rule(EVERY_USE, false));
+        let not_asked = work_beside(certificate_covered_by_the_rule(issuing_nothing, false));
+        assert!(
+            asked - not_asked >= work_of_every_question(),
+            "{asked} against {not_asked} where none issues, for questions of {}",
+            work_of_every_question()
+        );
+    }
+
+    #[test]
+    fn asking_every_trusted_issuer_for_its_trust_is_charged() {
+        let asked = work_beside(certificate_covered_by_the_rule(EVERY_USE, true));
+        let not_asked = work_beside(certificate_covered_by_the_rule(EVERY_USE, false));
+        assert!(
+            asked - not_asked >= work_of_every_question() * 9 / 10,
+            "{asked} against {not_asked} where none is trusted, for questions of {}",
+            work_of_every_question()
+        );
+    }
+
+    #[test]
+    fn the_room_asked_for_holds_every_list_at_its_longest() {
+        let held = 1000;
+        let grants: Vec<GrantMade> = Vec::with_capacity(held * DIFFERENT_GRANTS);
+        let awaiting: Vec<Awaiting> = Vec::with_capacity(held);
+        let standings: Vec<Standing<'_>> = Vec::with_capacity(held);
+        let longest_modulus_and_exponent = 2 * usize::try_from(LONGEST_MODULUS).unwrap();
+        let bytes = grants.capacity() * size_of::<GrantMade>()
+            + awaiting.capacity() * size_of::<Awaiting>()
+            + standings.capacity() * size_of::<Standing<'_>>()
+            + held * longest_modulus_and_exponent;
+        assert!(TrustStore::bookkeeping_bytes(0, held) >= u64::try_from(bytes).unwrap());
+    }
+}

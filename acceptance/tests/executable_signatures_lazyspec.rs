@@ -1321,6 +1321,7 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     issued_by_a_rule_for_a_signer_that_signed_its_own_certificate(REQUIREMENT);
     judged_by_the_narrower_of_two_rules(REQUIREMENT, &chain);
     narrowed_by_an_issuer_refused_for_its_dates(REQUIREMENT, &chain);
+    narrowed_by_an_issuer_granted_less_after_its_signer_asked(REQUIREMENT, &chain);
     signed_within_the_validity_of_each_certificate_of_the_signer(REQUIREMENT, &chain);
     rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
     fifty_seconds_of_trust_work_by_default(REQUIREMENT);
@@ -2315,6 +2316,66 @@ fn narrowed_by_an_issuer_refused_for_its_dates(requirement: &str, chain: &Chain)
             ),
             trusts,
             "{requirement}: a signer {case}"
+        );
+    }
+}
+
+fn narrowed_by_an_issuer_granted_less_after_its_signer_asked(requirement: &str, chain: &Chain) {
+    const TWICE_CERTIFIED: &str = "Debar Test Authority Certified Twice";
+    const FOR_TIME_STAMPS: &str = "Debar Test Authority For Time Stamps";
+    let authority = || vec![basic_constraints(true), key_usage(KEY_CERTIFICATE_SIGNING)];
+    let signer = signed_certificate(
+        "Debar Test Leaf",
+        TWICE_CERTIFIED,
+        LEAF_KEY,
+        INTERMEDIATE_KEY,
+        vec![extended_key_usage(&[CODE_SIGNING, TIME_STAMPING])],
+    );
+    let certified_by_the_root = signed_certificate(
+        TWICE_CERTIFIED,
+        "Debar Test Root CA",
+        INTERMEDIATE_KEY,
+        ROOT_KEY,
+        authority(),
+    );
+    let certified_for_time_stamps = Certificate {
+        serial: ANOTHER_SERIAL.to_vec(),
+        issuer: FOR_TIME_STAMPS.to_owned(),
+        signed_with: Some(STAMPING_KEY),
+        ..certified_by_the_root.clone()
+    };
+    let for_time_stamps = signed_certificate(
+        FOR_TIME_STAMPS,
+        "Debar Test Root CA",
+        STAMPING_KEY,
+        ROOT_KEY,
+        [authority(), vec![extended_key_usage(&[TIME_STAMPING])]].concat(),
+    );
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-trust-narrowed-later",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let (first, second, above) = (
+        &certified_by_the_root,
+        &certified_for_time_stamps,
+        &for_time_stamps,
+    );
+    for (embedded, trusts) in [
+        (vec![&signer, first], true),
+        (vec![&signer, first, second], true),
+        (vec![&signer, first, second, above], false),
+        (vec![above, second, first, &signer], false),
+    ] {
+        assert_eq!(
+            trusted(
+                &directory,
+                &compiled.image,
+                &signed_with(&embedded, &Signing::by(&signer, LEAF_KEY))
+            ),
+            trusts,
+            "{requirement}: a signer for both uses, its authority embedded with {} certificates in all",
+            embedded.len()
         );
     }
 }

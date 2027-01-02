@@ -211,6 +211,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A trusted executable is not scanned. The detections of a trusted file, and of what is inside it, are not reported.
 - An executable that carries a signature of its own which trusts it to nobody is trusted by a catalogue all the same.
 - A rule that trusts counts for a catalogue when it stands in a `.crb` file of the folder, whatever the names of the files, or in `daily.cvd` or `daily.cld`. In any other container it does not: the scanner the format was written for may read the catalogue first, and then detects. A rule that blocks counts wherever it stands in the folder.
+- Its signer is judged as the signer of an executable is. A signer for any purpose does not count when one of two rules for its authority allows signing programs alone and the other time stamps alone, nor does one below an intermediate certificate that does not name itself an authority.
 - The certificates inside a catalogue trust nothing beyond the catalogue: neither an executable signed with one of them nor another catalogue.
 - A folder that holds nothing but a catalogue and its rules holds no signature, and fails the compile.
 
