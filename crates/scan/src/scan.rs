@@ -13,9 +13,9 @@ use debar_formats::{
     ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause, ReadBy, ReadFrom,
     ReadingCharged, Regenerable, RoomAsked, RoomForVersionInformation, RoomToMatchAlone, RunEnd,
     RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled,
-    Settlement, SignatureTrust, SolidBlocksKept, SoughtInAText, Stage, StoreError, TablesRead,
-    TakenByTheScan, TextInMail, TextsFoundToBePages, TextsInMail, TriggerFacts, TrustJudged,
-    TrustJudgement, TrustMemory, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
+    Settlement, SignatureTrust, SolidBlocksKept, SoughtInAText, Stage, StoreError, StoreFault,
+    TablesRead, TakenByTheScan, TextInMail, TextsFoundToBePages, TextsInMail, TriggerFacts,
+    TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
     UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by,
     disk_layouts_of, ends_told_by_the_format_of, executable_icons, fingerprint_picture,
     formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, office_document_in_xml,
@@ -336,6 +336,7 @@ fn scan_stopped_by(
         content: Content::Required,
         required_content: RequiredContent::BeingScanned,
         waiting: VecDeque::new(),
+        after_all_else: AfterAllElse::none_yet(settings, stop),
         layers,
         scanned: object,
         hash_trust_granted: Vec::new(),
@@ -925,6 +926,14 @@ struct FoundBeyondTheReference<'o> {
     lies_in: ObjectWindows,
 }
 
+struct ReadAgainAfterAllElse<'r, 'o> {
+    module: &'r dyn FormatModule,
+    kind: ObjectKind,
+    bytes: Object<'o>,
+    room: Option<ChargedRoom>,
+    place: Rc<PlaceInTheTree>,
+}
+
 struct WaitingObject<'o> {
     arrival: Arrival,
     kind: Option<ObjectKind>,
@@ -935,6 +944,29 @@ struct WaitingObject<'o> {
     read_from: ReadFromAContainer,
     text: Option<TextId>,
 }
+
+pub(crate) const MOST_BYTES_COPIED_TO_BE_READ_AGAIN: u64 = 1024 * 1024;
+
+struct AfterAllElse<'r, 'o> {
+    read_again: VecDeque<ReadAgainAfterAllElse<'r, 'o>>,
+    copies: ProducedBytesHeld,
+    work_before_it: ExtraWork,
+}
+
+impl AfterAllElse<'_, '_> {
+    fn none_yet(settings: &ScanSettings<'_>, stop: Option<&ScanStop>) -> Self {
+        Self {
+            read_again: VecDeque::new(),
+            copies: ProducedBytesHeld::default(),
+            work_before_it: ExtraWork::allowing(
+                settings.limits.extra_content.longest_added_scan,
+                stop.cloned(),
+            ),
+        }
+    }
+}
+
+const _: () = assert!(size_of::<ReadAgainAfterAllElse<'_, '_>>() <= size_of::<WaitingObject<'_>>());
 
 const COUNTS_OF_ITS_SHARERS_BYTES: usize = 2 * size_of::<usize>();
 
@@ -960,6 +992,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     content: Content,
     required_content: RequiredContent,
     waiting: VecDeque<WaitingObject<'o>>,
+    after_all_else: AfterAllElse<'r, 'o>,
     layers: Layers<'o>,
     scanned: &'o dyn ObjectBytes,
     hash_trust_granted: Vec<HashTrustGranted<'o>>,
@@ -1017,16 +1050,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Err(failure) => Err(failure),
         };
         let flow = flow.and_then(|flow| self.trust_resolved_before_the_verdict().map(|()| flow));
-        let not_kept = self
-            .kept
-            .take_fault()
-            .or_else(|| self.extra_kept.take_fault());
-        let flow = match not_kept {
+        let flow = match self.fault_of_a_store() {
             Some(not_kept) => Err(ScanFailure::Store(not_kept)),
             None => flow,
         };
         self.finish_layer_after(&flow);
         flow
+    }
+
+    fn fault_of_a_store(&self) -> Option<StoreFault> {
+        let of_the_scan = self.kept.take_fault();
+        let beside_it = self.extra_kept.take_fault();
+        of_the_scan.or(beside_it)
     }
 
     fn waiting_alerts_made_known(&mut self) {
@@ -1061,15 +1096,152 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn extra_content_scanned(&mut self) -> Result<Flow, ScanFailure> {
-        if self.waiting.is_empty() {
+        if self.waiting.is_empty() && self.after_all_else.read_again.is_empty() {
             return Ok(Flow::Continue);
         }
         self.required_content = RequiredContent::Scanned;
         let the_scans_work = self.kept.charge_to(self.extra_work.meter());
-        let flow = self.as_extra_content(Self::each_waiting_object_scanned);
+        let flow = self.as_extra_content(|scan| match scan.each_waiting_object_scanned()? {
+            Flow::Abort => Ok(Flow::Abort),
+            Flow::Continue => scan.each_read_again_after_all_else(),
+        });
         self.kept.charge_to(the_scans_work);
         self.waiting.clear();
+        self.after_all_else.read_again.clear();
         flow
+    }
+
+    fn each_read_again_after_all_else(&mut self) -> Result<Flow, ScanFailure> {
+        if self.after_all_else.read_again.is_empty() {
+            return Ok(Flow::Continue);
+        }
+        if let Some(not_kept) = self.fault_of_a_store() {
+            return Err(ScanFailure::Store(not_kept));
+        }
+        self.give_the_names_never_answered();
+        while let Some(mut read_again) = self.after_all_else.read_again.pop_front() {
+            let parent = read_again.place.parent();
+            if self.ledger.scan_time_spent() {
+                return Ok(Flow::Continue);
+            }
+            let held_while_read = read_again.room.take();
+            let read = self.read_again_by(read_again);
+            let read = self.stopped_if_the_work_was_spent(read);
+            drop(held_while_read);
+            drop(self.fault_of_a_store());
+            match read {
+                Ok(Flow::Abort) => {
+                    if self.ledger.scan_time_spent() {
+                        self.extra_content_left_waiting_named(Limit::AddedScanTime);
+                    }
+                    return Ok(Flow::Abort);
+                }
+                Ok(Flow::Continue) => {}
+                Err(failure) if failure.ends_only_a_reading_after_all_else() => {
+                    self.record_the_limit_at(Limit::ExtraContentFailed, parent);
+                }
+                Err(failure) => return Err(failure),
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn read_again_by(
+        &mut self,
+        read_again: ReadAgainAfterAllElse<'r, 'o>,
+    ) -> Result<Flow, ScanFailure> {
+        let ReadAgainAfterAllElse {
+            module,
+            kind,
+            bytes,
+            place,
+            ..
+        } = read_again;
+        let of = place.parent();
+        self.layers
+            .push_in_its_place(Arrival::ReadAgain, bytes, place, self.ledger.work());
+        self.current_mut().kind = Some(kind);
+        self.observer.view_pushed(self.current().id, of);
+        let flow = self.module_scanned(module);
+        let flow = self.stopped_if_the_work_was_spent(flow);
+        Ok(match self.popped_after(flow)? {
+            Child::Aborted => Flow::Abort,
+            Child::Scanned
+            | Child::Trusted
+            | Child::Refused(_)
+            | Child::Queued
+            | Child::LeftOutOfTheQueue
+            | Child::FailedOnItsOwn => Flow::Continue,
+        })
+    }
+
+    fn read_last(
+        &mut self,
+        module: &'r dyn FormatModule,
+        parts: &mut dyn PartSource<'o>,
+    ) -> Result<Flow, ScanFailure> {
+        if !self.asks_for_what_the_reference_passes_over()
+            || self.has_no_place_for_one_more_read_again()
+        {
+            return Ok(Flow::Continue);
+        }
+        let work = self.after_all_else.work_before_it.meter();
+        let waits = match self.trusted_above_without_charge_to_required_content(&work) {
+            Ok(true) => return Ok(Flow::Continue),
+            Ok(false) => self.waits_to_be_read_again(parts, &work),
+            Err(failure) => Err(failure),
+        };
+        let (bytes, room) = match waits {
+            Ok(Some(waits)) => waits,
+            Ok(None) => return Ok(Flow::Continue),
+            Err(failure) if failure.ends_only_a_reading_after_all_else() => {
+                return Ok(Flow::Continue);
+            }
+            Err(failure) => return Err(failure),
+        };
+        self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        let read_again = ReadAgainAfterAllElse {
+            module,
+            kind: self.current_kind(),
+            bytes,
+            room,
+            place: Rc::new(self.layers.place_of_a_child()),
+        };
+        self.after_all_else.read_again.push_back(read_again);
+        Ok(Flow::Continue)
+    }
+
+    fn waits_to_be_read_again(
+        &self,
+        parts: &mut dyn PartSource<'o>,
+        work: &WorkMeter,
+    ) -> Result<Option<(Object<'o>, Option<ChargedRoom>)>, ScanFailure> {
+        let read_with = self.extra_work.meter();
+        let bytes = &self.current().bytes;
+        if bytes.is_read_from_the_scanned_input() {
+            let bytes = bytes.clone().read_again_and_metered_by(read_with);
+            return Ok(Some((bytes, None)));
+        }
+        let copies = &self.after_all_else.copies;
+        let most = MOST_BYTES_COPIED_TO_BE_READ_AGAIN.saturating_sub(copies.bytes());
+        Ok(parts.copy_to_read_again(most, work.clone())?.map(|copy| {
+            let room = ChargedRoom::charged_to(copies, bytes_held_by(&copy));
+            (Object::held(copy, read_with), Some(room))
+        }))
+    }
+
+    fn has_no_place_for_one_more_read_again(&self) -> bool {
+        let held = self
+            .waiting
+            .len()
+            .saturating_add(self.after_all_else.read_again.len());
+        u64::try_from(held).unwrap_or(u64::MAX) >= self.settings.limits.extra_content.most_files
+    }
+
+    fn give_up_what_is_read_again_for_one_more_waiting(&mut self) {
+        if self.has_no_place_for_one_more_read_again() {
+            self.after_all_else.read_again.pop_back();
+        }
     }
 
     fn as_extra_content<T>(&mut self, scanning: impl FnOnce(&mut Self) -> T) -> T {
@@ -1775,6 +1947,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         drop(held);
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        self.give_up_what_is_read_again_for_one_more_waiting();
         self.waiting.push_back(WaitingObject {
             arrival,
             kind,
@@ -2765,6 +2938,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             Ok(Some(ModuleOutput::TextReadAsAPage(text))) => self.text_in_mail(text, run, room)?,
             Ok(Some(ModuleOutput::Links(links))) => self.links_checked(links)?,
+            Ok(Some(ModuleOutput::ReadAgainAfterAllElse(module))) => {
+                self.read_last(module, parts)?
+            }
             Ok(Some(ModuleOutput::EmbeddedCertificate(certificate))) => {
                 run.blocked.saw(self.blocking_rules()?, &certificate);
                 Flow::Continue
@@ -2777,13 +2953,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Flow::Continue
             }
         };
-        Ok(match flow {
+        Ok(self.stepped_on_after(flow))
+    }
+
+    fn stepped_on_after(&self, flow: Flow) -> Stepped<()> {
+        match flow {
             Flow::Abort => Stepped::Ended(Flow::Abort),
             Flow::Continue if self.current().trusted_by_its_signature => {
                 Stepped::Ended(Flow::Continue)
             }
             Flow::Continue => Stepped::On(()),
-        })
+        }
     }
 
     fn text_in_mail(
@@ -2883,7 +3063,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | ModuleOutput::EmbeddedCertificatesUnreadable { .. }
             | ModuleOutput::ListedMember(_)
             | ModuleOutput::HookPoint { .. }
-            | ModuleOutput::MemberHandedOnFrom { .. } => false,
+            | ModuleOutput::MemberHandedOnFrom { .. }
+            | ModuleOutput::ReadAgainAfterAllElse(_) => false,
         }
     }
 
@@ -2992,7 +3173,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     | ModuleOutput::TextReadAsAPage(_)
                     | ModuleOutput::Links(_)
                     | ModuleOutput::ListedMember(_)
-                    | ModuleOutput::MemberHandedOnFrom { .. } => break,
+                    | ModuleOutput::MemberHandedOnFrom { .. }
+                    | ModuleOutput::ReadAgainAfterAllElse(_) => break,
                 }
             }
             scan.end_signature_trusts_work();
@@ -3234,6 +3416,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn count_uncounted(&mut self, output: &ModuleOutput<'_>) -> Result<(), ScanFailure> {
+        if matches!(output, ModuleOutput::ReadAgainAfterAllElse(_)) {
+            return Ok(());
+        }
         if let ModuleOutput::Part(part)
         | ModuleOutput::Settling {
             settlement: Settlement::Part(part),

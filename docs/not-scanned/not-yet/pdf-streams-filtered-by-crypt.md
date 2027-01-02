@@ -1,6 +1,6 @@
 # PDF streams filtered by /Crypt
 
-- **What**: In an encrypted PDF that opens with an empty password, a stream whose `/DecodeParms` names a cipher of its own other than `Identity`, and an object stream filtered by `/Crypt`.
-- **What Debar does instead**: The stream is scanned as stored, and the objects of such an object stream are not found. Native mode names `not-built`. A stream whose `/Crypt` filter changes nothing is scanned decoded by its other filters (`specs/pdf-documents.lazyspec.md`, "A PDF Stream Is Scanned As Its Decoded Data, Wherever The Reference Starts Reading It").
+- **What**: In an encrypted PDF that opens with an empty password, what a stream with a `/Crypt` filter holds where its crypt filter has no method Debar knows, or stands past the 32 crypt filters Debar holds of an encryption's list, or where the PDF lies inside another file and what is needed to decipher it does not fit in the 1 MiB one scan holds for all such PDFs together, as may be so for the later PDFs of a large archive; and the objects of an object stream with such a filter where only the format's own reading of it deciphers it.
+- **What Debar does instead**: The PDF's other readings stand as they are, with all they find and name. Where the PDF is read once more all the same, the stream is also scanned with its `/Crypt` filters passed over; where it did not fit, it is not read once more. Native mode names `not-built` for a stream whose `/Crypt` filter names any but `Identity`, also for one it deciphers, since programs differ in what they make of such a filter (`specs/pdf-documents.lazyspec.md`, "A PDF Stream Is Also Deciphered By The Crypt Filters It Names, After All Else Is Scanned").
 - **Why**: Not built yet (#756).
 - **Status**: Not yet, #756.

@@ -156,14 +156,18 @@ impl<T: Searchable + ?Sized> CryptFilters<'_, T> {
         if is_the_identity {
             return named.is_none().then_some(Method::Identity);
         }
-        let [method] = entries_read_alike(self.text, named?.at, [b"CFM"])?;
-        let method = name(method?)?;
-        match self.version {
-            4 if method.is(b"V2") => Some(Method::Rc4),
-            4 if method.is(b"AESV2") => Some(Method::AesWithAnObjectKey),
-            5 if method.is(b"AESV3") => Some(Method::AesWithTheFileKey),
-            _ => None,
-        }
+        method_of(self.text, named?, self.version)
+    }
+}
+
+pub fn method_of<T: Searchable + ?Sized>(text: &T, filter: Entry, version: u64) -> Option<Method> {
+    let [method] = entries_read_alike(text, filter.at, [b"CFM"])?;
+    let method = name(method?)?;
+    match version {
+        4 if method.is(b"V2") => Some(Method::Rc4),
+        4 if method.is(b"AESV2") => Some(Method::AesWithAnObjectKey),
+        5 if method.is(b"AESV3") => Some(Method::AesWithTheFileKey),
+        _ => None,
     }
 }
 
@@ -183,7 +187,7 @@ const fn name(entry: Entry) -> Option<Word> {
     }
 }
 
-const fn count(entry: Entry) -> Option<u64> {
+pub const fn count(entry: Entry) -> Option<u64> {
     match entry.given {
         Given::InPlace(Token::Count(count)) => Some(count),
         _ => None,

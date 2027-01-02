@@ -7,9 +7,14 @@
 )]
 
 #[allow(dead_code)]
+#[path = "builders/encrypted_pdf.rs"]
+mod encrypted_pdf;
+
+#[allow(dead_code)]
 #[path = "builders/rar_archive.rs"]
 mod rar_archive;
 
+use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 
@@ -20,8 +25,12 @@ use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
 };
+use encrypted_pdf::{
+    Ending, Handler, HandlerWritten, Part, Stored, enciphered_for_a_crypt_filter,
+    pdf_whose_security_handler_is_written,
+};
 use flate2::Compression;
-use flate2::write::GzEncoder;
+use flate2::write::{GzEncoder, ZlibEncoder};
 use md5::Md5;
 use rar_archive::{Archive, Entry, Format, rar_archive};
 use serde_json::Value;
@@ -34,6 +43,7 @@ const FILE_TYPES: &str = "\
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 0:0:504152544954494f4e:PARTITION:CL_TYPE_ANY:CL_TYPE_PART_ANY
+0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF
 ";
 const MEMBER: &str = "Test.Member.UNOFFICIAL";
 const INNER: &str = "Test.Inner.UNOFFICIAL";
@@ -793,4 +803,78 @@ fn limits_scan_work_and_limits_extra_content_work_each_say_a_scan_with_extra_con
         let does = what_the_setting_does(&described, name);
         assert!(does.contains(SUM), "{REQUIREMENT}: {name} does {does}");
     }
+}
+
+fn pdf_holding_one_only_its_format_shows_and_one_its_crypt_filter_deciphers(
+    shown: &[u8],
+    deciphered: &[u8],
+) -> Vec<u8> {
+    let mut flated = ZlibEncoder::new(Vec::new(), Compression::default());
+    flated.write_all(shown).unwrap();
+    let data = enciphered_for_a_crypt_filter(
+        Handler::AesOfRevision4,
+        Handler::Rc4OfRevision3,
+        3,
+        deciphered,
+    );
+    let filtered = [
+        format!(
+            "<< /Type /EmbeddedFile /Filter /Crypt /DecodeParms <</Name/Fast>> /Length {} >>\nstream\n",
+            data.len()
+        )
+        .as_bytes(),
+        &data,
+        b"\nendstream",
+    ]
+    .concat();
+    pdf_whose_security_handler_is_written(
+        Handler::AesOfRevision4,
+        HandlerWritten::Changed("/CF << ", "/CF << /Fast << /CFM /V2 /Length 16 >> "),
+        b"",
+        &[
+            Part::Plain(b"<< /Type /Catalog >>"),
+            Part::Stream {
+                dictionary: "/Type /EmbeddedFile /Filter 4 0 R",
+                data: &flated.finish().unwrap(),
+            },
+            Part::Plain(&filtered),
+            Part::Plain(b"/FlateDecode"),
+        ],
+        Stored::Enciphered,
+        Ending::StartOfTheCrossReferenceAndEndOfFile,
+    )
+}
+
+#[test]
+fn what_is_read_again_after_all_else_takes_no_place_from_other_extra_content() {
+    const REQUIREMENT: &str =
+        "What Is Read Again After All Else Takes No Place From Other Extra Content";
+    let member = text_holding(b"", "a file only the format shows", 9);
+    let inner = text_holding(b"", "a file a crypt filter deciphers", 9);
+    let (directory, compiled) = databases("extra-content-read-again", &member, &inner);
+    let document =
+        pdf_holding_one_only_its_format_shows_and_one_its_crypt_filter_deciphers(&member, &inner);
+    let scanned = |settings: &[&str]| debar_scan(&directory, &compiled.image, &document, settings);
+
+    let both = scanned(&[]);
+    assert_eq!(
+        both.detections,
+        [MEMBER, INNER],
+        "{REQUIREMENT}: {:?}",
+        both.limits_named
+    );
+
+    let mut packed = GzEncoder::new(Vec::new(), Compression::default());
+    packed.write_all(&document).unwrap();
+    let packed = packed.finish().unwrap();
+    let kept = debar_scan(&directory, &compiled.image, &packed, &[]);
+    assert_eq!(
+        kept.detections,
+        [MEMBER, INNER],
+        "{REQUIREMENT}: in a gzip file: {:?}",
+        kept.limits_named
+    );
+
+    let one_place = scanned(&["--limits.extra-content-objects=1"]);
+    assert_eq!(one_place.detections, [MEMBER], "{REQUIREMENT}");
 }

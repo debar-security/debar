@@ -1,3 +1,4 @@
+use crate::pdf::crypt_filters_of_the_format::{CryptFilterNamed, CryptFiltersOfTheFormat};
 use crate::pdf::filters::Prediction;
 use crate::pdf::objects::{Filter, MOST_FILTERS};
 use crate::pdf::searchable::Searchable;
@@ -63,7 +64,10 @@ pub enum Unsettled {
 pub struct FilterRead {
     pub filter: Filter,
     pub prediction: Option<Prediction>,
+    pub crypt_filter: Option<CryptFilterNamed>,
 }
+
+const _: () = assert!(size_of::<FilterRead>() == size_of::<(Filter, Option<Prediction>)>());
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamDictionary {
@@ -113,6 +117,7 @@ struct Parameters {
     columns: Option<Value>,
     changes_codes_early: Option<Value>,
     names_a_cipher: bool,
+    crypt_filter: Option<Word>,
     held_by: Option<u32>,
     unread: bool,
     one_is_given_twice: bool,
@@ -138,6 +143,7 @@ impl Parameters {
         columns: None,
         changes_codes_early: None,
         names_a_cipher: false,
+        crypt_filter: None,
         held_by: None,
         unread: true,
         one_is_given_twice: false,
@@ -185,6 +191,12 @@ pub struct Entries {
     keys_beyond_those_told_apart: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamesOfCryptFilters {
+    PassedOver,
+    Told,
+}
+
 pub struct Counts {
     pub stated: Vec<u64>,
     pub are_all_told_apart: bool,
@@ -194,12 +206,13 @@ pub struct Counts {
 
 pub fn entries_after_the_opening<T: Searchable + ?Sized>(
     lexer: &mut Lexer<'_, T>,
+    crypt_filters: NamesOfCryptFilters,
 ) -> Result<Entries, EndsInsideAToken> {
     let mut entries = Entries::default();
     loop {
         match lexer.next()?.ok_or(EndsInsideAToken)? {
             Token::DictionaryClose => return Ok(entries),
-            Token::Name(key) => entry(&key, lexer, &mut entries)?,
+            Token::Name(key) => entry(&key, lexer, crypt_filters, &mut entries)?,
             Token::DictionaryOpen | Token::ArrayOpen => skip_to_the_close(lexer)?,
             Token::ArrayClose | Token::Count(_) | Token::Keyword(_) | Token::Text => {}
         }
@@ -209,6 +222,7 @@ pub fn entries_after_the_opening<T: Searchable + ?Sized>(
 fn entry<T: Searchable + ?Sized>(
     key: &Word,
     lexer: &mut Lexer<'_, T>,
+    crypt_filters: NamesOfCryptFilters,
     entries: &mut Entries,
 ) -> Result<(), EndsInsideAToken> {
     if key.is(b"Length") {
@@ -229,11 +243,11 @@ fn entry<T: Searchable + ?Sized>(
         let filters = filters_named(lexer)?;
         entries.keys_beyond_those_told_apart |= told_apart(&mut entries.filters, filters).is_err();
     } else if key.is(b"DecodeParms") {
-        let parameters = every_parameters(lexer)?;
+        let parameters = every_parameters(lexer, crypt_filters)?;
         entries.keys_beyond_those_told_apart |=
             told_apart(&mut entries.parameters, parameters).is_err();
     } else if key.is(b"DP") {
-        let parameters = every_parameters(lexer)?;
+        let parameters = every_parameters(lexer, crypt_filters)?;
         entries.keys_beyond_those_told_apart |=
             told_apart(&mut entries.parameters_under_the_short_key, parameters).is_err();
     } else if key.is(b"F") {
@@ -297,7 +311,7 @@ pub fn skip_a_value<T: Searchable + ?Sized>(
     }
 }
 
-fn skip_the_rest_of<T: Searchable + ?Sized>(
+pub fn skip_the_rest_of<T: Searchable + ?Sized>(
     token: Option<Token>,
     lexer: &mut Lexer<'_, T>,
 ) -> Result<(), EndsInsideAToken> {
@@ -403,6 +417,7 @@ fn filters_named<T: Searchable + ?Sized>(
 
 fn every_parameters<T: Searchable + ?Sized>(
     lexer: &mut Lexer<'_, T>,
+    crypt_filters: NamesOfCryptFilters,
 ) -> Result<ParametersGiven, EndsInsideAToken> {
     let before = lexer.at();
     let mut every = Vec::new();
@@ -412,7 +427,7 @@ fn every_parameters<T: Searchable + ?Sized>(
             is_a_list = true;
             let parameters = match lexer.next()?.ok_or(EndsInsideAToken)? {
                 Token::ArrayClose => break,
-                Token::DictionaryOpen => parameters_after_their_opening(lexer)?,
+                Token::DictionaryOpen => parameters_after_their_opening(lexer, crypt_filters)?,
                 Token::Count(number) => Parameters::held_by(rest_of_a_reference(number, lexer)?),
                 token => {
                     skip_the_rest_of(Some(token), lexer)?;
@@ -423,7 +438,9 @@ fn every_parameters<T: Searchable + ?Sized>(
                 every.push(parameters);
             }
         },
-        Some(Token::DictionaryOpen) => every.push(parameters_after_their_opening(lexer)?),
+        Some(Token::DictionaryOpen) => {
+            every.push(parameters_after_their_opening(lexer, crypt_filters)?);
+        }
         Some(Token::Count(number)) => {
             every.push(Parameters::held_by(rest_of_a_reference(number, lexer)?));
         }
@@ -440,6 +457,7 @@ fn every_parameters<T: Searchable + ?Sized>(
 
 fn parameters_after_their_opening<T: Searchable + ?Sized>(
     lexer: &mut Lexer<'_, T>,
+    crypt_filters: NamesOfCryptFilters,
 ) -> Result<Parameters, EndsInsideAToken> {
     let mut parameters = Parameters::default();
     loop {
@@ -458,6 +476,9 @@ fn parameters_after_their_opening<T: Searchable + ?Sized>(
             let before = lexer.at();
             if let Some(Token::Name(cipher)) = lexer.next()? {
                 parameters.names_a_cipher |= !cipher.is(b"Identity");
+                if crypt_filters == NamesOfCryptFilters::Told {
+                    parameters.crypt_filter = Some(cipher);
+                }
             } else {
                 lexer.go_back_to(before);
                 skip_a_value(lexer)?;
@@ -468,11 +489,24 @@ fn parameters_after_their_opening<T: Searchable + ?Sized>(
     }
 }
 
-fn parameters_alone<'t>(
+fn parameters_without_names_of_crypt_filters<'t>(
     lexer: &mut Lexer<'t, dyn Searchable + 't>,
 ) -> Result<Option<Parameters>, EndsInsideAToken> {
+    parameters_alone(lexer, NamesOfCryptFilters::PassedOver)
+}
+
+fn parameters_with_names_of_crypt_filters<'t>(
+    lexer: &mut Lexer<'t, dyn Searchable + 't>,
+) -> Result<Option<Parameters>, EndsInsideAToken> {
+    parameters_alone(lexer, NamesOfCryptFilters::Told)
+}
+
+fn parameters_alone<'t>(
+    lexer: &mut Lexer<'t, dyn Searchable + 't>,
+    crypt_filters: NamesOfCryptFilters,
+) -> Result<Option<Parameters>, EndsInsideAToken> {
     Ok(match lexer.next()? {
-        Some(Token::DictionaryOpen) => Some(parameters_after_their_opening(lexer)?),
+        Some(Token::DictionaryOpen) => Some(parameters_after_their_opening(lexer, crypt_filters)?),
         Some(Token::Keyword(word)) if word.is(b"null") => Some(Parameters::default()),
         Some(Token::Count(_) | Token::ArrayOpen) => Some(Parameters::UNREAD),
         _ => None,
@@ -508,6 +542,7 @@ type ReadAlone<V> =
 struct Resolving<'r> {
     numbered: &'r dyn NumberedObjects,
     choices: &'r mut Choices,
+    crypt_filters: Option<&'r CryptFiltersOfTheFormat>,
     unsettled: Option<Unsettled>,
 }
 
@@ -598,7 +633,10 @@ impl Resolving<'_> {
 
     fn parameters(&mut self, given: Parameters) -> Parameters {
         let read = match given.held_by {
-            Some(number) => self.held_by(number, parameters_alone),
+            Some(number) if self.crypt_filters.is_some() => {
+                self.held_by(number, parameters_with_names_of_crypt_filters)
+            }
+            Some(number) => self.held_by(number, parameters_without_names_of_crypt_filters),
             None => given,
         };
         if read.one_is_given_twice {
@@ -686,18 +724,29 @@ impl Resolving<'_> {
             let given = given.get(position).copied().unwrap_or_default();
             match filter {
                 Filter::Crypt => {
-                    if self.parameters(given).names_a_cipher {
+                    let parameters = self.parameters(given);
+                    if parameters.names_a_cipher {
                         self.not_built();
+                        read.extend(self.crypt_filters.map(|listed| FilterRead {
+                            filter,
+                            prediction: None,
+                            crypt_filter: Some(listed.named(parameters.crypt_filter.as_ref())),
+                        }));
                     }
                 }
                 Filter::Flate | Filter::Lzw => {
                     let parameters = self.parameters(given);
                     let prediction = self.prediction(filter, &parameters);
-                    read.push(FilterRead { filter, prediction });
+                    read.push(FilterRead {
+                        filter,
+                        prediction,
+                        crypt_filter: None,
+                    });
                 }
                 _ => read.push(FilterRead {
                     filter,
                     prediction: None,
+                    crypt_filter: None,
                 }),
             }
         }
@@ -750,7 +799,11 @@ impl Entries {
         counts_of(&self.lengths, numbered)
     }
 
-    pub fn read_by_each_claimant(&self, numbered: &dyn NumberedObjects) -> Vec<StreamDictionary> {
+    pub fn read_by_each_claimant(
+        &self,
+        numbered: &dyn NumberedObjects,
+        crypt_filters: Option<&CryptFiltersOfTheFormat>,
+    ) -> Vec<StreamDictionary> {
         let lengths_disagree = self.lengths.len() > 1;
         let mut choices = Choices::default();
         let mut dictionaries = Vec::new();
@@ -759,6 +812,7 @@ impl Entries {
             let mut resolving = Resolving {
                 numbered,
                 choices: &mut choices,
+                crypt_filters,
                 unsettled: (lengths_disagree || self.keys_beyond_those_told_apart)
                     .then_some(Unsettled::Damaged),
             };

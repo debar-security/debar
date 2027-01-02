@@ -385,9 +385,7 @@ fn follow_reference(reference: Reference, table: &mut ObjectTable, index: usize,
     if let Some(object) = table.get_mut(index) {
         object.marks.clear(mark);
     }
-    if let Some(object) = table.get_mut(target) {
-        object.marks.set(mark);
-    }
+    table.marked_from_elsewhere(target, mark);
 }
 
 #[cfg(test)]

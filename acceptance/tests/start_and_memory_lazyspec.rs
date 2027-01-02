@@ -1376,14 +1376,14 @@ fn files_measured_against_their_peak() -> Vec<MeasuredFile> {
     ]
 }
 
-const PEAK_AT_THE_DEFAULTS: u64 = 842_193_984;
+const PEAK_AT_THE_DEFAULTS: u64 = 843_242_560;
 const WORST_CASE_SPILL_AT_THE_DEFAULTS: &str = "4193845248B";
 const BUDGET_AT_AUTO_IN_ONE_GIBIBYTE: u64 = 880_803_840;
 
 #[test]
 fn one_scans_peak_memory_at_the_default_settings_is_at_most_its_stated_figure() {
     const REQUIREMENT: &str =
-        "One Scan's Peak Memory At The Default Settings Is At Most 842,193,984 Bytes";
+        "One Scan's Peak Memory At The Default Settings Is At Most 843,242,560 Bytes";
     let peak = computed_peak(
         &[("spill.space", WORST_CASE_SPILL_AT_THE_DEFAULTS)],
         REQUIREMENT,

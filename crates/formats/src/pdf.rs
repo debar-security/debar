@@ -1,6 +1,9 @@
 mod ciphers;
 mod closed_literals;
+mod copy_to_decipher;
 mod cross_reference;
+mod crypt_filters;
+mod crypt_filters_of_the_format;
 mod document;
 mod document_parts;
 #[cfg(test)]
@@ -23,11 +26,13 @@ mod objects;
 mod objects_by_the_format;
 mod page_text;
 mod past_the_count;
+mod reading_by_crypt_filters;
 mod reading_by_the_format;
 mod script_walk;
 mod searchable;
 mod security_handler;
 mod settled_reading;
+mod stages_of_deciphering;
 mod stream_length;
 mod string_values;
 mod syntax;

@@ -76,6 +76,16 @@ pub fn encrypted_pdf(handler: Handler, user_password: &[u8], parts: &[Part<'_>])
     )
 }
 
+pub fn enciphered_for_a_crypt_filter(
+    document: Handler,
+    method: Handler,
+    number: u32,
+    plain: &[u8],
+) -> Vec<u8> {
+    let (file_key, _) = security_handler(document, b"", OWNER_PASSWORD, &FILE_KEY_OF_REVISION_6);
+    enciphered(method, &file_key, number, plain)
+}
+
 pub fn pdf_with_a_security_handler(
     handler: Handler,
     user_password: &[u8],

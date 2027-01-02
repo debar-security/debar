@@ -42,6 +42,7 @@ pub enum Mark {
     Page,
     Contents,
     Uri,
+    GivenByACryptFilter,
 }
 
 impl Mark {
@@ -69,6 +70,7 @@ impl Mark {
             Self::Page => 0x8_0000,
             Self::Contents => 0x10_0000,
             Self::Uri => 0x20_0000,
+            Self::GivenByACryptFilter => 0x40_0000,
         }
     }
 }
@@ -132,7 +134,8 @@ impl Filter {
             | Mark::LaunchAction
             | Mark::Page
             | Mark::Contents
-            | Mark::Uri => None,
+            | Mark::Uri
+            | Mark::GivenByACryptFilter => None,
         }
     }
 }
@@ -208,6 +211,7 @@ pub struct ObjectTable {
     held_by_id: GrowingRoom,
     refused_for_memory: bool,
     most_objects: Option<usize>,
+    is_given_by_a_crypt_filter: bool,
 }
 
 #[cfg(test)]
@@ -225,6 +229,21 @@ impl ObjectTable {
             held_by_id: memory.growing_room(),
             refused_for_memory: false,
             most_objects: Some(MOST_OBJECTS),
+            is_given_by_a_crypt_filter: false,
+        }
+    }
+
+    pub const fn what_is_found_is_given_by_a_crypt_filter(&mut self, is_given: bool) {
+        self.is_given_by_a_crypt_filter = is_given;
+    }
+
+    pub fn marked_from_elsewhere(&mut self, index: usize, mark: Mark) {
+        let is_given_by_a_crypt_filter = self.is_given_by_a_crypt_filter;
+        if let Some(object) = self.get_mut(index) {
+            object.marks.set(mark);
+            if is_given_by_a_crypt_filter {
+                object.marks.set(Mark::GivenByACryptFilter);
+            }
         }
     }
 
@@ -297,6 +316,9 @@ impl ObjectTable {
             return None;
         };
         self.by_id.insert(entry_by_id);
+        if self.is_given_by_a_crypt_filter {
+            self.marked_from_elsewhere(index, Mark::GivenByACryptFilter);
+        }
         Some(index)
     }
 

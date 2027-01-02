@@ -891,7 +891,7 @@ fn xml_documents() {
 }
 
 fn pdf_encrypted() {
-    use encrypted_pdf::{Handler, Part, encrypted_pdf};
+    use encrypted_pdf::{Handler, Part, enciphered_for_a_crypt_filter, encrypted_pdf};
     let parts = [
         Part::Plain(b"<< /Type /Catalog /Pages 2 0 R >>"),
         Part::Plain(b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
@@ -910,6 +910,28 @@ fn pdf_encrypted() {
         "pdf",
         "encrypted_aes_revision6.pdf",
         &encrypted_pdf(Handler::AesOfRevision6, b"", &parts),
+    );
+    let method = Handler::AesOfRevision4;
+    let content =
+        enciphered_for_a_crypt_filter(method, method, 2, b"a file attached to a document");
+    let attached = [
+        format!(
+            "<< /Type /EmbeddedFile /Filter /Crypt /DecodeParms <</Name/StdCF>> /Length {} >>\nstream\n",
+            content.len()
+        )
+        .as_bytes(),
+        &content,
+        b"\nendstream",
+    ]
+    .concat();
+    out(
+        "pdf",
+        "crypt_filter_of_a_stream.pdf",
+        &encrypted_pdf(
+            method,
+            b"",
+            &[Part::Plain(b"<< /Type /Catalog >>"), Part::Plain(&attached)],
+        ),
     );
 }
 

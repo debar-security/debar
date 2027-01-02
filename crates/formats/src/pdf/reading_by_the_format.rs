@@ -6,6 +6,7 @@ use crate::held_bytes::ChargedRoom;
 use crate::limits::Limit;
 use crate::module::{ModuleError, Part, PartBytes, PartRole};
 use crate::pdf::ciphers::{Deciphering, Decryption};
+use crate::pdf::copy_to_decipher::NamedForTheirCryptFilters;
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::extraction::Extraction;
 use crate::pdf::filter_chain::{
@@ -148,6 +149,7 @@ pub struct ReadingByTheFormat<'o> {
     remembered: Option<RememberedReadings>,
     found: ObjectsFound<'o>,
     alternatives: Alternatives<'o>,
+    named_for_their_crypt_filters: NamedForTheirCryptFilters,
 }
 
 impl Default for ReadingByTheFormat<'_> {
@@ -156,6 +158,7 @@ impl Default for ReadingByTheFormat<'_> {
             remembered: None,
             found: ObjectsFound::NotYetSought,
             alternatives: Alternatives::default(),
+            named_for_their_crypt_filters: NamedForTheirCryptFilters::default(),
         }
     }
 }
@@ -212,6 +215,17 @@ impl ReadingByTheFormat<'_> {
                 context.reached_silently(Limit::DamagedStructure);
             }
         }
+    }
+
+    fn remember_what_is_named(&mut self, read: &StreamRead) {
+        if read.dictionary.names_its_own_cipher {
+            self.named_for_their_crypt_filters
+                .name_the_one_at(read.start);
+        }
+    }
+
+    pub const fn named_for_their_crypt_filters(&self) -> &NamedForTheirCryptFilters {
+        &self.named_for_their_crypt_filters
     }
 
     pub const fn left_an_lzw_stream_encoded(&self) -> bool {
@@ -328,7 +342,7 @@ impl<'o> Extraction<'_, 'o> {
         Ok(matches!(self.by_the_format.found, ObjectsFound::Found(_)))
     }
 
-    fn objects_sought(
+    pub fn objects_sought(
         &self,
         context: &ModuleContext,
     ) -> Result<Option<ObjectsByTheFormat<'o>>, ModuleError> {
@@ -450,6 +464,7 @@ impl<'o> Extraction<'_, 'o> {
         }
         if stream.read.dictionary.unsettled == Some(Unsettled::NotBuilt) {
             context.reached_beyond_the_reference(Limit::NotBuilt);
+            self.by_the_format.remember_what_is_named(&stream.read);
             return Ok(None);
         }
         let ObjectsFound::Found(objects) = &self.by_the_format.found else {
@@ -490,10 +505,15 @@ impl<'o> Extraction<'_, 'o> {
             alternatives.one_was_refused_outright = true;
         } else {
             name_a_doubt(doubt, context);
+            if doubt == Some(Unsettled::NotBuilt) {
+                self.by_the_format.remember_what_is_named(&stream.read);
+            }
+            let alternatives = &mut self.by_the_format.alternatives;
             alternatives.one_was_inflated_whole |= doubt.is_none() && is_inflated(&stream.read);
         }
         if stream.holds_more_than_its_data && !matches!(bytes, BytesRead::Nothing) {
             context.reached_beyond_the_reference(Limit::NotBuilt);
+            self.by_the_format.remember_what_is_named(&stream.read);
         }
         Ok(match bytes {
             BytesRead::AsStored { offset, length } => Some(PartBytes::Window {
@@ -698,7 +718,7 @@ fn is_scanned_as_an_object(dictionary: &StreamDictionary, object: &PdfObject) ->
         || object.marks.has(Mark::Contents)
 }
 
-fn gives_the_same_bytes(
+pub fn gives_the_same_bytes(
     reference: &ReadByTheReference,
     object: &PdfObject,
     read: &StreamRead,

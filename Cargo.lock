@@ -251,6 +251,8 @@ dependencies = [
 name = "debar"
 version = "0.5.0"
 dependencies = [
+ "aes",
+ "cbc",
  "debar-formats",
  "debar-image",
  "debar-matching",
@@ -259,7 +261,9 @@ dependencies = [
  "debar-updater",
  "flate2",
  "lzma-rust2",
+ "md-5",
  "ppmd-rust",
+ "rc4",
  "regex-syntax",
  "self_cell",
  "serde_json",

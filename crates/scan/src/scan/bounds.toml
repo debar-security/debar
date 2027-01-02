@@ -2,3 +2,8 @@
 path = "crates/scan/src/scan.rs"
 name = "MOST_INSTALLERS_LEFT_TO_A_SEARCH"
 security = "a program can hold an installer's mark every few bytes, so without an end to the list of those left to the search around it, a file would hold memory outside every setting in step with its length; past the tenth, the count of finds the search opens of one kind, the installer is named at once"
+
+[[bound]]
+path = "crates/scan/src/scan.rs"
+name = "MOST_BYTES_COPIED_TO_BE_READ_AGAIN"
+security = "a file chooses how many objects are read again and how long they are, and what is copied of them waits until all else is scanned, so without a limit of its own it would hold memory other content needs; the peak memory of a scan counts it whole, and an object whose copy does not fit is not read again and stays named as not wholly scanned"
